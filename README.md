@@ -34,6 +34,16 @@ RadSurf installs as its own app. It does not replace the stock browser or earlie
   - **Help**.
 - **Files:** settings, cookies and history live in `/media/internal/.netsurf/`. Downloads go to `/media/internal/downloads`.
 
+## Please report issues
+
+This is an alpha, and reports from real use are the best way to improve it. If a page looks wrong, loads slowly, won't work or crashes RadSurf:
+
+1. While the page is open, tap **RadSurf** at the top left of the screen to open the app menu.
+2. Choose **Report** from the drop-down.
+3. An email opens with the page address and RadSurf version already filled in. Add a line on what went wrong, then send it.
+
+The report includes the page address, so check that it holds nothing private before you send it.
+
 ## Known limitations (alpha)
 
 - Very script-heavy sites (large React/Next.js apps) can keep the CPU busy for many seconds after the page appears. Scrolling stays responsive during that time, but new content fills in slowly.
