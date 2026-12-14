@@ -6,12 +6,88 @@ A fast, light web browser for the **HP TouchPad** (webOS 3.0.5 and webOS Communi
 
 ## Why
 
-The TouchPad's built-in browser is from 2011 and can no longer open much of the web. The newer WebKit-based browsers for webOS are heavy on its 1 GB of RAM. RadSurf aims to be:
+The TouchPad's built-in browser is from 2011 and can no longer open much of the web. The newer WebKit-based browsers for webOS are heavy on its 1 GB of RAM. RadSurf aims to be compatible with the modern web while staying fast, light and stable.
 
-- **compatible**: modern JavaScript (ES2023, modules, `fetch`, Web Components, IntersectionObserver...) and modern CSS (custom properties, flexbox, grid, `@layer`, `@supports`, `aspect-ratio`, `object-fit`...);
-- **fast**: in a 40-site comparison against the Atlas browser (WPE WebKit) on the same TouchPad, RadSurf finished loading first on 32 sites;
-- **light**: peak memory around 110–210 MB across 40 sites, against 220–490 MB for one page in Atlas;
-- **stable**: no crashes across the full test runs.
+## Features and highlights
+
+### Highlights
+- **Opens today's web on a 2011 tablet.** Sites the stock browser can no longer handle (BBC, The Guardian, eBay, Amazon, Wikipedia, GitHub, MDN, Reddit, ESPN...) load and are usable.
+- **Faster than Atlas** (WPE WebKit) on 32 of 40 test sites on the same TouchPad.
+- **About half the memory or less:** about 110–210 MB peak across a 40-site run, against 220–490 MB for a single page in Atlas.
+- **Acid3: 100/100** (the stock browser scores 94).
+- **Responsive while pages work:** you can scroll and tap while heavy pages are still running scripts, and the page draws before slow scripts finish.
+- **Feels native:** designed to look and behave like the stock webOS browser, with the system status bar, app menu, cards and banners.
+
+### Browsing and touch
+- Drag to scroll, flick for momentum, and stock-style scroll indicators.
+- Pinch to zoom with re-layout, so text reflows at the new size.
+- Tap and hold to select text and copy it.
+- Tap and hold a link to **Open In New Card**, **Share Link** or **Copy URL**.
+- Tap and hold an image to **Copy To Photos**, **Share Image** or **Set Wallpaper**.
+- Portrait and landscape, following the TouchPad's rotation.
+- Several cards at once, each with its own page.
+- The webOS on-screen keyboard for the address bar and web forms.
+
+### Toolbar and menus
+- **Back and forward.**
+- **Address bar:** type an address or search words, a lock on HTTPS pages, and a loading line that always completes.
+- **Reload and Stop.**
+- **Share:** Add Bookmark, Share Link by email, Add to Launcher (a home-screen icon for the page).
+- **New Card.**
+- **Bookmarks / History / Downloads** panel, sliding in from the right.
+- **App menu:**
+  - **Reader View:** the article text alone, easy to read.
+  - **Disable JavaScript on This Site:** per-site switch.
+  - **Preferences.**
+  - **Report:** emails the address of a page that does not work well.
+  - **Help.**
+- **Start page** with a web search box.
+
+### Preferences
+- Default search engine: Google, Bing, DuckDuckGo, Wikipedia or Yahoo.
+- Turn JavaScript on or off, and turn image loading on or off.
+- Block advertisements.
+- Ask sites not to track me (Do Not Track).
+- Request mobile sites.
+- Text size: Small, Medium, Large, Extra Large.
+- Clear history, cookies or cache.
+
+### Downloads
+- Saves files to `/media/internal/downloads`, with progress, cancel and retry.
+- Opens finished downloads in the right webOS app.
+
+### Web platform
+**JavaScript** runs on QuickJS-ng, a modern engine; NetSurf's own (Duktape) handles only ES5:
+- ES2023 and later language features, `async`/`await`, ES modules and dynamic `import()`.
+- `fetch`, XMLHttpRequest, Blob, FileReader, FormData, `structuredClone`, Streams, `TextEncoder`/`TextDecoder`, `crypto.getRandomValues`.
+- MutationObserver, IntersectionObserver, ResizeObserver.
+- Custom elements, Shadow DOM with slots, and Web Workers (run on the main thread).
+- localStorage and IndexedDB, kept between visits, plus sessionStorage.
+- Canvas 2D drawing.
+- `Intl` date and number formatting.
+- Compiled scripts are cached on disk, so returning to a site is faster.
+
+**CSS:**
+- Custom properties (`var()`), `calc()`, `min()`, `max()` and `clamp()`.
+- Flexbox with `gap`, and CSS Grid (templates, named areas, `fr`, `minmax()`, `repeat()`).
+- Cascade layers (`@layer`), `@supports`, nested `@media`, and range media queries (`width >= 50rem`).
+- Modern selectors: `:is()`, `:where()`, `:not()` lists and `:scope`.
+- `display: contents`, logical properties (`margin-inline`, `inset-block`...), `aspect-ratio`, `object-fit`.
+- Rounded corners, linear gradients, `background-size`, CSS masks, `translate` transforms.
+- `#rgba` colours.
+- Icon web fonts (WOFF and WOFF2), so site icons show; text uses the TouchPad's own fonts.
+
+**HTML, images and network:**
+- HTML5 parsing, `<details>`/`<summary>`, `<template>`, form validation.
+- Responsive images (`srcset`, `<picture>`) and lazy loading.
+- Inline and external SVG.
+- WebP, PNG, JPEG and GIF.
+- HTTPS via OpenSSL 1.1.1 with a current certificate bundle, and Brotli and gzip compression.
+
+### Privacy and identity
+- RadSurf identifies itself honestly as NetSurf and does not pretend to be Chrome or Safari. Compatibility comes from implementing the standards, not from spoofing.
+- Built-in, rule-based ad hiding, with no tracking of its own.
+- Settings, cookies and storage stay on the device in `/media/internal/.netsurf/`.
 
 ## Install
 
@@ -48,7 +124,8 @@ The report includes the page address, so check that it holds nothing private bef
 
 - Very script-heavy sites (large React/Next.js apps) can keep the CPU busy for many seconds after the page appears. Scrolling stays responsive during that time, but new content fills in slowly.
 - No audio or video playback, and no Flash.
-- Some layouts are still off: for example, column content on nytimes.com and some web fonts.
+- Not yet supported in CSS: `:has()`, partial transparency (`opacity` between 0 and 1), radial and conic gradients, `text-shadow`, and transforms other than translation. Page text uses the TouchPad's own fonts, not the site's.
+- Some layouts are still off: for example, column content on nytimes.com.
 - Text input relies on the webOS on-screen keyboard. Hardware keyboards are lightly tested.
 
 ## Building
