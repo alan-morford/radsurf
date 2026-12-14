@@ -1818,6 +1818,17 @@ html_redraw_text_decoration_block(struct box *box,
 				return false;
 			}
 		} else if ((c->type == BOX_INLINE_CONTAINER) || (c->type == BOX_BLOCK)) {
+			/* decorations do not propagate to out-of-flow
+			 * descendants (CSS 2.1 16.3.1): skip absolutely
+			 * positioned and floated blocks, such as a link's
+			 * visually hidden "sr-only" label */
+			if (c->type == BOX_BLOCK && c->style != NULL &&
+			    (css_computed_position(c->style) ==
+					CSS_POSITION_ABSOLUTE ||
+			     css_computed_position(c->style) ==
+					CSS_POSITION_FIXED ||
+			     css_computed_float(c->style) != CSS_FLOAT_NONE))
+				continue;
 			if (!html_redraw_text_decoration_block(c,
 					x + c->x, y + c->y,
 					scale, colour, ratio, ctx))

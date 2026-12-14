@@ -686,6 +686,42 @@ static void box_generated_bg(html_content *content, struct box *gen)
 	nsurl_unref(url);
 }
 
+/* is n a <summary> element? */
+static bool box_node_is_summary(dom_node *n)
+{
+	dom_string *nm = NULL;
+	bool is = false;
+	if (n != NULL && dom_node_get_node_name(n, &nm) == DOM_NO_ERR &&
+			nm != NULL) {
+		is = strcasecmp(dom_string_data(nm), "summary") == 0;
+		dom_string_unref(nm);
+	}
+	return is;
+}
+
+/* The disclosure triangle default.css gives summary::before.  Browsers
+ * show it only while the summary is display: list-item with a list
+ * style other than none, so a page that makes its summary flex or
+ * block, or sets list-style: none, gets no marker. */
+#define SUMMARY_MARKER_CLOSED "\xe2\x96\xba\xc2\xa0"	/* U+25BA U+00A0 */
+#define SUMMARY_MARKER_OPEN   "\xe2\x96\xbc\xc2\xa0"	/* U+25BC U+00A0 */
+
+static bool box_summary_marker_hidden(dom_node *n, const struct box *box,
+		const char *text)
+{
+	const css_computed_style *st;
+	if (strcmp(text, SUMMARY_MARKER_CLOSED) != 0 &&
+			strcmp(text, SUMMARY_MARKER_OPEN) != 0)
+		return false;
+	if (!box_node_is_summary(n))
+		return false;
+	st = box->style;
+	if (st == NULL)
+		return true;
+	return ns_computed_display(st, false) != CSS_DISPLAY_LIST_ITEM ||
+		css_computed_list_style_type(st) == CSS_LIST_STYLE_TYPE_NONE;
+}
+
 /**
  * Construct the box(es) for a ::before or ::after pseudo element.
  *
@@ -726,6 +762,9 @@ box_construct_generate(dom_node *n,
 
 	text = box_generated_text(n, content, style, c_item);
 	if (text == NULL)
+		return;
+
+	if (box_summary_marker_hidden(n, box, text))
 		return;
 
 	/* flex containers: the pseudo element is a flex item, so it is
@@ -1183,13 +1222,14 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 	/* form controls come back inline-block; as flex items they are
 	 * blockified too, so each is its own item (with its own order,
 	 * z-index and flex sizing) rather than sharing an anonymous one */
-	if (box->type == BOX_INLINE_BLOCK && props.containing_block != NULL &&
+	if ((box->type == BOX_INLINE_BLOCK || box->type == BOX_INLINE_FLEX) &&
+	    props.containing_block != NULL &&
 	    (props.containing_block->type == BOX_FLEX ||
 	     props.containing_block->type == BOX_INLINE_FLEX) &&
 	    css_computed_position(box->style) != CSS_POSITION_ABSOLUTE &&
 	    css_computed_position(box->style) != CSS_POSITION_FIXED &&
 	    box_construct_is_child_of(ctx->n, props.containing_block->node))
-		box->type = BOX_BLOCK;
+		box->type = box->type == BOX_INLINE_FLEX ? BOX_FLEX : BOX_BLOCK;
 
 	if (props.node_is_root == false && box->type != BOX_NONE &&
 			box_slot_projection_hidden(ctx->n))
@@ -1327,8 +1367,10 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 				box->styles->styles[CSS_PSEUDO_ELEMENT_BEFORE]);
 	} else {
 		if (ns_computed_display(box->style, props.node_is_root) ==
-				CSS_DISPLAY_LIST_ITEM) {
-			/* List item: compute marker */
+				CSS_DISPLAY_LIST_ITEM &&
+				!box_node_is_summary(ctx->n)) {
+			/* List item: compute marker (a summary's is its
+			 * ::before, see box_summary_marker_hidden) */
 			if (box_construct_marker(box, props.title, ctx,
 					props.containing_block) == false)
 				return false;

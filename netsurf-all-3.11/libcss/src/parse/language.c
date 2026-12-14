@@ -75,6 +75,28 @@ static css_error parseAttrib(css_language *c,
 static css_error parseNth(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		css_selector_detail_value *value);
+/* Standard pseudo-elements that NetSurf has no rendering for */
+static bool unrendered_pseudo_element(const char *n, size_t len)
+{
+	static const char *const names[] = {
+		"backdrop", "placeholder", "selection", "marker",
+		"file-selector-button", "cue", "cue-region", "spelling-error",
+		"grammar-error", "target-text", "part", "slotted", "highlight",
+		"details-content", "search-text",
+		"view-transition", "view-transition-group",
+		"view-transition-image-pair", "view-transition-old",
+		"view-transition-new", "scroll-marker", "scroll-marker-group",
+		"scroll-button", "column", "picker", "picker-icon", "checkmark"
+	};
+	size_t i;
+	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		if (strlen(names[i]) == len &&
+				strncasecmp(names[i], n, len) == 0)
+			return true;
+	}
+	return false;
+}
+
 static css_error parsePseudo(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		bool in_not, css_selector_detail *specific);
@@ -2600,6 +2622,32 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 	     (lwc_string_length(token->idata) == 12 &&
 	      strncasecmp(lwc_string_data(token->idata), "host-context",
 			12) == 0))) {
+		if (token->type == CSS_TOKEN_FUNCTION) {
+			int depth = 1;
+			while (depth > 0) {
+				token = parserutils_vector_iterate(vector, ctx);
+				if (token == NULL)
+					return CSS_INVALID;
+				if (token->type == CSS_TOKEN_FUNCTION ||
+						tokenIsChar(token, '('))
+					depth++;
+				else if (tokenIsChar(token, ')'))
+					depth--;
+			}
+		}
+		qname.name = c->strings[LEFT];
+		return css__stylesheet_selector_detail_init(c->sheet,
+				CSS_SELECTOR_PSEUDO_CLASS, &qname, detail_value,
+				value_type, false, specific);
+	}
+
+	/* Standard pseudo-elements NetSurf does not generate (::backdrop,
+	 * ::placeholder, ::selection, ::marker, ::part()...): accepted as a
+	 * selector that matches nothing, so a list such as
+	 * ":root, ::backdrop" keeps its rule instead of being dropped whole. */
+	if (require_element && !in_not && unrendered_pseudo_element(
+			lwc_string_data(token->idata),
+			lwc_string_length(token->idata))) {
 		if (token->type == CSS_TOKEN_FUNCTION) {
 			int depth = 1;
 			while (depth > 0) {

@@ -819,6 +819,22 @@ box_button(dom_node *n,
 
 	box->type = BOX_INLINE_BLOCK;
 
+	/* display: flex / inline-flex: the contents (icon, label...) are
+	 * laid out as flex items, as browsers do.  A flex button with an
+	 * auto width shrink-wraps like any button, so it stays an inline
+	 * flex box unless the page gives it a width. */
+	if (box->style != NULL) {
+		enum css_display_e d = ns_computed_display(box->style, false);
+		css_fixed w;
+		css_unit wu;
+		if (d == CSS_DISPLAY_INLINE_FLEX ||
+		    (d == CSS_DISPLAY_FLEX && css_computed_width(box->style,
+				&w, &wu) == CSS_WIDTH_AUTO))
+			box->type = BOX_INLINE_FLEX;
+		else if (d == CSS_DISPLAY_FLEX)
+			box->type = BOX_FLEX;
+	}
+
 	/* Just render the contents */
 
 	return true;

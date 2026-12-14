@@ -169,12 +169,12 @@ dialog { display: block; position: absolute; left: 0; right: 0;
 	background-color: #fff; color: #000; }
 dialog:not([open]) { display: none; }
 
-details, summary { display: block; }
-summary { cursor: pointer; }
-summary:before { content: "\25b8  "; }
-details[open] > summary:before { content: "\25be  "; }
+details { display: block; }
+summary { display: list-item; list-style-type: disc; cursor: pointer; }
+summary:before { content: "\25ba\a0"; }
+details[open] > summary:before { content: "\25bc\a0"; }
 details:not([open]) > * { display: none; }
-details:not([open]) > summary { display: block; }
+details:not([open]) > summary { display: list-item; }
 
 hgroup, search, menu, legend { display: block; }
 progress, meter { display: inline-block; width: 10em; height: 1em;

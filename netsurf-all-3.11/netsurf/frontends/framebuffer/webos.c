@@ -165,6 +165,17 @@ void webos_early_init(int *pargc, char **argv)
 		else
 			snprintf(logname, sizeof logname, WEBOS_USER_DIR "/netsurf-%d.log",
 				 webos_instance + 1);
+		/* keep the last run's log: after a crash and relaunch it
+		 * holds what led up to the crash */
+		{
+			char prev[72];
+			size_t ln = strlen(logname);
+			if (ln > 4 && ln + 6 < sizeof prev) {
+				memcpy(prev, logname, ln - 4);
+				memcpy(prev + ln - 4, ".prev.log", 10);
+				rename(logname, prev);
+			}
+		}
 		lf = fopen(logname, "w");
 		if (lf != NULL) {
 			dup2(fileno(lf), 1);
