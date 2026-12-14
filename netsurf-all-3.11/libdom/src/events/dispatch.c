@@ -8,6 +8,7 @@
 #include <assert.h>
 
 #include "core/document.h"
+#include "core/node.h"
 #include "events/dispatch.h"
 #include "events/mutation_event.h"
 
@@ -128,6 +129,8 @@ dom_exception __dom_dispatch_attr_modified_event(dom_document *doc,
 	dom_string *type = NULL;
 	dom_exception err;
 
+	_dom_tree_changed();
+
 	err = _dom_mutation_event_create(&evt);
 	if (err != DOM_NO_ERR)
 		return err;
@@ -207,6 +210,8 @@ dom_exception __dom_dispatch_subtree_modified_event(dom_document *doc,
 	struct dom_mutation_event *evt;
 	dom_string *type = NULL;
 	dom_exception err;
+
+	_dom_tree_changed();
 
 	err = _dom_mutation_event_create(&evt);
 	if (err != DOM_NO_ERR)

@@ -305,4 +305,13 @@ dom_exception _dom_node_dispatch_node_change_event(dom_document *doc,
 			(dom_mutation_type) (change), \
 			(bool *) (success))
 
+/* bumped on every change to any tree's structure (attach, detach,
+ * replace); node lists cache positions while it is unchanged */
+extern uint32_t _dom_tree_gen;
+static inline void _dom_tree_changed(void)
+{
+	if (++_dom_tree_gen == 0)
+		_dom_tree_gen = 1;
+}
+
 #endif

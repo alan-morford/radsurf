@@ -282,8 +282,38 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet)
 	if (sheet->parser != NULL)
 		css__parser_destroy(sheet->parser);
 
-	if (sheet->cached_style != NULL)
+	if (sheet->cached_style != NULL) {
 		css__stylesheet_style_destroy(sheet->cached_style);
+		sheet->cached_style = NULL;
+	}
+
+	/* var() values */
+	for (index = 0; index < sheet->n_varblobs; index++) {
+		css_varblob *b = sheet->varblobs[index];
+		int32_t t;
+		uint8_t k;
+		if (b == NULL)
+			continue;
+		lwc_string_unref(b->name);
+		for (t = 0; t < b->ntoks; t++)
+			if (b->toks[t].idata != NULL)
+				lwc_string_unref(b->toks[t].idata);
+		free(b->toks);
+		free(b->longhands);
+		if (b->cache != NULL) {
+			for (k = 0; k < b->ncache; k++)
+				if (b->cache[k].style != NULL) {
+					/* not via style_destroy: that would
+					 * park it in sheet->cached_style */
+					free(b->cache[k].style->bytecode);
+					free(b->cache[k].style);
+				}
+			free(b->cache);
+		}
+		free(b);
+	}
+	free(sheet->varblobs);
+	free(sheet->vb_table);
 
 	/* destroy string vector */
 	for (index = 0; index < sheet->string_vector_c; index++) {
@@ -1254,6 +1284,78 @@ css_error css__stylesheet_rule_add_selector(css_stylesheet *sheet,
  * \param style	 The style to add
  * \return CSS_OK on success, appropriate error otherwise
  */
+css_error css__stylesheet_varblob_add(css_stylesheet *sheet,
+		css_varblob *blob, uint32_t *index)
+{
+	if (sheet->n_varblobs == sheet->varblobs_alloc) {
+		uint32_t n = sheet->varblobs_alloc ?
+				sheet->varblobs_alloc * 2 : 16;
+		css_varblob **v = realloc(sheet->varblobs, n * sizeof(*v));
+		if (v == NULL)
+			return CSS_NOMEM;
+		sheet->varblobs = v;
+		sheet->varblobs_alloc = n;
+	}
+	*index = sheet->n_varblobs;
+	blob->index = *index;
+	sheet->varblobs[sheet->n_varblobs++] = blob;
+
+	/* index it once there are enough to make scanning slow */
+	if (sheet->n_varblobs >= 32 &&
+	    sheet->n_varblobs > sheet->vb_table_size) {
+		uint32_t size = sheet->vb_table_size ?
+				sheet->vb_table_size * 4 : 256, i;
+		css_varblob **t = calloc(size, sizeof(*t));
+		if (t != NULL) {
+			free(sheet->vb_table);
+			sheet->vb_table = t;
+			sheet->vb_table_size = size;
+			for (i = 0; i < sheet->n_varblobs; i++) {
+				css_varblob *b = sheet->varblobs[i];
+				b->hnext = t[b->hash & (size - 1)];
+				t[b->hash & (size - 1)] = b;
+			}
+		}
+	} else if (sheet->vb_table != NULL) {
+		uint32_t k = blob->hash & (sheet->vb_table_size - 1);
+		blob->hnext = sheet->vb_table[k];
+		sheet->vb_table[k] = blob;
+	}
+	return CSS_OK;
+}
+
+static bool varblob_is(const css_varblob *b, lwc_string *name,
+		const css_vtok *toks, int32_t ntoks, uint32_t hash)
+{
+	int32_t i;
+	if (b->hash != hash || b->name != name || b->ntoks != ntoks)
+		return false;
+	for (i = 0; i < ntoks; i++)
+		if (b->toks[i].type != toks[i].type ||
+		    b->toks[i].idata != toks[i].idata)
+			return false;
+	return true;
+}
+
+int32_t css__stylesheet_varblob_find(css_stylesheet *sheet,
+		lwc_string *name, const css_vtok *toks, int32_t ntoks,
+		uint32_t hash)
+{
+	uint32_t i;
+	if (sheet->vb_table != NULL) {
+		const css_varblob *b;
+		for (b = sheet->vb_table[hash & (sheet->vb_table_size - 1)];
+				b != NULL; b = b->hnext)
+			if (varblob_is(b, name, toks, ntoks, hash))
+				break;
+		return b != NULL ? (int32_t) b->index : -1;
+	}
+	for (i = 0; i < sheet->n_varblobs; i++)
+		if (varblob_is(sheet->varblobs[i], name, toks, ntoks, hash))
+			return (int32_t) i;
+	return -1;
+}
+
 css_error css__stylesheet_rule_append_style(css_stylesheet *sheet,
 		css_rule *rule, css_style *style)
 {
@@ -1718,4 +1820,25 @@ size_t _rule_size(const css_rule *r)
 	}
 
 	return bytes;
+}
+
+css_error css_stylesheet_has_declarations(css_stylesheet *sheet,
+		bool *result)
+{
+	css_rule *r;
+
+	if (sheet == NULL || result == NULL)
+		return CSS_BADPARM;
+
+	*result = false;
+	for (r = sheet->rule_list; r != NULL; r = r->next) {
+		if (r->type == CSS_RULE_SELECTOR) {
+			css_rule_selector *rs = (css_rule_selector *) r;
+			if (rs->style != NULL && rs->style->used > 0) {
+				*result = true;
+				break;
+			}
+		}
+	}
+	return CSS_OK;
 }

@@ -104,6 +104,19 @@ bool html_css_process_style(struct html_content *htmlc, dom_node *node);
  */
 bool html_css_update_style(struct html_content *htmlc, dom_node *node);
 
+/**
+ * A selection context reflecting the document's <style> elements as they
+ * are now, for getComputedStyle: c->select_ctx unless a <style> changed and
+ * is not reconverted yet, in which case a temporary context with such
+ * sheets parsed synchronously.  Release with html_css_sync_select_ctx_done.
+ */
+css_select_ctx *html_css_sync_select_ctx(struct html_content *c,
+		css_stylesheet ***temps, unsigned int *ntemps);
+void html_css_sync_select_ctx_free(struct html_content *c);
+void html_css_sync_select_ctx_done(struct html_content *c,
+		css_select_ctx *ctx, css_stylesheet **temps,
+		unsigned int ntemps);
+
 
 
 #endif

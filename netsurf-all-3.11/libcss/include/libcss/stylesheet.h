@@ -160,6 +160,11 @@ css_error css_stylesheet_set_disabled(css_stylesheet *sheet, bool disabled);
 
 css_error css_stylesheet_size(css_stylesheet *sheet, size_t *size);
 
+/* Whether the sheet's first rule kept any declaration: for testing if a
+ * declaration is understood (CSS @supports) via an inline-style sheet. */
+css_error css_stylesheet_has_declarations(css_stylesheet *sheet,
+		bool *result);
+
 #ifdef __cplusplus
 }
 #endif

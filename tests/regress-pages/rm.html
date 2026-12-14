@@ -1,0 +1,13 @@
+<!DOCTYPE html><html><body><div id="a"><b>x</b></div><script>
+var r=[], a=document.getElementById('a'), b=a.firstChild;
+document.addEventListener('DOMNodeRemoved', function(e){ r.push('docC:' + e.target.nodeName + ':' + e.eventPhase); }, true);
+document.addEventListener('DOMNodeRemoved', function(e){ r.push('docB:' + e.target.nodeName + ':' + e.eventPhase); });
+a.removeChild(b); r.push('|');
+var c=document.createElement('i'); a.appendChild(c); c.remove(); r.push('|');
+var lk=document.createElement('a'); lk.href='#clicked'; lk.addEventListener('click', function(){ r.push('lkclick'); }); document.body.appendChild(lk);
+window.addEventListener('click', function(e){ r.push('winB:' + e.target.nodeName); });
+window.addEventListener('click', function(e){ r.push('winC:' + e.target.nodeName); }, true);
+var cb=document.createElement('input'); cb.type='checkbox'; document.body.appendChild(cb); cb.addEventListener('change', function(){ r.push('change:' + cb.checked); }); r.push("pre:" + cb.checked + ":" + typeof cb.checked); cb.click(); r.push("post:" + cb.checked); cb.checked = true; r.push("set:" + cb.checked);
+lk.click();
+setTimeout(function(){ r.push('hash=' + location.hash); console.log('RM ' + r.join(' ')); }, 300);
+</script></body></html>

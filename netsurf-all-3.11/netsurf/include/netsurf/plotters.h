@@ -79,6 +79,13 @@ struct redraw_context {
 	 *  plot operations without using a global.
 	 */
 	void *priv;
+
+	/**
+	 * When set, images are plotted as masks: their shape (alpha) is
+	 * painted in mask_colour.  Used for CSS mask-image.
+	 */
+	bool mask;
+	colour mask_colour;
 };
 
 
@@ -326,6 +333,19 @@ struct plotter_table {
 	 *  than once. See desktop/knockout.c
 	 */
 	bool option_knockout;
+
+	/**
+	 * Optional: clip what is drawn next to a rounded rectangle.
+	 *
+	 * With \a begin true, remember what lies under the corners of
+	 * \a box (radii: rx, ry for top left, top right, bottom right and
+	 * bottom left); with \a begin false, put back the part of the
+	 * corners outside the curves.  Calls nest.  box NULL with begin
+	 * false resets.
+	 */
+	nserror (*rounded_clip)(const struct redraw_context *ctx,
+			const struct rect *box, const float *radii,
+			bool begin);
 };
 
 #endif

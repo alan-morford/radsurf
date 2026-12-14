@@ -148,6 +148,18 @@ typedef struct css_select_handler {
 	 */
 	css_error (*get_libcss_node_data)(void *pw, void *node,
 			void **libcss_node_data);
+
+	/**
+	 * Get the composed computed style of the node's parent, for the
+	 * custom properties (var()) it passes on.  May be NULL.
+	 *
+	 * \param pw      HTML document
+	 * \param node    DOM node
+	 * \param parent  Updated to the parent's style, or NULL
+	 * \return CSS_OK on success, or appropriate error otherwise
+	 */
+	css_error (*parent_style)(void *pw, void *node,
+			const struct css_computed_style **parent);
 } css_select_handler;
 
 /**

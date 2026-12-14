@@ -54,6 +54,12 @@ dom_exception _dom_event_initialise(dom_event *evt)
 
 	evt->namespace = NULL;
 
+	/* webOS port: these were left uninitialised, so reading
+	 * Event.target before dispatch read garbage */
+	evt->target = NULL;
+	evt->current = NULL;
+	evt->phase = 0;
+
 	evt->refcnt = 1;
 	evt->in_dispatch = false;
 	evt->is_initialised = false;
@@ -69,6 +75,11 @@ void _dom_event_finalise(dom_event *evt)
 		dom_string_unref(evt->type);
 	if (evt->namespace != NULL)
 		dom_string_unref(evt->namespace);
+	/* the event keeps its target alive (scripts may hold the event) */
+	if (evt->target != NULL)
+		dom_node_unref(evt->target);
+	evt->target = NULL;
+	evt->current = NULL;
 	
 	evt->stop = false;
 	evt->stop_now = false;

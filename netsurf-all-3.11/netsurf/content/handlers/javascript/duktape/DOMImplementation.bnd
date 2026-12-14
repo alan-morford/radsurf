@@ -10,7 +10,35 @@
 
 prologue DOMImplementation ()
 %{
+#include <string.h>
+#include <stdlib.h>
 #include "utils/corestrings.h"
+
+/* check an XML qualified name: bad characters give InvalidCharacterError,
+ * a misplaced colon NamespaceError */
+static dom_exception qname_check(const char *q)
+{
+	const unsigned char *p = (const unsigned char *)q;
+	const char *c;
+
+	if (*p == '\0')
+		return DOM_INVALID_CHARACTER_ERR;
+	for (; *p; p++) {
+		bool first = (p == (const unsigned char *)q);
+		if (*p >= 0x80 || *p == '_' || *p == ':' ||
+		    (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z'))
+			continue;
+		if (!first && ((*p >= '0' && *p <= '9') || *p == '-' ||
+			       *p == '.'))
+			continue;
+		return DOM_INVALID_CHARACTER_ERR;
+	}
+	c = strchr(q, ':');
+	if (c != NULL && (c == q || c[1] == '\0' || strchr(c + 1, ':') != NULL ||
+			  (c[1] >= '0' && c[1] <= '9') || c[1] == '-' || c[1] == '.'))
+		return DOM_NAMESPACE_ERR;
+	return DOM_NO_ERR;
+}
 %}
 
 method DOMImplemention::hasFeature ()
@@ -117,4 +145,65 @@ out:
 		return 1;
 	}
 	return 0; /* Coerced to undefined */
+%}
+
+method DOMImplementation::createDocumentType ()
+%{
+	char *q = NULL, *pub = NULL, *sys = NULL;
+	struct dom_document_type *dt = NULL;
+	dom_exception exc;
+
+	q = strdup(duk_safe_to_string(ctx, 0));
+	pub = strdup(duk_safe_to_string(ctx, 1));
+	sys = strdup(duk_safe_to_string(ctx, 2));
+	if (q == NULL || pub == NULL || sys == NULL) {
+		free(q); free(pub); free(sys);
+		return duk_error(ctx, DUK_ERR_ERROR, "out of memory");
+	}
+	exc = qname_check(q);
+	if (exc == DOM_NO_ERR)
+		exc = dom_implementation_create_document_type(q, pub, sys, &dt);
+	free(q); free(pub); free(sys);
+	if (exc != DOM_NO_ERR)
+		return dukky_throw_dom(ctx, exc);
+	dukky_push_node(ctx, (struct dom_node *)dt);
+	dom_node_unref(dt);
+	return 1;
+%}
+
+method DOMImplementation::createDocument ()
+%{
+	char *ns = NULL, *q = NULL;
+	struct dom_document_type *dt = NULL;
+	struct dom_document *doc = NULL;
+	dom_exception exc;
+	uint32_t type = DOM_IMPLEMENTATION_XML;
+
+	if (!duk_is_null(ctx, 0) && !duk_is_undefined(ctx, 0)) {
+		const char *s = duk_safe_to_string(ctx, 0);
+		if (s[0] != '\0') ns = strdup(s);
+	}
+	if (!duk_is_null(ctx, 1) && !duk_is_undefined(ctx, 1)) {
+		const char *s = duk_safe_to_string(ctx, 1);
+		if (s[0] != '\0') q = strdup(s);
+	}
+	if (duk_get_top(ctx) > 2 && dukky_instanceof(ctx, 2, PROTO_NAME(NODE))) {
+		node_private_t *p;
+		duk_get_prop_string(ctx, 2, PRIVATE_MAGIC);
+		p = duk_get_pointer(ctx, -1);
+		duk_pop(ctx);
+		if (p != NULL)
+			dt = (struct dom_document_type *)p->node;
+	}
+	/* an XHTML document gets the HTML document interface */
+	if (ns != NULL && strcmp(ns, "http://www.w3.org/1999/xhtml") == 0)
+		type = DOM_IMPLEMENTATION_HTML;
+	exc = dom_implementation_create_document(type, ns, q, dt,
+			NULL, NULL, &doc);
+	free(ns); free(q);
+	if (exc != DOM_NO_ERR)
+		return dukky_throw_dom(ctx, exc);
+	dukky_push_node(ctx, (struct dom_node *)doc);
+	dom_node_unref(doc);
+	return 1;
 %}

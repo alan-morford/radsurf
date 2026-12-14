@@ -249,16 +249,19 @@ struct curl_fetch_info {
 	bool sent_ssl_chain;	/**< Have we tried to send the SSL chain */
 	bool had_headers;	/**< Headers have been processed. */
 	bool abort;		/**< Abort requested. */
+	bool in_done;	/**< fetch_curl_done is delivering its result */
 	bool stopped;		/**< Download stopped on purpose. */
 	bool only_2xx;		/**< Only HTTP 2xx responses acceptable. */
 	bool downgrade_tls;	/**< Downgrade to TLS 1.2 */
 	nsurl *url;		/**< URL of this fetch. */
 	lwc_string *host;	/**< The hostname of this fetch. */
 	struct curl_slist *headers;	/**< List of request headers. */
+	char *method;		/**< Request method other than GET/POST, or 0. */
 	char *location;		/**< Response Location header, or 0. */
 	unsigned long content_length;	/**< Response Content-Length, or 0. */
 	char *cookie_string;	/**< Cookie string for this fetch */
 	char *realm;		/**< HTTP Auth Realm */
+	bool www_auth;		/**< a WWW-Authenticate header was sent */
 	struct fetch_postdata *postdata; /**< POST data */
 	NSCURL_POSTDATA_T *curl_postdata; /**< POST data in curl representation */
 
@@ -438,6 +441,7 @@ static struct curl_fetch_info *fetch_alloc(void)
 	fetch->sent_ssl_chain = false;
 	fetch->had_headers = false;
 	fetch->abort = false;
+	fetch->in_done = false;
 	fetch->stopped = false;
 	fetch->only_2xx = false;
 	fetch->downgrade_tls = false;
@@ -445,10 +449,12 @@ static struct curl_fetch_info *fetch_alloc(void)
 	fetch->url = NULL;
 	fetch->host = NULL;
 	fetch->location = NULL;
+	fetch->method = NULL;
 	fetch->content_length = 0;
 	fetch->http_code = 0;
 	fetch->cookie_string = NULL;
 	fetch->realm = NULL;
+	fetch->www_auth = false;
 	fetch->last_progress_update = 0;
 	fetch->postdata = NULL;
 	fetch->curl_postdata = NULL;
@@ -533,6 +539,25 @@ fetch_curl_setup(struct fetch *parent_fetch,
 			 nsoption_charp(accept_language));
 		s[sizeof s - 1] = 0;
 		APPEND(fetch->headers, s);
+	} else {
+		/* every browser sends one; bot filters (Akamai) treat a
+		 * request without it as a robot */
+		APPEND(fetch->headers, "Accept-Language: en-US,en;q=0.5");
+	}
+
+	/* the Accept header browsers send, unless the caller (a script's
+	 * request) gave its own: without one Akamai's bot filter serves
+	 * an empty page (Amazon, IMDb) */
+	{
+		bool own = false;
+		for (i = 0; headers[i] != NULL; i++) {
+			if (strncasecmp(headers[i], "Accept:", 7) == 0)
+				own = true;
+		}
+		if (!own) {
+			APPEND(fetch->headers, "Accept: text/html,application/xhtml+xml,"
+			       "application/xml;q=0.9,*/*;q=0.8");
+		}
 	}
 
 	if (nsoption_charp(accept_charset) != NULL &&
@@ -548,8 +573,17 @@ fetch_curl_setup(struct fetch *parent_fetch,
 		APPEND(fetch->headers, "DNT: 1");
 	}
 
-	/* And add any headers specified by the caller */
+	/* And add any headers specified by the caller (a script's request
+	 * method comes as the X-NetSurf-Method pseudo header) */
 	for (i = 0; headers[i] != NULL; i++) {
+		if (strncasecmp(headers[i], "X-NetSurf-Method:", 17) == 0) {
+			const char *m = headers[i] + 17;
+			while (*m == ' ')
+				m++;
+			free(fetch->method);
+			fetch->method = strdup(m);
+			continue;
+		}
 		APPEND(fetch->headers, headers[i]);
 	}
 
@@ -1197,6 +1231,19 @@ static CURLcode fetch_curl_set_options(struct curl_fetch_info *f)
 	if (code != CURLE_OK) {
 		return code;
 	}
+	/* handles are reused: always set (or clear) the method */
+	if (f->method != NULL && strcmp(f->method, "HEAD") == 0) {
+		SETOPT(CURLOPT_CUSTOMREQUEST, NULL);
+		SETOPT(CURLOPT_NOBODY, 1L);
+	} else {
+		SETOPT(CURLOPT_NOBODY, 0L);
+		if (f->postdata->type == FETCH_POSTDATA_NONE &&
+		    f->method == NULL) {
+			/* NOBODY=0 can leave curl in POST mode */
+			SETOPT(CURLOPT_HTTPGET, 1L);
+		}
+		SETOPT(CURLOPT_CUSTOMREQUEST, f->method);
+	}
 
 	f->cookie_string = urldb_get_cookie(f->url, true);
 	if (f->cookie_string) {
@@ -1420,6 +1467,12 @@ static void fetch_curl_abort(void *vf)
 	struct curl_fetch_info *f = (struct curl_fetch_info *)vf;
 	assert(f);
 	NSLOG(netsurf, INFO, "fetch %p, url '%s'", f, nsurl_access(f->url));
+	if (f->in_done) {
+		/* aborted from its own done callback: already stopped and
+		 * off the queues; fetch_curl_done frees it */
+		f->abort = true;
+		return;
+	}
 	if (f->curl_handle) {
 		if (inside_curl) {
 			NSLOG(netsurf, DEBUG, "Deferring cleanup");
@@ -1450,6 +1503,7 @@ static void fetch_curl_free(void *vf)
 	nsurl_unref(f->url);
 	lwc_string_unref(f->host);
 	free(f->location);
+	free(f->method);
 	free(f->cookie_string);
 	free(f->realm);
 	if (f->headers) {
@@ -1507,8 +1561,10 @@ static bool fetch_curl_process_headers(struct curl_fetch_info *f)
 		return true;
 	}
 
-	/* handle HTTP 401 (Authentication errors) */
-	if (http_code == 401) {
+	/* handle HTTP 401 (Authentication errors): only a challenge
+	 * (WWW-Authenticate) asks for a login; otherwise, as in browsers,
+	 * the body is the page (bot checks such as DataDome send 401) */
+	if (http_code == 401 && f->www_auth) {
 		msg.type = FETCH_AUTH;
 		msg.data.auth.realm = f->realm;
 		fetch_send_callback(&msg, f->fetch_handle);
@@ -1601,6 +1657,7 @@ static void fetch_curl_done(CURL *curl_handle, CURLcode result)
 	}
 
 	fetch_curl_stop(f);
+	f->in_done = true;
 
 	if (f->sent_ssl_chain == false) {
 		fetch_curl_report_certs_upstream(f);
@@ -1817,7 +1874,7 @@ static size_t fetch_curl_data(char *data, size_t size, size_t nmemb, void *_f)
 	/* ignore body if this is a 401 reply by skipping it and reset
 	 * the HTTP response code to enable follow up fetches.
 	 */
-	if (f->http_code == 401) {
+	if (f->http_code == 401 && f->www_auth) {
 		f->http_code = 0;
 		return size * nmemb;
 	}
@@ -1896,6 +1953,7 @@ fetch_curl_header(char *data, size_t size, size_t nmemb, void *_f)
 	} else if (17 < size && strncasecmp(data, "WWW-Authenticate:", 17) == 0) {
 		/* extract the first Realm from WWW-Authenticate header */
 		SKIP_ST(17);
+		f->www_auth = true;
 
 		while (i < (int) size - 5 &&
 				strncasecmp(data + i, "realm", 5))
@@ -2047,7 +2105,11 @@ nserror fetch_curl_register(void)
 	SETOPT(NSCURLOPT_PROGRESS_FUNCTION, fetch_curl_progress);
 	SETOPT(CURLOPT_NOPROGRESS, 0);
 	SETOPT(CURLOPT_USERAGENT, user_agent_string());
+#ifdef __webos__
+	SETOPT(CURLOPT_ENCODING, "");	/* everything curl can decode: br, gzip, deflate */
+#else
 	SETOPT(CURLOPT_ENCODING, "gzip");
+#endif
 	SETOPT(CURLOPT_LOW_SPEED_LIMIT, 1L);
 	SETOPT(CURLOPT_LOW_SPEED_TIME, 180L);
 	SETOPT(CURLOPT_NOSIGNAL, 1L);

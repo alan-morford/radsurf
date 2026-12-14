@@ -7,8 +7,10 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include <libcss/hint.h>
+#include <libcss/select.h>
 
 #include "stylesheet.h"
 #include "select/hash.h"
@@ -21,11 +23,77 @@ typedef struct hash_entry {
 	const css_selector *sel;
 	css_bloom sel_chain_bloom[CSS_BLOOM_SIZE];
 	struct hash_entry *next;
+	lwc_string *need_attr;	/* rightmost compound needs this attribute */
+	bool need_root;		/* ... or :root */
+	struct hash_entry *skip;	/* universal chain: first later entry
+					 * with other needs */
+	struct hash_entry *tail;	/* chain heads: last entry */
+	bool unsorted;			/* chain heads: sort before use */
 } hash_entry;
+
+/* what the selector's rightmost compound needs of any node it matches */
+static void _entry_needs(hash_entry *e)
+{
+	const css_selector_detail *d = &e->sel->data;
+
+	e->need_attr = NULL;
+	e->need_root = false;
+	for (;;) {
+		if (d->negate == 0) {
+			if (d->type == CSS_SELECTOR_PSEUDO_CLASS &&
+			    d->qname.name != NULL &&
+			    lwc_string_length(d->qname.name) == 4 &&
+			    strncasecmp(lwc_string_data(d->qname.name),
+					"root", 4) == 0)
+				e->need_root = true;
+			else if (d->type >= CSS_SELECTOR_ATTRIBUTE &&
+					e->need_attr == NULL &&
+					d->qname.ns == NULL)
+				e->need_attr = d->qname.name;
+		}
+		if (d->next == 0)
+			break;
+		d++;
+	}
+}
+
+/* can the entry's selector match the node at all? */
+static bool _entry_possible(const hash_entry *e,
+		const struct css_hash_selection_requirments *req)
+{
+	struct css_hash_selection_requirments *r =
+			(struct css_hash_selection_requirments *) req;
+	css_qname q;
+	bool has = true;
+	uint8_t i;
+
+	if (e->need_root && !req->is_root && req->handler != NULL)
+		return false;
+	if (e->need_attr == NULL || req->handler == NULL)
+		return true;
+	for (i = 0; i < req->nacache; i++)
+		if (req->acache[i].name == e->need_attr)
+			return req->acache[i].has;
+	q.ns = NULL;
+	q.name = e->need_attr;
+	if (req->handler->node_has_attribute(req->pw, req->node, &q, &has) !=
+			CSS_OK)
+		has = true;
+	if (r->nacache < 16) {
+		r->acache[r->nacache].name = e->need_attr;
+		r->acache[r->nacache].has = has;
+		r->nacache++;
+	} else if (!has) {
+		/* can't remember the dependency: don't skip */
+		return true;
+	}
+	return has;
+}
 
 typedef struct hash_t {
 #define DEFAULT_SLOTS (1<<6)
 	size_t n_slots;
+	size_t n_used;		/* selectors in the table: it grows */
 
 	hash_entry *slots;
 } hash_t;
@@ -38,6 +106,7 @@ struct css_selector_hash {
 	hash_t ids;
 
 	hash_entry universal;
+	bool universal_skips;	/* universal chain's skip pointers valid */
 
 	size_t hash_size;
 };
@@ -48,6 +117,7 @@ static inline lwc_string *_class_name(const css_selector *selector);
 static inline lwc_string *_id_name(const css_selector *selector);
 static css_error _insert_into_chain(css_selector_hash *ctx, hash_entry *head,
 		const css_selector *selector);
+static void _chain_sort(hash_entry *head);
 static css_error _remove_from_chain(css_selector_hash *ctx, hash_entry *head,
 		const css_selector *selector);
 
@@ -222,6 +292,74 @@ css_error css__selector_hash_destroy(css_selector_hash *hash)
 	return CSS_OK;
 }
 
+/* the selector's key name in a table (0 elements, 1 classes, 2 ids) */
+static lwc_string *_table_name(int kind, const css_selector *selector)
+{
+	if (kind == 2)
+		return _id_name(selector);
+	if (kind == 1)
+		return _class_name(selector);
+	return selector->data.qname.name;
+}
+
+/* A fixed 64 slots made big sheets (CNN: 7500 rules, tens of thousands of
+ * class selectors) quadratic to build and slow to select with: chains of
+ * hundreds of selectors walked per class lookup.  Grow the table 4x when
+ * it averages more than two selectors a slot. */
+static css_error _hash_grow(css_selector_hash *ctx, hash_t *t, int kind)
+{
+	size_t old_n = t->n_slots, new_n = old_n * 4, i;
+	hash_entry *old = t->slots, *ns, *d, *e;
+	css_error error = CSS_OK;
+
+	if (new_n > (1 << 16))
+		return CSS_OK;
+	ns = calloc(new_n, sizeof(hash_entry));
+	if (ns == NULL)
+		return CSS_OK;	/* stay as we are */
+	t->slots = ns;
+	t->n_slots = new_n;
+	ctx->hash_size += (new_n - old_n) * sizeof(hash_entry);
+	for (i = 0; i < old_n; i++) {
+		if (old[i].sel == NULL)
+			continue;
+		/* head then the rest, already in order: re-inserting keeps
+		 * the specificity/rule order */
+		for (d = &old[i]; d != NULL; d = d->next) {
+			lwc_string *name = _table_name(kind, d->sel);
+			uint32_t index = _hash_name(name) & (new_n - 1);
+			if (error == CSS_OK)
+				error = _insert_into_chain(ctx, &ns[index],
+						d->sel);
+		}
+		for (d = old[i].next; d != NULL; d = e) {
+			e = d->next;
+			free(d);
+			ctx->hash_size -= sizeof(hash_entry);
+		}
+	}
+	free(old);
+	return error;
+}
+
+static css_error _table_insert(css_selector_hash *ctx, hash_t *t, int kind,
+		lwc_string *name, const css_selector *selector)
+{
+	css_error error;
+
+	if (t->n_used >= t->n_slots * 2) {
+		error = _hash_grow(ctx, t, kind);
+		if (error != CSS_OK)
+			return error;
+	}
+	error = _insert_into_chain(ctx,
+			&t->slots[_hash_name(name) & (t->n_slots - 1)],
+			selector);
+	if (error == CSS_OK)
+		t->n_used++;
+	return error;
+}
+
 /**
  * Insert an item into a hash
  *
@@ -242,31 +380,23 @@ css_error css__selector_hash_insert(css_selector_hash *hash,
 	/* Work out which hash to insert into */
 	if ((name = _id_name(selector)) != NULL) {
 		/* Named ID */
-		mask = hash->ids.n_slots - 1;
-		index = _hash_name(name) & mask;
-
-		error = _insert_into_chain(hash, &hash->ids.slots[index],
-				selector);
+		error = _table_insert(hash, &hash->ids, 2, name, selector);
 	} else if ((name = _class_name(selector)) != NULL) {
 		/* Named class */
-		mask = hash->classes.n_slots - 1;
-		index = _hash_name(name) & mask;
-
-		error = _insert_into_chain(hash, &hash->classes.slots[index],
-				selector);
+		error = _table_insert(hash, &hash->classes, 1, name, selector);
 	} else if (lwc_string_length(selector->data.qname.name) != 1 ||
 			lwc_string_data(selector->data.qname.name)[0] != '*') {
 		/* Named element */
-		mask = hash->elements.n_slots - 1;
-		index = _hash_name(selector->data.qname.name) & mask;
-
-		error = _insert_into_chain(hash, &hash->elements.slots[index],
-				selector);
+		error = _table_insert(hash, &hash->elements, 0,
+				selector->data.qname.name, selector);
 	} else {
 		/* Universal chain */
 		error = _insert_into_chain(hash, &hash->universal, selector);
+		hash->universal_skips = false;
 	}
 
+	(void) index;
+	(void) mask;
 	return error;
 }
 
@@ -295,6 +425,8 @@ css_error css__selector_hash_remove(css_selector_hash *hash,
 
 		error = _remove_from_chain(hash, &hash->ids.slots[index],
 				selector);
+		if (error == CSS_OK && hash->ids.n_used > 0)
+			hash->ids.n_used--;
 	} else if ((name = _class_name(selector)) != NULL) {
 		/* Named class */
 		mask = hash->classes.n_slots - 1;
@@ -302,6 +434,8 @@ css_error css__selector_hash_remove(css_selector_hash *hash,
 
 		error = _remove_from_chain(hash, &hash->classes.slots[index],
 				selector);
+		if (error == CSS_OK && hash->classes.n_used > 0)
+			hash->classes.n_used--;
 	} else if (lwc_string_length(selector->data.qname.name) != 1 ||
 			lwc_string_data(selector->data.qname.name)[0] != '*') {
 		/* Named element */
@@ -310,9 +444,12 @@ css_error css__selector_hash_remove(css_selector_hash *hash,
 
 		error = _remove_from_chain(hash, &hash->elements.slots[index],
 				selector);
+		if (error == CSS_OK && hash->elements.n_used > 0)
+			hash->elements.n_used--;
 	} else {
 		/* Universal chain */
 		error = _remove_from_chain(hash, &hash->universal, selector);
+		hash->universal_skips = false;
 	}
 
 	return error;
@@ -351,6 +488,7 @@ css_error css__selector_hash_find(css_selector_hash *hash,
 	index = name_hash & mask;
 
 	head = &hash->elements.slots[index];
+	_chain_sort(head);
 
 	if (head->sel != NULL) {
 		/* Search through chain for first match */
@@ -424,6 +562,7 @@ css_error css__selector_hash_find_by_class(css_selector_hash *hash,
 	index = class_hash & mask;
 
 	head = &hash->classes.slots[index];
+	_chain_sort(head);
 
 	if (head->sel != NULL) {
 		/* Search through chain for first match */
@@ -506,6 +645,7 @@ css_error css__selector_hash_find_by_id(css_selector_hash *hash,
 	index = id_hash & mask;
 
 	head = &hash->ids.slots[index];
+	_chain_sort(head);
 
 	if (head->sel != NULL) {
 		/* Search through chain for first match */
@@ -564,6 +704,48 @@ css_error css__selector_hash_find_by_id(css_selector_hash *hash,
  *
  * If nothing matches, CSS_OK will be returned and **matched == NULL
  */
+/* Link each universal entry to the first later one whose needs differ: a
+ * node that cannot meet an entry's needs cannot meet the rest of its run */
+static void _universal_skips(css_selector_hash *hash)
+{
+	hash_entry *e, *run = NULL;
+
+	if (hash->universal.sel == NULL)
+		return;
+	for (e = &hash->universal; e != NULL; e = e->next) {
+		if (run != NULL && (e->need_attr != run->need_attr ||
+				e->need_root != run->need_root)) {
+			for (; run != e; run = run->next)
+				run->skip = e;
+		}
+		if (run == NULL)
+			run = e;
+	}
+	for (; run != NULL; run = run->next)
+		run->skip = NULL;
+	hash->universal_skips = true;
+}
+
+/* first entry from head on that may match the node, or NULL */
+static const hash_entry *_universal_from(const hash_entry *head,
+		const struct css_hash_selection_requirments *req)
+{
+	while (head != NULL) {
+		if (!_entry_possible(head, req)) {
+			head = head->skip;
+			continue;
+		}
+		if (css_bloom_in_bloom(head->sel_chain_bloom,
+				req->node_bloom) &&
+		    RULE_HAS_BYTECODE(head) &&
+		    mq_rule_good_for_media(head->sel->rule,
+				req->unit_ctx, req->media, req->str))
+			break;
+		head = head->next;
+	}
+	return head;
+}
+
 css_error css__selector_hash_find_universal(css_selector_hash *hash,
 		const struct css_hash_selection_requirments *req,
 		css_selector_hash_iterator *iterator,
@@ -575,24 +757,15 @@ css_error css__selector_hash_find_universal(css_selector_hash *hash,
 		return CSS_BADPARM;
 
 	head = &hash->universal;
+	if (head->unsorted) {
+		_chain_sort(head);
+		hash->universal_skips = false;
+	}
 
 	if (head->sel != NULL) {
-		/* Search through chain for first match */
-		while (head != NULL) {
-			if (RULE_HAS_BYTECODE(head) &&
-			    css_bloom_in_bloom(
-					head->sel_chain_bloom,
-					req->node_bloom) &&
-			    mq_rule_good_for_media(head->sel->rule,
-					req->unit_ctx, req->media,
-					req->str)) {
-				/* Found a match */
-				break;
-			}
-
-			head = head->next;
-		}
-
+		if (!hash->universal_skips)
+			_universal_skips(hash);
+		head = (hash_entry *) _universal_from(head, req);
 		if (head == NULL)
 			head = &empty_slot;
 	}
@@ -795,55 +968,91 @@ css_error _insert_into_chain(css_selector_hash *ctx, hash_entry *head,
 	if (head->sel == NULL) {
 		head->sel = selector;
 		head->next = NULL;
+		head->tail = head;
+		head->unsorted = false;
 		_chain_bloom_generate(selector, head->sel_chain_bloom);
-
-#ifdef PRINT_CHAIN_BLOOM_DETAILS
-		print_chain_bloom_details(head->sel_chain_bloom);
-#endif
+		_entry_needs(head);
 	} else {
-		hash_entry *search = head;
-		hash_entry *prev = NULL;
+		/* append; the chain is sorted (ascending specificity, then
+		 * rule index) when it is first searched.  Sorted insertion
+		 * walked the chain: quadratic for big sheets */
+		hash_entry *t = head->tail;
 		hash_entry *entry = malloc(sizeof(hash_entry));
 		if (entry == NULL)
 			return CSS_NOMEM;
 
-		/* Find place to insert entry */
-		do {
-			/* Sort by ascending specificity */
-			if (search->sel->specificity > selector->specificity)
-				break;
-
-			/* Sort by ascending rule index */
-			if (search->sel->specificity == selector->specificity &&
-					search->sel->rule->index >
-					selector->rule->index)
-				break;
-
-			prev = search;
-			search = search->next;
-		} while (search != NULL);
-
-		if (prev == NULL) {
-			*entry = *head;
-			head->next = entry;
-
-			entry = head;
-		} else {
-			entry->next = prev->next;
-			prev->next = entry;
-		}
-
+		if (t == NULL)
+			for (t = head; t->next != NULL; t = t->next)
+				;
+		if (t->sel->specificity > selector->specificity ||
+				(t->sel->specificity == selector->specificity &&
+				 t->sel->rule->index > selector->rule->index))
+			head->unsorted = true;
+		entry->next = NULL;
+		entry->skip = NULL;
+		entry->tail = NULL;
+		entry->unsorted = false;
+		t->next = entry;
+		head->tail = entry;
 		entry->sel = selector;
 		_chain_bloom_generate(selector, entry->sel_chain_bloom);
-
-#ifdef PRINT_CHAIN_BLOOM_DETAILS
-		print_chain_bloom_details(entry->sel_chain_bloom);
-#endif
+		_entry_needs(entry);
 
 		ctx->hash_size += sizeof(hash_entry);
 	}
 
 	return CSS_OK;
+}
+
+struct chain_item {
+	const css_selector *sel;
+	css_bloom bloom[CSS_BLOOM_SIZE];
+	lwc_string *need_attr;
+	bool need_root;
+	uint32_t pos;
+};
+
+static int _chain_item_cmp(const void *a, const void *b)
+{
+	const struct chain_item *x = a, *y = b;
+	if (x->sel->specificity != y->sel->specificity)
+		return x->sel->specificity < y->sel->specificity ? -1 : 1;
+	if (x->sel->rule->index != y->sel->rule->index)
+		return x->sel->rule->index < y->sel->rule->index ? -1 : 1;
+	return x->pos < y->pos ? -1 : (x->pos > y->pos);
+}
+
+/* sort a chain appended to out of order (stable, by moving the payloads:
+ * the head entry lives in the slot array) */
+static void _chain_sort(hash_entry *head)
+{
+	struct chain_item *v;
+	hash_entry *e;
+	uint32_t n = 0, i;
+
+	if (!head->unsorted || head->sel == NULL)
+		return;
+	for (e = head; e != NULL; e = e->next)
+		n++;
+	v = malloc(n * sizeof(*v));
+	if (v == NULL)
+		return;	/* unsorted: a cascade order glitch at worst */
+	for (e = head, i = 0; e != NULL; e = e->next, i++) {
+		v[i].sel = e->sel;
+		memcpy(v[i].bloom, e->sel_chain_bloom, sizeof(v[i].bloom));
+		v[i].need_attr = e->need_attr;
+		v[i].need_root = e->need_root;
+		v[i].pos = i;
+	}
+	qsort(v, n, sizeof(*v), _chain_item_cmp);
+	for (e = head, i = 0; e != NULL; e = e->next, i++) {
+		e->sel = v[i].sel;
+		memcpy(e->sel_chain_bloom, v[i].bloom, sizeof(v[i].bloom));
+		e->need_attr = v[i].need_attr;
+		e->need_root = v[i].need_root;
+	}
+	free(v);
+	head->unsorted = false;
 }
 
 /**
@@ -888,6 +1097,16 @@ css_error _remove_from_chain(css_selector_hash *ctx, hash_entry *head,
 		free(search);
 
 		ctx->hash_size -= sizeof(hash_entry);
+	}
+
+	/* the tail may have gone */
+	if (head->sel != NULL) {
+		hash_entry *t = head;
+		while (t->next != NULL)
+			t = t->next;
+		head->tail = t;
+	} else {
+		head->tail = NULL;
 	}
 
 	return CSS_OK;
@@ -1089,22 +1308,8 @@ css_error _iterate_universal(
 	const hash_entry *head = (const hash_entry *) current;
 	head = head->next;
 
-	if (head != NULL && head->sel != NULL) {
-		/* Search through chain for first match */
-		while (head != NULL) {
-			if (RULE_HAS_BYTECODE(head) &&
-			    css_bloom_in_bloom(
-					head->sel_chain_bloom,
-					req->node_bloom) &&
-			    mq_rule_good_for_media(head->sel->rule,
-					req->unit_ctx, req->media,
-					req->str)) {
-				/* Found a match */
-				break;
-			}
-			head = head->next;
-		}
-	}
+	if (head != NULL && head->sel != NULL)
+		head = _universal_from(head, req);
 
 	if (head == NULL)
 		head = &empty_slot;

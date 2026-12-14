@@ -40,6 +40,20 @@ extern struct fbtk_bitmap scrolld;
 
 extern struct fbtk_bitmap osk_image;
 
+extern struct fbtk_bitmap left_arrow_p;
+extern struct fbtk_bitmap right_arrow_p;
+extern struct fbtk_bitmap reload_p;
+extern struct fbtk_bitmap stop_image_p;
+extern struct fbtk_bitmap history_image_p;
+extern struct fbtk_bitmap osk_image_p;
+extern struct fbtk_bitmap lock_image;
+extern struct fbtk_bitmap share_image;
+extern struct fbtk_bitmap share_image_p;
+extern struct fbtk_bitmap newcard_image;
+extern struct fbtk_bitmap newcard_image_p;
+extern struct fbtk_bitmap bookmarks_image;
+extern struct fbtk_bitmap bookmarks_image_p;
+
 extern struct fbtk_bitmap pointer_image;
 extern struct fbtk_bitmap hand_image;
 extern struct fbtk_bitmap caret_image;

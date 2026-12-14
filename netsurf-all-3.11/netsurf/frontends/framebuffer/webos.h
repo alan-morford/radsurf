@@ -1,0 +1,199 @@
+/*
+ * Copyright 2026 NetSurf webOS port contributors
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * NetSurf is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; version 2 of the License.
+ */
+
+/**
+ * \file
+ * HP/Palm webOS (TouchPad) platform glue for the framebuffer frontend.
+ */
+
+#ifndef NETSURF_FB_WEBOS_H
+#define NETSURF_FB_WEBOS_H
+
+#ifdef __webos__
+/** plot_font_style flag selecting the system UI face (Prelude) */
+#define FONTF_WEBOS_UI 0x80
+/** pixel height of toolbar text */
+#define WEBOS_UI_FONT_PX 16
+/** selected text background in the address pill (0xAABBGGRR) */
+#define WEBOS_SELECT_COLOUR 0xFF66FEFE /* yellow, as webOS selections */
+/** text caret colour */
+#define WEBOS_CARET_COLOUR 0xFFFFC070
+#else
+#define WEBOS_SELECT_COLOUR 0xFFF0C8A0
+#define WEBOS_CARET_COLOUR 0xFF0000FF
+#endif
+
+#ifdef __webos__
+
+#include <stdbool.h>
+#include <libnsfb.h>
+
+/** writable per-user directory (bind mounted rw into the PDK jail) */
+#define WEBOS_USER_DIR "/media/internal/.netsurf"
+/** screen y of the top of the system keyboard (it overlays the app) */
+#define WEBOS_KEYBOARD_TOP webos_keyboard_top()
+
+/** where downloads are saved */
+#define WEBOS_DOWNLOAD_DIR "/media/internal/downloads"
+
+/**
+ * Early platform setup: log redirection, working directory, launch
+ * parameter parsing (removes the JSON launch argument from argv).
+ */
+void webos_early_init(int *argc, char **argv);
+
+/** URL passed in the launch parameters or NULL */
+const char *webos_launch_url(void);
+
+/** Initialise PDL; must be called before SDL is initialised. */
+void webos_pdl_init(void);
+
+/** Text entry focus changed; show/hide the system keyboard. */
+void webos_keyboard_want(bool want);
+
+/** last SDL call/main loop stage (libnsfb), for hang diagnosis */
+extern const char * volatile nsfb_webos_stage;
+extern volatile unsigned nsfb_webos_present_gate_ms;
+
+/* ---- webOS style chrome (webos_chrome.c) ---- */
+
+/** font file for the browser chrome */
+#define WEBOS_UI_FONT "/usr/share/fonts/Prelude-Medium.ttf"
+
+/** height of the action bar */
+#define WEBOS_TOOLBAR_HEIGHT 54
+/** address pill geometry within the action bar */
+#define WEBOS_PILL_Y 12
+#define WEBOS_PILL_H 30
+/* address pill extent, and the three stock buttons right of it (share,
+ * new card, bookmarks), as laid out in the webOS 3 browser */
+#define WEBOS_PILL_LEFT 117
+#define WEBOS_PILL_RIGHT 167
+#define WEBOS_CHROME_BUTTON_W 50
+#define WEBOS_CHROME_BUTTONS_X 153	/* from the right edge */
+#define WEBOS_PILL_RADIUS 8.5f
+/** widget background meaning "paint the chrome under me" (alpha 0) */
+#define FBTK_CHROME_BG 0x00C0FFEE
+
+/** paint the action bar background (gradient, pill, progress) in box */
+void webos_chrome_paint(nsfb_t *nsfb, const nsfb_bbox_t *box);
+/** horizontal extent of the address pill */
+void webos_chrome_pill(int *x0, int *x1);
+/** set the screen width the chrome is laid out for */
+void webos_chrome_set_width(int width);
+
+/**
+ * Set up the popup bubble painted for FBTK_CHROME_BG widgets inside it:
+ * body (x0,y0)-(x1,y1) with a pointer at ax below (down) or above it,
+ * and item separators at the given x positions. Snapshots the screen
+ * under it, so call before creating the widgets.
+ */
+void webos_bubble_set(nsfb_t *nsfb, int x0, int y0, int x1, int y1,
+		      int ax, bool down, const int *seps, int nsep);
+void webos_bubble_clear(void);
+/** height of the bubble's pointer */
+int webos_bubble_arrow(void);
+/** set load progress 0..1, or <0 to hide; true if a redraw is needed */
+bool webos_chrome_set_progress(float progress);
+
+struct fbtk_bitmap;
+/** glowing variant of a toolbar image, or NULL if it has none */
+struct fbtk_bitmap *webos_pressed_image(struct fbtk_bitmap *image);
+
+/** Enable debug input injection if requested. */
+void webos_debug_init(void);
+
+/** User asked for the keyboard to be toggled. */
+void webos_keyboard_toggle(void);
+
+/** top of the system keyboard in our co-ordinates */
+int webos_keyboard_top(void);
+void webos_set_screen_height(int h);
+/** the keyboard was shown or hidden by the system / user */
+void webos_keyboard_state(bool shown);
+
+/* hybrid (Enyo app + plugin) bridge */
+void webos_js_init(void);
+void webos_js_poll(void);
+void webos_js_call(const char *fn, const char *arg);
+
+/* downloads to /media/internal/downloads (webos_download.c) */
+extern struct gui_download_table *webos_download_table;
+bool webos_is_hybrid(void);
+
+/**
+ * Show a page dialog (kind "alert", "confirm" or "prompt") in the hybrid
+ * app and wait for the user. Returns false if it could not be shown;
+ * otherwise *out is the entered text ("" for alert/confirm) on OK, or
+ * NULL on cancel.
+ */
+bool webos_js_dialog(const char *kind, const char *msg, const char *def,
+		     char **out);
+/** read the user's saved preferences (after the defaults) */
+void webos_user_options(void);
+
+/* provided by gui.c for the bridge */
+void webos_gui_navigate(const char *url);
+
+/** whether a tap at x,y is on back/forward (when usable), stop or reload */
+bool webos_gui_toolbar_nav_hit(int x, int y);
+void webos_gui_paste(const char *text);
+void webos_gui_reload(void);
+void webos_gui_toggle_site_js(void);
+void webos_gui_site_refresh(void);
+void webos_gui_reader(void);
+void webos_gui_report(void);
+
+/** save the image the hold menu was opened on into dir ("saveImage") */
+void webos_gui_save_image(const char *dir, const char *op);
+
+/** an item of the card's edit menu was chosen ("editMenu") */
+void webos_gui_edit_menu(const char *key);
+
+/** a page finished loading: tell the app (history, share) */
+void webos_page_loaded(const char *url, const char *title);
+
+/** which NetSurf card this process is: 0 for the first */
+extern int webos_instance;
+
+/** stop download number id (as reported to the app) */
+void webos_download_cancel(int id);
+struct browser_window;
+bool webos_reader_open(struct browser_window *bw);
+
+#endif
+/**
+ * Whether a page script's scroll to the top should be ignored: the user has
+ * scrolled this page and has not tapped or typed in the last 5 seconds.
+ */
+bool webos_ignore_script_scroll_to_top(void);
+
+/** kinds of queued input, see webos_peek_input */
+enum webos_input_kind {
+	WEBOS_INPUT_NONE,	/**< nothing queued */
+	WEBOS_INPUT_MOVE,	/**< first finger moved */
+	WEBOS_INPUT_DOWN,	/**< first finger down */
+	WEBOS_INPUT_UP,		/**< first finger lifted */
+	WEBOS_INPUT_OTHER	/**< anything else (keys, second finger...) */
+};
+
+/**
+ * Look at the next queued input event without taking it.
+ * \param x, y receive the position of a finger event
+ */
+enum webos_input_kind webos_peek_input(int *x, int *y);
+
+/**
+ * Whether a URL is the app's start page (res/welcome.html), which shows an
+ * empty address bar and is left out of history.
+ */
+bool webos_is_start_page(const char *url);
+
+#endif

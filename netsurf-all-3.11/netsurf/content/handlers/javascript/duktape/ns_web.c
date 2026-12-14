@@ -1,0 +1,3838 @@
+#include <unistd.h>
+/*
+ * Copyright 2026 NetSurf webOS port
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * NetSurf is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; version 2 of the License.
+ */
+
+/**
+ * \file
+ * Native network access for page scripts.
+ *
+ * Installs a hidden window function __nsfetch(id, method, url, body) which
+ * fetches through NetSurf's low level cache (so cookies, HTTPS, caching
+ * and the proxy settings all apply) and reports back by calling
+ * window.__nsfetch_done(id, status, text, contentType, finalUrl).
+ * XMLHttpRequest and fetch() are built on it in modern.js.
+ */
+
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <strings.h>
+#include <ctype.h>
+#include "modscan.h"
+#include <stdio.h>
+#include <sys/stat.h>
+#include <nsutils/time.h>
+
+#include "utils/errors.h"
+#include "utils/log.h"
+#include "utils/utf8.h"
+#include "utils/nsurl.h"
+#include "content/llcache.h"
+#include "content/fetch.h"
+#include "content/hlcache.h"
+#include "content/content.h"
+#include "netsurf/content.h"
+#include "netsurf/misc.h"
+#include "desktop/gui_internal.h"
+
+#include <dom/dom.h>
+#include <dom/bindings/hubbub/parser.h>
+#include <dom/bindings/xml/xmlparser.h>
+#include <libcss/fpmath.h>
+
+#include "utils/corestrings.h"
+#include "duktape/binding.h"
+#include "duktape/private.h"
+
+#include "duktape.h"
+#include "dukky.h"
+#include "ns_web.h"
+#include "duktape/idb.js.inc"
+#include "utils/nsoption.h"
+#include "content/handlers/css/select.h"
+#include "content/handlers/css/dump.h"
+#include "content/handlers/html/private.h"
+#include "content/handlers/html/box.h"
+#include "content/handlers/html/box_inspect.h"
+#include "netsurf/window.h"
+#include "netsurf/browser_window.h"
+#include "desktop/scrollbar.h"
+#include "content/handlers/html/html.h"
+#include "desktop/browser_private.h"
+#include "content/handlers/html/css.h"
+#include "content/handlers/css/css.h"
+
+/* ---- direct fetches for fetch()/XMLHttpRequest ----
+ * These go straight to the fetch layer (not llcache) so that scripts get
+ * the real status, all response headers, their own request headers and
+ * any method.  Cookies are still handled by the fetch layer. */
+
+struct nsweb_dreq {
+	struct nsweb_dreq *next;
+	duk_context *ctx;
+	int id;
+	struct fetch *f;
+	nsurl *url;
+	char *method;
+	char *body;		/* NULL: no request body */
+	char **hdrs;		/* NULL terminated, for fetch_start */
+	uint8_t *data;
+	size_t len, cap;
+	char *rh;		/* response headers, "name: value\r\n"... */
+	size_t rhlen, rhcap;
+	int redirects;
+	bool finished;
+	bool held;		/* delivery waits for the first layout */
+#ifdef __webos__
+	/* the page that made the request: the context's global document is
+	 * not a reliable way back to it once the request is in flight */
+	html_content *hc;
+#endif
+	int status;
+};
+
+static struct nsweb_dreq *nsweb_dreqs;
+
+static void nsweb_dreq_free(void *p)
+{
+	struct nsweb_dreq *r = p;
+	int i;
+	if (r->f != NULL)
+		fetch_abort(r->f);
+	if (r->url != NULL)
+		nsurl_unref(r->url);
+	for (i = 0; r->hdrs != NULL && r->hdrs[i] != NULL; i++)
+		free(r->hdrs[i]);
+	free(r->hdrs);
+	free(r->method);
+	free(r->body);
+	free(r->data);
+	free(r->rh);
+	free(r);
+}
+
+static void nsweb_dreq_unlink(struct nsweb_dreq *r)
+{
+	struct nsweb_dreq **pp;
+	for (pp = &nsweb_dreqs; *pp != NULL; pp = &(*pp)->next) {
+		if (*pp == r) {
+			*pp = r->next;
+			return;
+		}
+	}
+}
+
+static bool nsweb_append(uint8_t **buf, size_t *len, size_t *cap,
+		const uint8_t *d, size_t n)
+{
+	if (*len + n + 1 > *cap) {
+		size_t nc = (*cap ? *cap * 2 : 4096);
+		uint8_t *nb;
+		while (nc < *len + n + 1)
+			nc *= 2;
+		nb = realloc(*buf, nc);
+		if (nb == NULL)
+			return false;
+		*buf = nb;
+		*cap = nc;
+	}
+	memcpy(*buf + *len, d, n);
+	*len += n;
+	(*buf)[*len] = 0;
+	return true;
+}
+
+static void nsweb_dreq_deliver(struct nsweb_dreq *r, int status);
+
+#ifdef __webos__
+static html_content *nsweb_ctx_html(duk_context *ctx);
+
+/* a response held while the page's first layout is built */
+static void nsweb_dreq_retry(void *p)
+{
+	struct nsweb_dreq *r = p;
+	html_content *hc = r->hc;
+	if (hc != NULL && hc->webos_closed) {
+		r->held = false;
+		nsweb_dreq_unlink(r);
+		nsweb_dreq_free(r);
+		return;
+	}
+	if (html_webos_defer_scripts(hc)) {
+		guit->misc->schedule(25, nsweb_dreq_retry, r);
+		return;
+	}
+	r->held = false;
+	nsweb_dreq_deliver(r, r->status);
+}
+#endif
+
+static void nsweb_dreq_finish(struct nsweb_dreq *r, int status)
+{
+#ifdef __webos__
+	html_content *hc = r->hc;
+	if (hc != NULL && hc->webos_closed) {
+		/* the page is gone: drop the response */
+		r->finished = true;
+		nsweb_dreq_unlink(r);
+		guit->misc->schedule(0, nsweb_dreq_free, r);
+		return;
+	}
+	if (html_webos_defer_scripts(hc)) {
+		r->held = true;
+		r->status = status;
+		r->finished = true;	/* no more fetch messages */
+		guit->misc->schedule(25, nsweb_dreq_retry, r);
+		return;
+	}
+#endif
+	nsweb_dreq_deliver(r, status);
+}
+
+static void nsweb_dreq_deliver(struct nsweb_dreq *r, int status)
+{
+	duk_context *ctx = r->ctx;
+	const char *ctype = "";
+	char ct[256];
+
+	r->finished = true;
+	nsweb_dreq_unlink(r);
+	/* content type, for callers that only want that */
+	if (r->rh != NULL) {
+		const char *p = r->rh;
+		while (*p) {
+			const char *e = strstr(p, "\r\n");
+			size_t l = e ? (size_t)(e - p) : strlen(p);
+			if (l > 13 && strncasecmp(p, "content-type:", 13) == 0) {
+				const char *v = p + 13;
+				while (*v == ' ')
+					v++;
+				l -= (size_t)(v - p);
+				if (l >= sizeof ct)
+					l = sizeof ct - 1;
+				memcpy(ct, v, l);
+				ct[l] = 0;
+				ctype = ct;
+			}
+			if (e == NULL)
+				break;
+			p = e + 2;
+		}
+	}
+	duk_push_global_object(ctx);
+	duk_get_prop_string(ctx, -1, "__nsfetch_done");
+	if (duk_is_function(ctx, -1)) {
+		duk_push_int(ctx, r->id);
+		duk_push_int(ctx, status);
+		duk_qjs_push_bytes(ctx, r->data ? r->data : (const uint8_t *)"",
+				   r->data ? r->len : 0);
+		duk_push_string(ctx, ctype);
+		duk_push_string(ctx, r->url ? nsurl_access(r->url) : "");
+		duk_push_string(ctx, r->rh ? r->rh : "");
+		(void) dukky_pcall(ctx, 6, true);
+	}
+	duk_pop_2(ctx);
+	guit->misc->schedule(0, nsweb_dreq_free, r);
+}
+
+static void nsweb_dreq_cb(const fetch_msg *msg, void *p);
+
+static bool nsweb_dreq_start(struct nsweb_dreq *r)
+{
+	bool body = r->body != NULL &&
+		strcmp(r->method, "GET") != 0 && strcmp(r->method, "HEAD") != 0;
+	r->len = 0;
+	r->rhlen = 0;
+	if (r->rh)
+		r->rh[0] = 0;
+	if (fetch_host_blocked(r->url))
+		return false;	/* ad/tracker host: a network error */
+	return fetch_start(r->url, NULL, nsweb_dreq_cb, r, false,
+			   body ? r->body : NULL, NULL, true, false,
+			   (const char **)r->hdrs, &r->f) == NSERROR_OK;
+}
+
+static void nsweb_dreq_cb(const fetch_msg *msg, void *p)
+{
+	struct nsweb_dreq *r = p;
+	long code;
+
+	if (r->finished)
+		return;
+	switch (msg->type) {
+	case FETCH_HEADER: {
+		const uint8_t *b = msg->data.header_or_data.buf;
+		size_t n = msg->data.header_or_data.len;
+		while (n > 0 && (b[n - 1] == '\r' || b[n - 1] == '\n'))
+			n--;
+		if (n == 0 || (n > 5 && strncmp((const char *)b, "HTTP/", 5) == 0) ||
+		    memchr(b, ':', n) == NULL)
+			break;
+		nsweb_append((uint8_t **)&r->rh, &r->rhlen, &r->rhcap, b, n);
+		nsweb_append((uint8_t **)&r->rh, &r->rhlen, &r->rhcap,
+			     (const uint8_t *)"\r\n", 2);
+		break;
+	}
+	case FETCH_DATA:
+		if (r->len + msg->data.header_or_data.len > 32 * 1024 * 1024)
+			break;	/* guardrail */
+		nsweb_append(&r->data, &r->len, &r->cap,
+			     msg->data.header_or_data.buf,
+			     msg->data.header_or_data.len);
+		break;
+	case FETCH_FINISHED:
+		code = fetch_http_code(r->f);
+		r->f = NULL;	/* the fetch frees itself */
+		nsweb_dreq_finish(r, code > 0 ? (int)code : 200);
+		break;
+	case FETCH_ERROR:
+	case FETCH_TIMEDOUT:
+		fprintf(stderr, "page fetch %d failed: %s\n", r->id,
+			msg->type == FETCH_ERROR && msg->data.error ?
+			msg->data.error : "timed out");
+		r->f = NULL;
+		nsweb_dreq_finish(r, 0);
+		break;
+	case FETCH_REDIRECT: {
+		nsurl *next = NULL;
+		code = fetch_http_code(r->f);
+		fetch_abort(r->f);
+		r->f = NULL;
+		if (++r->redirects > 20 ||
+		    nsurl_join(r->url, msg->data.redirect, &next) != NSERROR_OK) {
+			nsweb_dreq_finish(r, 0);
+			break;
+		}
+		nsurl_unref(r->url);
+		r->url = next;
+		/* 303, and 301/302 after POST, continue as GET */
+		if ((code == 303 && strcmp(r->method, "HEAD") != 0) ||
+		    ((code == 301 || code == 302) &&
+		     strcmp(r->method, "POST") == 0)) {
+			int i, j;
+			free(r->method);
+			r->method = strdup("GET");
+			free(r->body);
+			r->body = NULL;
+			/* drop the method pseudo header */
+			for (i = j = 0; r->hdrs[i] != NULL; i++) {
+				if (strncasecmp(r->hdrs[i], "X-NetSurf-Method:", 17) == 0)
+					free(r->hdrs[i]);
+				else
+					r->hdrs[j++] = r->hdrs[i];
+			}
+			r->hdrs[j] = NULL;
+		}
+		if (r->method == NULL || !nsweb_dreq_start(r))
+			nsweb_dreq_finish(r, 0);
+		break;
+	}
+	case FETCH_NOTMODIFIED:
+	case FETCH_AUTH:
+	case FETCH_CERT_ERR:
+	case FETCH_SSL_ERR:
+		code = msg->type == FETCH_AUTH ? 401 :
+			msg->type == FETCH_NOTMODIFIED ? 304 : 0;
+		fetch_abort(r->f);
+		r->f = NULL;
+		nsweb_dreq_finish(r, (int)code);
+		break;
+	default:
+		break;
+	}
+}
+
+/* __nsfetch(id, method, url, body, headers): headers "Name: value" lines */
+static duk_ret_t nsweb_fetch(duk_context *ctx)
+{
+	int id = duk_to_int(ctx, 0);
+	char *method = strdup(duk_to_string(ctx, 1));
+	const char *url = duk_to_string(ctx, 2);
+	const char *hs = duk_is_string(ctx, 4) ? duk_get_string(ctx, 4) : "";
+	struct nsweb_dreq *r;
+	int n = 2, i = 0;
+	const char *p;
+	char *m;
+
+	if (method == NULL)
+		goto fail;
+	for (m = method; *m; m++)
+		*m = toupper((unsigned char)*m);
+	r = calloc(1, sizeof(*r));
+	if (r == NULL) {
+		free(method);
+		goto fail;
+	}
+	r->ctx = ctx;
+	r->id = id;
+	r->method = method;
+#ifdef __webos__
+	r->hc = nsweb_ctx_html(ctx);
+#endif
+	if (nsurl_create(url, &r->url) != NSERROR_OK) {
+		r->url = NULL;
+		nsweb_dreq_free(r);
+		goto fail;
+	}
+	if (duk_is_string(ctx, 3)) {
+		duk_size_t bl;
+		const char *b = duk_safe_to_lstring(ctx, 3, &bl);
+		r->body = malloc(bl + 1);
+		if (r->body) {
+			memcpy(r->body, b, bl);
+			r->body[bl] = 0;
+		}
+	} else if (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0 ||
+		   strcmp(method, "PATCH") == 0) {
+		r->body = strdup("");
+	}
+	for (p = hs; *p; p++)
+		if (*p == '\n')
+			n++;
+	r->hdrs = calloc(n + 2, sizeof(char *));
+	if (r->hdrs == NULL) {
+		nsweb_dreq_free(r);
+		goto fail;
+	}
+	for (p = hs; *p; ) {
+		const char *e = strchr(p, '\n');
+		size_t l = e ? (size_t)(e - p) : strlen(p);
+		/* no CR/LF inside a header; name: value only */
+		if (l > 0 && memchr(p, '\r', l) == NULL && memchr(p, ':', l) != NULL)
+			r->hdrs[i++] = strndup(p, l);
+		if (e == NULL)
+			break;
+		p = e + 1;
+	}
+	if (strcmp(method, "GET") != 0 && strcmp(method, "POST") != 0) {
+		char mh[64];
+		snprintf(mh, sizeof mh, "X-NetSurf-Method: %.40s", method);
+		r->hdrs[i++] = strdup(mh);
+	}
+	r->hdrs[i] = NULL;
+	if (!nsweb_dreq_start(r)) {
+		nsweb_dreq_free(r);
+		goto fail;
+	}
+	r->next = nsweb_dreqs;
+	nsweb_dreqs = r;
+	NSLOG(netsurf, INFO, "page fetch %d: %s %s", id, method, url);
+	duk_push_true(ctx);
+	return 1;
+fail:
+	duk_push_false(ctx);
+	return 1;
+}
+
+
+/* ---- image loading for elements outside the box tree (new Image()) ---- */
+
+struct nsweb_img {
+	struct nsweb_img *next;
+	duk_context *ctx;
+	int id;
+	hlcache_handle *handle;
+	bool finished;
+};
+
+static struct nsweb_img *nsweb_imgs;
+
+static void nsweb_img_unlink(struct nsweb_img *r)
+{
+	struct nsweb_img **pp;
+	for (pp = &nsweb_imgs; *pp != NULL; pp = &(*pp)->next) {
+		if (*pp == r) {
+			*pp = r->next;
+			return;
+		}
+	}
+}
+
+static void nsweb_img_release(void *p)
+{
+	struct nsweb_img *r = p;
+	if (r->handle != NULL)
+		hlcache_handle_release(r->handle);
+	free(r);
+}
+
+static void nsweb_img_deliver(struct nsweb_img *r, bool ok, int w, int h)
+{
+	duk_context *ctx = r->ctx;
+	duk_push_global_object(ctx);
+	duk_get_prop_string(ctx, -1, "__nsimg_done");
+	if (!duk_is_function(ctx, -1)) {
+		duk_pop_2(ctx);
+		return;
+	}
+	duk_push_int(ctx, r->id);
+	duk_push_boolean(ctx, ok);
+	duk_push_int(ctx, w);
+	duk_push_int(ctx, h);
+	(void) dukky_pcall(ctx, 4, true);
+	duk_pop_2(ctx);
+}
+
+static nserror nsweb_img_cb(hlcache_handle *handle, const hlcache_event *event,
+		void *pw)
+{
+	struct nsweb_img *r = pw;
+
+	if (r->finished)
+		return NSERROR_OK;
+	switch (event->type) {
+	case CONTENT_MSG_DONE:
+		r->finished = true;
+		nsweb_img_unlink(r);
+		nsweb_img_deliver(r, true, content_get_width(handle),
+				  content_get_height(handle));
+		guit->misc->schedule(0, nsweb_img_release, r);
+		break;
+	case CONTENT_MSG_ERROR:
+		r->finished = true;
+		nsweb_img_unlink(r);
+		nsweb_img_deliver(r, false, 0, 0);
+		guit->misc->schedule(0, nsweb_img_release, r);
+		break;
+	default:
+		break;
+	}
+	return NSERROR_OK;
+}
+
+/* __nsimg(id, url): load url as an image; calls __nsimg_done(id, ok, w, h) */
+static duk_ret_t nsweb_img(duk_context *ctx)
+{
+	int id = duk_to_int(ctx, 0);
+	const char *url = duk_to_string(ctx, 1);
+	struct nsweb_img *r;
+	nsurl *u;
+	nserror err;
+
+	if (nsurl_create(url, &u) != NSERROR_OK) {
+		duk_push_boolean(ctx, 0);
+		return 1;
+	}
+	r = calloc(1, sizeof(*r));
+	if (r == NULL) {
+		nsurl_unref(u);
+		duk_push_boolean(ctx, 0);
+		return 1;
+	}
+	r->ctx = ctx;
+	r->id = id;
+	r->next = nsweb_imgs;
+	nsweb_imgs = r;
+	err = hlcache_handle_retrieve(u, HLCACHE_RETRIEVE_SNIFF_TYPE, NULL, NULL,
+			nsweb_img_cb, r, NULL, CONTENT_IMAGE, &r->handle);
+	nsurl_unref(u);
+	if (err != NSERROR_OK) {
+		if (!r->finished)
+			nsweb_img_unlink(r);
+		if (r->handle == NULL) {
+			free(r);
+			duk_push_boolean(ctx, 0);
+			return 1;
+		}
+	}
+	duk_push_true(ctx);
+	return 1;
+}
+
+/* __nsdecode(bytes): UTF-8 bytes (ArrayBuffer or view) to a string */
+static duk_ret_t nsweb_decode(duk_context *ctx)
+{
+	size_t len = 0;
+	const uint8_t *p = duk_qjs_get_bytes(ctx, 0, &len);
+	if (len >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) {
+		p += 3;
+		len -= 3;
+	}
+	duk_push_lstring(ctx, p ? (const char *)p : "", p ? len : 0);
+	return 1;
+}
+
+/* __nsencode(string): string to a UTF-8 ArrayBuffer */
+static duk_ret_t nsweb_encode(duk_context *ctx)
+{
+	duk_size_t len = 0;
+	const char *s = duk_safe_to_lstring(ctx, 0, &len);
+	duk_qjs_push_bytes(ctx, s, len);
+	return 1;
+}
+
+/* __nsrandom(n): n bytes from the system's secure generator */
+static duk_ret_t nsweb_random(duk_context *ctx)
+{
+	int n = duk_to_int(ctx, 0);
+	uint8_t buf[65536];
+	FILE *f;
+	size_t got = 0;
+	if (n < 0) n = 0;
+	if (n > (int)sizeof buf) n = sizeof buf;
+	f = fopen("/dev/urandom", "rb");
+	if (f != NULL) {
+		got = fread(buf, 1, n, f);
+		fclose(f);
+	}
+	if ((int)got != n)
+		return duk_error(ctx, DUK_ERR_ERROR, "no secure random source");
+	duk_qjs_push_bytes(ctx, buf, n);
+	return 1;
+}
+
+/* __nsatob(s) / __nsbtoa(s): base64 natively (bot checks decode
+ * hundreds of KB; the JS version took seconds).  Strings are binary
+ * strings (code points 0-255, UTF-8 here); null means the input is not
+ * valid, for the caller to throw InvalidCharacterError. */
+static duk_ret_t nsweb_atob(duk_context *ctx)
+{
+	duk_size_t len = 0, i;
+	const unsigned char *s = (const unsigned char *)
+			duk_safe_to_lstring(ctx, 0, &len);
+	unsigned char *out;
+	size_t o = 0, n = 0;
+	uint32_t acc = 0;
+	int bits = 0, pad = 0;
+
+	out = malloc(len / 4 * 6 + 8);	/* each byte at most 2 in UTF-8 */
+	if (out == NULL)
+		return duk_error(ctx, DUK_ERR_ERROR, "out of memory");
+	for (i = 0; i < len; i++) {
+		unsigned c = s[i];
+		int v;
+		if (c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r')
+			continue;
+		if (c == '=') {
+			pad++;
+			continue;
+		}
+		if (pad)
+			goto bad;	/* data after padding */
+		if (c >= 'A' && c <= 'Z') v = c - 'A';
+		else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
+		else if (c >= '0' && c <= '9') v = c - '0' + 52;
+		else if (c == '+') v = 62;
+		else if (c == '/') v = 63;
+		else goto bad;
+		n++;
+		acc = (acc << 6) | (uint32_t) v;
+		bits += 6;
+		if (bits >= 8) {
+			unsigned b;
+			bits -= 8;
+			b = (acc >> bits) & 0xff;
+			if (b < 0x80) {
+				out[o++] = b;
+			} else {
+				out[o++] = 0xc0 | (b >> 6);
+				out[o++] = 0x80 | (b & 0x3f);
+			}
+		}
+	}
+	/* forgiving-base64: length (with padding) a multiple of 4, or
+	 * unpadded with a remainder of 2 or 3 */
+	if (n % 4 == 1 || (pad && ((n + pad) % 4 != 0 || pad > 2)))
+		goto bad;
+	duk_push_lstring(ctx, (const char *) out, o);
+	free(out);
+	return 1;
+bad:
+	free(out);
+	duk_push_null(ctx);
+	return 1;
+}
+
+static duk_ret_t nsweb_btoa(duk_context *ctx)
+{
+	static const char k[] =
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	duk_size_t len = 0, i;
+	const unsigned char *s = (const unsigned char *)
+			duk_safe_to_lstring(ctx, 0, &len);
+	unsigned char *bytes;
+	char *out;
+	size_t nb = 0, o = 0, j;
+
+	bytes = malloc(len + 1);
+	out = malloc((len + 2) / 3 * 4 + 4);
+	if (bytes == NULL || out == NULL) {
+		free(bytes);
+		free(out);
+		return duk_error(ctx, DUK_ERR_ERROR, "out of memory");
+	}
+	/* UTF-8 back to code points; above 0xff is not a binary string */
+	for (i = 0; i < len; i++) {
+		unsigned c = s[i];
+		if (c < 0x80) {
+			bytes[nb++] = c;
+		} else if ((c & 0xe0) == 0xc0 && i + 1 < len &&
+			   (c & 0x1f) <= 3) {
+			bytes[nb++] = ((c & 0x1f) << 6) | (s[++i] & 0x3f);
+		} else {
+			free(bytes);
+			free(out);
+			duk_push_null(ctx);
+			return 1;
+		}
+	}
+	for (j = 0; j + 2 < nb; j += 3) {
+		uint32_t v = (bytes[j] << 16) | (bytes[j + 1] << 8) | bytes[j + 2];
+		out[o++] = k[v >> 18];
+		out[o++] = k[(v >> 12) & 63];
+		out[o++] = k[(v >> 6) & 63];
+		out[o++] = k[v & 63];
+	}
+	if (nb - j == 1) {
+		uint32_t v = bytes[j] << 16;
+		out[o++] = k[v >> 18];
+		out[o++] = k[(v >> 12) & 63];
+		out[o++] = '=';
+		out[o++] = '=';
+	} else if (nb - j == 2) {
+		uint32_t v = (bytes[j] << 16) | (bytes[j + 1] << 8);
+		out[o++] = k[v >> 18];
+		out[o++] = k[(v >> 12) & 63];
+		out[o++] = k[(v >> 6) & 63];
+		out[o++] = '=';
+	}
+	duk_push_lstring(ctx, out, o);
+	free(bytes);
+	free(out);
+	return 1;
+}
+
+/* ---- canvas 2D drawing (the pixel work behind modern.js's context) ----
+ *
+ * The canvas bitmap is RGBA, not premultiplied (as ImageData).  Paths,
+ * transforms and styles live in JavaScript; these draw already-flattened
+ * polygons (anti-aliased: 4 sub-rows, exact horizontal coverage), text
+ * from FreeType glyph coverage, images, and encode PNG for toDataURL. */
+
+#include <math.h>
+#include <zlib.h>
+#include "netsurf/bitmap.h"
+#include "netsurf/layout.h"
+#include "netsurf/plot_style.h"
+#include "content/handlers/css/utils.h"
+
+extern int framebuffer_text_mask(const struct plot_font_style *fstyle,
+		const char *text, size_t length,
+		uint8_t *mask, int w, int h, int x, int y);
+
+static dom_node *nsweb_node_arg(duk_context *ctx, duk_idx_t idx);
+
+struct cv_target {
+	dom_node *node;
+	struct bitmap *bm;
+	uint8_t *buf;
+	int w, h, stride;
+	int cx0, cy0, cx1, cy1;		/* clip, inside the bitmap */
+};
+
+/* canvases drawn to since the last redraw: one redraw each, after the
+ * script (a chart draws hundreds of shapes) */
+#define CV_PENDING_MAX 32
+static dom_node *cv_pending[CV_PENDING_MAX];
+static int cv_npending;
+
+static void cv_redraw_node(dom_node *node)
+{
+	struct box *box = NULL;
+	html_content *htmlc = NULL;
+	dom_document *doc = NULL;
+
+	if (dom_node_get_user_data(node, corestring_dom___ns_key_box_node_data,
+				   &box) != DOM_NO_ERR || box == NULL)
+		return;
+	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR ||
+	    doc == NULL)
+		return;
+	if (dom_node_get_user_data(doc,
+			corestring_dom___ns_key_html_content_data,
+			&htmlc) == DOM_NO_ERR && htmlc != NULL)
+		html__redraw_a_box(htmlc, box);
+	dom_node_unref(doc);
+}
+
+static void cv_flush(void *p)
+{
+	int i, n = cv_npending;
+	(void) p;
+	cv_npending = 0;
+	for (i = 0; i < n; i++) {
+		cv_redraw_node(cv_pending[i]);
+		dom_node_unref(cv_pending[i]);
+	}
+}
+
+static void cv_changed(struct cv_target *t)
+{
+	int i;
+	guit->bitmap->modified(t->bm);
+	for (i = 0; i < cv_npending; i++)
+		if (cv_pending[i] == t->node)
+			return;
+	if (cv_npending == CV_PENDING_MAX)
+		cv_flush(NULL);
+	cv_pending[cv_npending++] = dom_node_ref(t->node);
+	if (cv_npending == 1)
+		guit->misc->schedule(0, cv_flush, NULL);
+}
+
+/* the canvas element's bitmap; clip from 4 numbers at idx (optional) */
+static bool cv_target(duk_context *ctx, duk_idx_t el, duk_idx_t clip,
+		      struct cv_target *t)
+{
+	memset(t, 0, sizeof(*t));
+	t->node = nsweb_node_arg(ctx, el);
+	if (t->node == NULL ||
+	    dom_node_get_user_data(t->node,
+			corestring_dom___ns_key_canvas_node_data,
+			&t->bm) != DOM_NO_ERR || t->bm == NULL)
+		return false;
+	t->buf = guit->bitmap->get_buffer(t->bm);
+	t->w = guit->bitmap->get_width(t->bm);
+	t->h = guit->bitmap->get_height(t->bm);
+	t->stride = guit->bitmap->get_rowstride(t->bm);
+	if (t->buf == NULL || t->w <= 0 || t->h <= 0)
+		return false;
+	t->cx0 = 0; t->cy0 = 0; t->cx1 = t->w; t->cy1 = t->h;
+	if (clip >= 0 && duk_is_number(ctx, clip)) {
+		int a = (int) floor(duk_to_number(ctx, clip));
+		int b = (int) floor(duk_to_number(ctx, clip + 1));
+		int c = (int) ceil(duk_to_number(ctx, clip + 2));
+		int d = (int) ceil(duk_to_number(ctx, clip + 3));
+		if (a > t->cx0) t->cx0 = a;
+		if (b > t->cy0) t->cy0 = b;
+		if (c < t->cx1) t->cx1 = c;
+		if (d < t->cy1) t->cy1 = d;
+	}
+	return t->cx0 < t->cx1 && t->cy0 < t->cy1;
+}
+
+/* blend colour r,g,b at alpha a (0-255) into a pixel; mode 0 source-over,
+ * 1 destination-out (clearRect, erasing), 2 copy */
+static inline void cv_blend(uint8_t *px, int r, int g, int b, int a, int mode)
+{
+	int da = px[3];
+	if (a <= 0)
+		return;
+	if (mode == 1) {
+		px[3] = (uint8_t)(da * (255 - a) / 255);
+		return;
+	}
+	if (mode == 2 || a >= 255 || da == 0) {
+		if (mode != 2 && a < 255 && da == 0) {
+			px[0] = r; px[1] = g; px[2] = b; px[3] = a;
+			return;
+		}
+		px[0] = r; px[1] = g; px[2] = b; px[3] = a;
+		return;
+	}
+	{
+		/* out = src*a + dst*da*(1-a), over oa (non-premultiplied) */
+		int dw = da * (255 - a) / 255;	/* dst weight */
+		int oa = a + dw;
+		px[0] = (uint8_t)((r * a + px[0] * dw) / oa);
+		px[1] = (uint8_t)((g * a + px[1] * dw) / oa);
+		px[2] = (uint8_t)((b * a + px[2] * dw) / oa);
+		px[3] = (uint8_t)oa;
+	}
+}
+
+struct cv_edge {
+	float x0, y0, x1, y1;	/* y0 < y1 */
+	float dxdy;
+	int dir;
+};
+
+static int cv_edge_cmp(const void *a, const void *b)
+{
+	float ya = ((const struct cv_edge *)a)->y0;
+	float yb = ((const struct cv_edge *)b)->y0;
+	return ya < yb ? -1 : ya > yb;
+}
+
+struct cv_cross { float x; int dir; };
+
+/* __nscv_fill(canvas, polys, r, g, b, a(0-1), evenodd, mode,
+ *             clipx0, clipy0, clipx1, clipy1)
+ * polys: [n, x, y, x, y, ..., n, x, y, ...] in canvas pixels */
+static duk_ret_t nsweb_cv_fill(duk_context *ctx)
+{
+	struct cv_target t;
+	struct cv_edge *e = NULL;
+	struct cv_edge **act = NULL;
+	struct cv_cross *cr = NULL;
+	float *cov = NULL;
+	float *pts = NULL;
+	duk_size_t len, i;
+	int ne = 0, nact = 0, next = 0, ncap, r, g, b, mode, y, ymin, ymax;
+	float alpha, fymin = 1e30f, fymax = -1e30f;
+	bool evenodd;
+
+	if (!cv_target(ctx, 0, 8, &t) || !duk_is_object(ctx, 1))
+		return 0;
+	r = duk_to_int(ctx, 2) & 255;
+	g = duk_to_int(ctx, 3) & 255;
+	b = duk_to_int(ctx, 4) & 255;
+	alpha = (float) duk_to_number(ctx, 5);
+	evenodd = duk_to_boolean(ctx, 6);
+	mode = duk_to_int(ctx, 7);
+	if (!(alpha > 0))
+		return 0;
+	if (alpha > 1)
+		alpha = 1;
+
+	len = duk_get_length(ctx, 1);
+	if (len < 7 || len > 4000000)
+		return 0;
+	pts = malloc(len * sizeof(float));
+	e = malloc(len / 2 * sizeof(struct cv_edge) + sizeof(struct cv_edge));
+	if (pts == NULL || e == NULL)
+		goto out;
+	for (i = 0; i < len; i++) {
+		duk_get_prop_index(ctx, 1, (duk_uarridx_t) i);
+		pts[i] = (float) duk_to_number(ctx, -1);
+		duk_pop(ctx);
+	}
+	/* edges of each closed polygon */
+	for (i = 0; i < len; ) {
+		int n = (int) pts[i++], k;
+		if (n < 0 || i + (duk_size_t) n * 2 > len)
+			break;
+		for (k = 0; k < n; k++) {
+			float x0 = pts[i + k * 2], y0 = pts[i + k * 2 + 1];
+			int k1 = (k + 1) % n;
+			float x1 = pts[i + k1 * 2], y1 = pts[i + k1 * 2 + 1];
+			struct cv_edge *ed;
+			if (y0 == y1 || !isfinite(x0) || !isfinite(y0) ||
+			    !isfinite(x1) || !isfinite(y1))
+				continue;
+			ed = &e[ne++];
+			if (y0 < y1) {
+				ed->x0 = x0; ed->y0 = y0; ed->x1 = x1; ed->y1 = y1;
+				ed->dir = 1;
+			} else {
+				ed->x0 = x1; ed->y0 = y1; ed->x1 = x0; ed->y1 = y0;
+				ed->dir = -1;
+			}
+			ed->dxdy = (ed->x1 - ed->x0) / (ed->y1 - ed->y0);
+			if (ed->y0 < fymin) fymin = ed->y0;
+			if (ed->y1 > fymax) fymax = ed->y1;
+		}
+		i += (duk_size_t) n * 2;
+	}
+	if (ne == 0)
+		goto out;
+	qsort(e, ne, sizeof(*e), cv_edge_cmp);
+	ymin = (int) floorf(fymin);
+	ymax = (int) ceilf(fymax);
+	if (ymin < t.cy0) ymin = t.cy0;
+	if (ymax > t.cy1) ymax = t.cy1;
+	ncap = ne;
+	act = malloc(ncap * sizeof(*act));
+	cr = malloc(ncap * sizeof(*cr));
+	cov = calloc(t.w + 2, sizeof(float));
+	if (act == NULL || cr == NULL || cov == NULL)
+		goto out;
+
+	for (y = ymin; y < ymax; y++) {
+		int s, xlo = t.cx1, xhi = t.cx0 - 1, x;
+		for (s = 0; s < 4; s++) {
+			float sy = y + (s + 0.5f) * 0.25f;
+			int k, nc = 0, w = 0;
+			/* active edges: y0 <= sy < y1 */
+			while (next < ne && e[next].y0 <= sy)
+				act[nact++] = &e[next++];
+			for (k = 0; k < nact; ) {
+				if (act[k]->y1 <= sy) {
+					act[k] = act[--nact];
+					continue;
+				}
+				if (act[k]->y0 <= sy) {
+					cr[nc].x = act[k]->x0 +
+						(sy - act[k]->y0) * act[k]->dxdy;
+					cr[nc].dir = act[k]->dir;
+					nc++;
+				}
+				k++;
+			}
+			/* sort crossings by x (few: insertion sort) */
+			for (k = 1; k < nc; k++) {
+				struct cv_cross c = cr[k];
+				int j = k - 1;
+				while (j >= 0 && cr[j].x > c.x) {
+					cr[j + 1] = cr[j];
+					j--;
+				}
+				cr[j + 1] = c;
+			}
+			for (k = 0; k + 1 < nc; k++) {
+				float xa, xb;
+				int ia, ib;
+				w += evenodd ? 1 : cr[k].dir;
+				if (evenodd ? !(w & 1) : w == 0)
+					continue;
+				xa = cr[k].x; xb = cr[k + 1].x;
+				if (xa < t.cx0) xa = (float) t.cx0;
+				if (xb > t.cx1) xb = (float) t.cx1;
+				if (xb <= xa)
+					continue;
+				ia = (int) xa; ib = (int) xb;
+				if (ia < xlo) xlo = ia;
+				if (ib > xhi) xhi = ib;
+				if (ia == ib) {
+					cov[ia] += (xb - xa) * 0.25f;
+				} else {
+					int q;
+					cov[ia] += (ia + 1 - xa) * 0.25f;
+					for (q = ia + 1; q < ib; q++)
+						cov[q] += 0.25f;
+					if (ib < t.cx1)
+						cov[ib] += (xb - ib) * 0.25f;
+				}
+			}
+		}
+		if (xhi >= t.cx1)
+			xhi = t.cx1 - 1;
+		for (x = xlo; x <= xhi; x++) {
+			float c = cov[x];
+			cov[x] = 0;
+			if (c > 0.002f) {
+				int a8 = (int)((c > 1 ? 1 : c) * alpha * 255 + 0.5f);
+				cv_blend(t.buf + y * t.stride + x * 4, r, g, b,
+					 a8, mode);
+			}
+		}
+		if (xhi + 1 < t.w + 2)
+			cov[xhi + 1] = 0;
+	}
+	cv_changed(&t);
+out:
+	free(pts); free(e); free(act); free(cr); free(cov);
+	return 0;
+}
+
+/* a font style from (px, weight, italic, generic family) */
+static void cv_font(plot_font_style_t *fs, double px, int weight, bool italic,
+		    int family)
+{
+	int dpi = FIXTOINT(nscss_screen_dpi);
+	memset(fs, 0, sizeof(*fs));
+	if (dpi <= 0)
+		dpi = 90;
+	if (px < 1) px = 1;
+	if (px > 400) px = 400;
+	fs->families = NULL;
+	fs->family = (family >= 0 && family < PLOT_FONT_FAMILY_COUNT) ?
+			(plot_font_generic_family_t) family :
+			PLOT_FONT_FAMILY_SANS_SERIF;
+	fs->size = (plot_style_fixed)(px * 72.0 * PLOT_STYLE_SCALE / dpi);
+	fs->weight = weight < 100 ? 400 : (weight > 900 ? 900 : weight);
+	fs->flags = italic ? FONTF_ITALIC : FONTF_NONE;
+	fs->foreground = 0;
+	fs->background = 0xffffff;
+}
+
+/* __nscv_measure(text, px, weight, italic, family): advance width */
+static duk_ret_t nsweb_cv_measure(duk_context *ctx)
+{
+	duk_size_t len;
+	const char *s = duk_safe_to_lstring(ctx, 0, &len);
+	plot_font_style_t fs;
+	int w = 0;
+	cv_font(&fs, duk_to_number(ctx, 1), duk_to_int(ctx, 2),
+		duk_to_boolean(ctx, 3), duk_to_int(ctx, 4));
+	if (len > 0)
+		guit->layout->width(&fs, s, len, &w);
+	duk_push_int(ctx, w);
+	return 1;
+}
+
+/* __nscv_text(canvas, text, x, y(baseline), px, weight, italic, family,
+ *             r, g, b, a, mode, clip x0, y0, x1, y1) */
+static duk_ret_t nsweb_cv_text(duk_context *ctx)
+{
+	struct cv_target t;
+	duk_size_t len;
+	const char *s;
+	plot_font_style_t fs;
+	double px;
+	int tw = 0, mw, mh, ox, by, x0, y0, i, j, r, g, b, mode;
+	float alpha;
+	uint8_t *mask;
+
+	if (!cv_target(ctx, 0, 13, &t))
+		return 0;
+	s = duk_safe_to_lstring(ctx, 1, &len);
+	px = duk_to_number(ctx, 4);
+	cv_font(&fs, px, duk_to_int(ctx, 5), duk_to_boolean(ctx, 6),
+		duk_to_int(ctx, 7));
+	r = duk_to_int(ctx, 8) & 255;
+	g = duk_to_int(ctx, 9) & 255;
+	b = duk_to_int(ctx, 10) & 255;
+	alpha = (float) duk_to_number(ctx, 11);
+	mode = duk_to_int(ctx, 12);
+	if (len == 0 || len > 100000 || !(alpha > 0))
+		return 0;
+	if (px < 1) px = 1;
+	if (px > 400) px = 400;
+	guit->layout->width(&fs, s, len, &tw);
+	ox = (int)(px / 2) + 2;
+	by = (int)(px * 1.3) + 2;
+	mw = tw + 2 * ox;
+	mh = (int)(px * 2) + 4;
+	if (mw <= 0 || mh <= 0 || (size_t) mw * mh > 16 * 1024 * 1024)
+		return 0;
+	mask = calloc((size_t) mw * mh, 1);
+	if (mask == NULL)
+		return 0;
+	framebuffer_text_mask(&fs, s, len, mask, mw, mh, ox, by);
+	x0 = (int) floor(duk_to_number(ctx, 2) + 0.5) - ox;
+	y0 = (int) floor(duk_to_number(ctx, 3) + 0.5) - by;
+	for (j = 0; j < mh; j++) {
+		int y = y0 + j;
+		if (y < t.cy0 || y >= t.cy1)
+			continue;
+		for (i = 0; i < mw; i++) {
+			int x = x0 + i, m = mask[j * mw + i];
+			if (m == 0 || x < t.cx0 || x >= t.cx1)
+				continue;
+			cv_blend(t.buf + y * t.stride + x * 4, r, g, b,
+				 (int)(m * alpha + 0.5f), mode);
+		}
+	}
+	free(mask);
+	cv_changed(&t);
+	return 0;
+}
+
+/* the bitmap behind an image source: a canvas, or an <img> laid out */
+static struct bitmap *cv_source_bitmap(duk_context *ctx, duk_idx_t idx)
+{
+	dom_node *n = nsweb_node_arg(ctx, idx);
+	struct bitmap *bm = NULL;
+	struct box *box = NULL;
+
+	if (n == NULL)
+		return NULL;
+	if (dom_node_get_user_data(n, corestring_dom___ns_key_canvas_node_data,
+				   &bm) == DOM_NO_ERR && bm != NULL)
+		return bm;
+	if (dom_node_get_user_data(n, corestring_dom___ns_key_box_node_data,
+				   &box) == DOM_NO_ERR && box != NULL &&
+	    box->object != NULL)
+		return content_get_bitmap(box->object);
+	return NULL;
+}
+
+/* __nsimgstate(img): the state of an <img> NetSurf loads for its layout:
+ * -1 not laid out (no box or object), -2 loading, -3 failed, else
+ * width * 65536 + height of the decoded image */
+static duk_ret_t nsweb_imgstate(duk_context *ctx)
+{
+	dom_node *n = nsweb_node_arg(ctx, 0);
+	struct box *box = NULL;
+	content_status st;
+	int w, h;
+
+	if (n == NULL ||
+	    dom_node_get_user_data(n, corestring_dom___ns_key_box_node_data,
+				   &box) != DOM_NO_ERR || box == NULL ||
+	    box->object == NULL) {
+		duk_push_int(ctx, -1);
+		return 1;
+	}
+	st = content_get_status(box->object);
+	if (st == CONTENT_STATUS_ERROR) {
+		duk_push_int(ctx, -3);
+		return 1;
+	}
+	if (st != CONTENT_STATUS_DONE && st != CONTENT_STATUS_READY) {
+		duk_push_int(ctx, -2);
+		return 1;
+	}
+	w = content_get_width(box->object);
+	h = content_get_height(box->object);
+	if (w <= 0 || h <= 0 || w > 32767 || h > 65535) {
+		duk_push_int(ctx, -3);
+		return 1;
+	}
+	duk_push_number(ctx, (double) w * 65536 + h);
+	return 1;
+}
+
+/* __nscv_image(canvas, source, sx, sy, sw, sh, dx, dy, dw, dh, alpha,
+ *              mode, clip x0, y0, x1, y1): nearest-neighbour scaling;
+ * returns false if the source has no pixels (yet) */
+static duk_ret_t nsweb_cv_image(duk_context *ctx)
+{
+	struct cv_target t;
+	struct bitmap *src = cv_source_bitmap(ctx, 1);
+	const uint8_t *sb;
+	double sx, sy, sw, sh, dx, dy, dw, dh;
+	int sW, sH, sS, x, y, xa, xb, ya, yb, mode;
+	bool opaque;
+	float alpha;
+
+	if (src == NULL || !cv_target(ctx, 0, 12, &t)) {
+		duk_push_false(ctx);
+		return 1;
+	}
+	sb = guit->bitmap->get_buffer(src);
+	sW = guit->bitmap->get_width(src);
+	sH = guit->bitmap->get_height(src);
+	sS = guit->bitmap->get_rowstride(src);
+	opaque = guit->bitmap->get_opaque(src);
+	if (sb == NULL || sW <= 0 || sH <= 0) {
+		duk_push_false(ctx);
+		return 1;
+	}
+	sx = duk_to_number(ctx, 2); sy = duk_to_number(ctx, 3);
+	sw = duk_to_number(ctx, 4); sh = duk_to_number(ctx, 5);
+	dx = duk_to_number(ctx, 6); dy = duk_to_number(ctx, 7);
+	dw = duk_to_number(ctx, 8); dh = duk_to_number(ctx, 9);
+	alpha = (float) duk_to_number(ctx, 10);
+	mode = duk_to_int(ctx, 11);
+	if (!(sw > 0) || !(sh > 0) || !(dw > 0) || !(dh > 0) || !(alpha > 0)) {
+		duk_push_true(ctx);
+		return 1;
+	}
+	xa = (int) floor(dx); xb = (int) ceil(dx + dw);
+	ya = (int) floor(dy); yb = (int) ceil(dy + dh);
+	if (xa < t.cx0) xa = t.cx0;
+	if (ya < t.cy0) ya = t.cy0;
+	if (xb > t.cx1) xb = t.cx1;
+	if (yb > t.cy1) yb = t.cy1;
+	for (y = ya; y < yb; y++) {
+		int syi = (int) floor(sy + (y + 0.5 - dy) * sh / dh);
+		const uint8_t *srow;
+		if (syi < 0 || syi >= sH)
+			continue;
+		srow = sb + syi * sS;
+		for (x = xa; x < xb; x++) {
+			int sxi = (int) floor(sx + (x + 0.5 - dx) * sw / dw);
+			const uint8_t *sp;
+			int a;
+			if (sxi < 0 || sxi >= sW)
+				continue;
+			sp = srow + sxi * 4;
+			a = opaque ? 255 : sp[3];
+			cv_blend(t.buf + y * t.stride + x * 4, sp[0], sp[1],
+				 sp[2], (int)(a * alpha + 0.5f), mode);
+		}
+	}
+	cv_changed(&t);
+	duk_push_true(ctx);
+	return 1;
+}
+
+/* PNG of the canvas, for toDataURL/toBlob: RGBA, zlib "stored" blocks */
+static uint32_t cv_crc_table[256];
+
+static uint32_t cv_crc(uint32_t c, const uint8_t *p, size_t n)
+{
+	if (cv_crc_table[1] == 0) {
+		uint32_t k, v;
+		for (k = 0; k < 256; k++) {
+			int j;
+			v = k;
+			for (j = 0; j < 8; j++)
+				v = (v & 1) ? 0xedb88320u ^ (v >> 1) : v >> 1;
+			cv_crc_table[k] = v;
+		}
+	}
+	c = ~c;
+	while (n--)
+		c = cv_crc_table[(c ^ *p++) & 0xff] ^ (c >> 8);
+	return ~c;
+}
+
+static void cv_be32(uint8_t *p, uint32_t v)
+{
+	p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v;
+}
+
+/* __nscv_png(canvas): the canvas as a data:image/png;base64 URL, or null */
+static duk_ret_t nsweb_cv_png(duk_context *ctx)
+{
+	struct cv_target t;
+	size_t raw, idat, total, o = 0, rp = 0;
+	uint8_t *out = NULL, *row = NULL;
+	int y;
+
+	if (!cv_target(ctx, 0, -1, &t)) {
+		duk_push_null(ctx);
+		return 1;
+	}
+	raw = (size_t)(t.w * 4 + 1) * t.h;
+	row = malloc(raw);
+	if (row == NULL) {
+		duk_push_null(ctx);
+		return 1;
+	}
+	for (y = 0; y < t.h; y++) {
+		row[rp++] = 0;	/* filter: none */
+		memcpy(row + rp, t.buf + y * t.stride, t.w * 4);
+		rp += t.w * 4;
+	}
+	{
+		uLongf zl = compressBound(raw);
+		total = 8 + 25 + 12 + zl + 12;
+		out = malloc(total);
+		if (out == NULL || compress2(out + 8 + 25 + 8, &zl, row, raw,
+					     6) != Z_OK) {
+			free(out); free(row);
+			duk_push_null(ctx);
+			return 1;
+		}
+		idat = zl;
+	}
+	memcpy(out, "\x89PNG\r\n\x1a\n", 8); o = 8;
+	cv_be32(out + o, 13); memcpy(out + o + 4, "IHDR", 4);
+	cv_be32(out + o + 8, t.w); cv_be32(out + o + 12, t.h);
+	out[o + 16] = 8; out[o + 17] = 6; out[o + 18] = 0;
+	out[o + 19] = 0; out[o + 20] = 0;
+	cv_be32(out + o + 21, cv_crc(0, out + o + 4, 17));
+	o += 25;
+	cv_be32(out + o, (uint32_t) idat); memcpy(out + o + 4, "IDAT", 4);
+	cv_be32(out + o + 8 + idat, cv_crc(0, out + o + 4, idat + 4));
+	o += 12 + idat;
+	cv_be32(out + o, 0); memcpy(out + o + 4, "IEND", 4);
+	cv_be32(out + o + 8, cv_crc(0, out + o + 4, 4));
+	o += 12;
+	{
+		static const char k[] =
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+		static const char pre[] = "data:image/png;base64,";
+		size_t n = sizeof(pre) - 1 + (o + 2) / 3 * 4, q = 0, j;
+		char *b64 = malloc(n + 1);
+		if (b64 == NULL) {
+			free(out); free(row);
+			duk_push_null(ctx);
+			return 1;
+		}
+		memcpy(b64, pre, sizeof(pre) - 1);
+		q = sizeof(pre) - 1;
+		for (j = 0; j + 2 < o; j += 3) {
+			uint32_t v = (out[j] << 16) | (out[j + 1] << 8) | out[j + 2];
+			b64[q++] = k[v >> 18]; b64[q++] = k[(v >> 12) & 63];
+			b64[q++] = k[(v >> 6) & 63]; b64[q++] = k[v & 63];
+		}
+		if (o - j == 1) {
+			uint32_t v = out[j] << 16;
+			b64[q++] = k[v >> 18]; b64[q++] = k[(v >> 12) & 63];
+			b64[q++] = '='; b64[q++] = '=';
+		} else if (o - j == 2) {
+			uint32_t v = (out[j] << 16) | (out[j + 1] << 8);
+			b64[q++] = k[v >> 18]; b64[q++] = k[(v >> 12) & 63];
+			b64[q++] = k[(v >> 6) & 63]; b64[q++] = '=';
+		}
+		duk_push_lstring(ctx, b64, q);
+		free(b64);
+	}
+	free(out); free(row);
+	return 1;
+}
+
+/* ---- persistent per-site storage (localStorage, IndexedDB) ---- */
+
+#ifndef NSWEB_STORE_DIR
+#define NSWEB_STORE_DIR "/media/internal/.netsurf/storage"
+#endif
+#define NSWEB_STORE_MAX (8 * 1024 * 1024)
+
+/* file name: FNV-1a hash of the key plus a sanitised prefix of it */
+static void nsweb_store_path(const char *key, char *out, size_t outlen)
+{
+	uint32_t h = 2166136261u;
+	const unsigned char *k;
+	char safe[48];
+	size_t i = 0;
+	for (k = (const unsigned char *)key; *k; k++) {
+		h ^= *k;
+		h *= 16777619u;
+		if (i < sizeof safe - 1)
+			safe[i++] = ((*k >= 'a' && *k <= 'z') || (*k >= 'A' && *k <= 'Z') ||
+				     (*k >= '0' && *k <= '9') || *k == '.') ? *k : '_';
+	}
+	safe[i] = 0;
+	snprintf(out, outlen, "%s/%s-%08x", NSWEB_STORE_DIR, safe, (unsigned)h);
+}
+
+#ifdef __webos__
+bool webos_js_dialog(const char *kind, const char *msg, const char *def,
+		     char **out);
+#endif
+
+/* __nsdialog(kind, message, default): show alert/confirm/prompt to the
+ * user and wait.  Returns undefined when no dialog can be shown, else
+ * false for cancel, true for OK (confirm/alert), the text (prompt). */
+static duk_ret_t nsweb_dialog(duk_context *ctx)
+{
+#ifdef __webos__
+	const char *kind = duk_safe_to_string(ctx, 0);
+	const char *msg = duk_safe_to_string(ctx, 1);
+	const char *def = duk_is_string(ctx, 2) ? duk_get_string(ctx, 2) : "";
+	char *text = NULL;
+	char *kindc = strdup(kind), *msgc = strdup(msg), *defc = strdup(def);
+	bool shown, ok;
+	if (kindc == NULL || msgc == NULL || defc == NULL) {
+		free(kindc); free(msgc); free(defc);
+		return 0;
+	}
+	shown = webos_js_dialog(kindc, msgc, defc, &text);
+	free(kindc); free(msgc); free(defc);
+	/* the user's reading time does not count against the script */
+	dukky_reset_start_time(ctx);
+	if (!shown) {
+		free(text);
+		return 0;
+	}
+	ok = text != NULL;
+	if (ok && strcmp(kind, "prompt") == 0)
+		duk_push_string(ctx, text);
+	else
+		duk_push_boolean(ctx, ok);
+	free(text);
+	return 1;
+#else
+	return 0;
+#endif
+}
+
+/* __nsmodule_define(url, source): register an ES module's source */
+static duk_ret_t nsweb_module_define(duk_context *ctx)
+{
+	duk_size_t len = 0;
+	const char *url = duk_safe_to_string(ctx, 0);
+	char *u = strdup(url);
+	const char *src;
+	int r;
+	if (u == NULL)
+		return 0;
+	src = duk_safe_to_lstring(ctx, 1, &len);
+	r = duk_qjs_module_define(ctx, u, src, len);
+	free(u);
+	duk_push_boolean(ctx, r >= 0);
+	return 1;
+}
+
+/* __nsmodscan(text): [rewritten text or null, static specifiers...] */
+struct nsweb_scan { duk_context *ctx; duk_uarridx_t n; };
+static void nsweb_scan_dep(void *pw, const char *spec, size_t len)
+{
+	struct nsweb_scan *sc = pw;
+	duk_push_lstring(sc->ctx, spec, len);
+	duk_put_prop_index(sc->ctx, -2, sc->n++);
+}
+static duk_ret_t nsweb_modscan(duk_context *ctx)
+{
+	duk_size_t len = 0;
+	const char *src = duk_safe_to_lstring(ctx, 0, &len);
+	struct nsweb_scan sc = { ctx, 1 };
+	char *out = NULL;
+	size_t outlen = 0;
+	duk_push_array(ctx);
+	if (src == NULL)
+		return 1;
+	if (!ns_modscan(src, len, nsweb_scan_dep, &sc, &out, &outlen))
+		return duk_error(ctx, DUK_ERR_ERROR, "out of memory");
+	if (out != NULL) {
+		duk_push_lstring(ctx, out, outlen);
+		free(out);
+	} else {
+		duk_push_null(ctx);
+	}
+	duk_put_prop_index(ctx, -2, 0);
+	return 1;
+}
+
+/* __nsmodule_has(url) */
+static duk_ret_t nsweb_module_has(duk_context *ctx)
+{
+	duk_push_boolean(ctx, duk_qjs_module_has(ctx, duk_safe_to_string(ctx, 0)));
+	return 1;
+}
+
+/* __nsdebug_script(): developer hook, the text of
+ * /media/internal/.netsurf/debug.js if it exists (run after each page load) */
+static duk_ret_t nsweb_debug_script(duk_context *ctx)
+{
+	/* __nsdebug_script(true): debug-early.js, run before page scripts */
+	FILE *f = fopen(duk_get_boolean(ctx, 0) ?
+			"/media/internal/.netsurf/debug-early.js" :
+			"/media/internal/.netsurf/debug.js", "rb");
+	char *buf;
+	long n;
+	if (f == NULL) {
+		duk_push_null(ctx);
+		return 1;
+	}
+	fseek(f, 0, SEEK_END);
+	n = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	buf = (n > 0 && n < 1048576) ? malloc(n) : NULL;
+	if (buf == NULL || fread(buf, 1, n, f) != (size_t)n) {
+		free(buf);
+		fclose(f);
+		duk_push_null(ctx);
+		return 1;
+	}
+	fclose(f);
+	duk_push_lstring(ctx, buf, n);
+	free(buf);
+	return 1;
+}
+
+/* __nslocaltz(): the system's time zone name ("America/Los_Angeles"),
+ * from the /etc/localtime link chain; "" when unknown */
+static duk_ret_t nsweb_localtz(duk_context *ctx)
+{
+	static char zone[96];
+	static bool done = false;
+	if (!done) {
+		char path[256], link[256];
+		const char *z;
+		ssize_t n;
+		int i;
+		done = true;
+		/* webOS apps run jailed without /etc/localtime: its target */
+		snprintf(path, sizeof path, "%s", access("/etc/localtime", F_OK) == 0 ||
+			readlink("/etc/localtime", link, sizeof link) > 0 ?
+			"/etc/localtime" : "/var/luna/preferences/localtime");
+		for (i = 0; i < 8; i++) {
+			n = readlink(path, link, sizeof link - 1);
+			if (n <= 0)
+				break;
+			link[n] = 0;
+			z = strstr(link, "zoneinfo/");
+			if (z != NULL) {
+				z += 9;
+				if (strncmp(z, "posix/", 6) == 0)
+					z += 6;
+				snprintf(zone, sizeof zone, "%s", z);
+				break;
+			}
+			memcpy(path, link, n + 1);
+		}
+	}
+	duk_push_string(ctx, zone);
+	return 1;
+}
+
+/* __nsstore_read(key): stored string or null */
+static duk_ret_t nsweb_store_read(duk_context *ctx)
+{
+	char path[256];
+	FILE *f;
+	long n;
+	char *buf;
+	nsweb_store_path(duk_safe_to_string(ctx, 0), path, sizeof path);
+	f = fopen(path, "rb");
+	if (f == NULL) {
+		duk_push_null(ctx);
+		return 1;
+	}
+	fseek(f, 0, SEEK_END);
+	n = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	if (n < 0 || n > NSWEB_STORE_MAX || (buf = malloc(n + 1)) == NULL) {
+		fclose(f);
+		duk_push_null(ctx);
+		return 1;
+	}
+	if (fread(buf, 1, n, f) != (size_t)n) {
+		free(buf);
+		fclose(f);
+		duk_push_null(ctx);
+		return 1;
+	}
+	fclose(f);
+	duk_push_lstring(ctx, buf, n);
+	free(buf);
+	return 1;
+}
+
+/* __nsstore_write(key, string|null): write atomically, or delete on null */
+static duk_ret_t nsweb_store_write(duk_context *ctx)
+{
+	char path[256], tmp[272];
+	duk_size_t len = 0;
+	const char *data;
+	FILE *f;
+	bool ok;
+	nsweb_store_path(duk_safe_to_string(ctx, 0), path, sizeof path);
+	if (duk_is_null(ctx, 1) || duk_is_undefined(ctx, 1)) {
+		remove(path);
+		duk_push_true(ctx);
+		return 1;
+	}
+	data = duk_safe_to_lstring(ctx, 1, &len);
+	if (len > NSWEB_STORE_MAX) {
+		duk_push_boolean(ctx, 0);
+		return 1;
+	}
+	mkdir(NSWEB_STORE_DIR, 0755);
+	snprintf(tmp, sizeof tmp, "%s.tmp", path);
+	f = fopen(tmp, "wb");
+	if (f == NULL) {
+		duk_push_boolean(ctx, 0);
+		return 1;
+	}
+	ok = fwrite(data, 1, len, f) == len;
+	ok = (fclose(f) == 0) && ok;
+	ok = ok && rename(tmp, path) == 0;
+	if (!ok)
+		remove(tmp);
+	duk_push_boolean(ctx, ok);
+	return 1;
+}
+
+/* __nsmodule(name): evaluate an embedded script loaded on demand; returns
+ * its completion value (a factory function) */
+static duk_ret_t nsweb_module(duk_context *ctx)
+{
+	const char *name = duk_safe_to_string(ctx, 0);
+	const unsigned char *src = NULL;
+	size_t len = 0;
+	if (strcmp(name, "idb") == 0) {
+		src = idb_js;
+		len = idb_js_len;
+	}
+	if (src == NULL) {
+		duk_push_undefined(ctx);
+		return 1;
+	}
+	duk_push_string(ctx, name);
+	if (duk_pcompile_lstring_filename(ctx, DUK_COMPILE_EVAL,
+					  (const char *)src, len) != 0 ||
+	    duk_pcall(ctx, 0) != 0)
+		return duk_error(ctx, DUK_ERR_ERROR, "module %s: %s", name,
+				 duk_safe_to_string(ctx, -1));
+	return 1;
+}
+
+/** next node in document order below root, or NULL; takes ownership of n */
+static dom_node *nsweb_next(dom_node *root, dom_node *n, bool descend)
+{
+	dom_node *x = NULL;
+	if (descend) {
+		dom_node_get_first_child(n, &x);
+		if (x != NULL) {
+			dom_node_unref(n);
+			return x;
+		}
+	}
+	while (n != NULL && n != root) {
+		dom_node_get_next_sibling(n, &x);
+		if (x != NULL) {
+			dom_node_unref(n);
+			return x;
+		}
+		dom_node_get_parent_node(n, &x);
+		dom_node_unref(n);
+		n = x;
+	}
+	if (n != NULL)
+		dom_node_unref(n);
+	return NULL;
+}
+
+static duk_ret_t nsweb_find_inner(duk_context *ctx);
+/* __nsfind(root, tag, cls, id, limit): descendant elements of root in
+ * document order, pre-filtered on tag name, one class and id (each may be
+ * null).  The selector engine in modern.js checks the rest. */
+unsigned nsweb_find_calls, nsweb_find_nodes, nsweb_find_ms;
+static duk_ret_t nsweb_find(duk_context *ctx)
+{
+	uint64_t ft0, ft1;
+	duk_ret_t rr;
+	nsu_getmonotonic_ms(&ft0);
+	rr = nsweb_find_inner(ctx);
+	nsu_getmonotonic_ms(&ft1);
+	nsweb_find_calls++;
+	nsweb_find_ms += (unsigned)(ft1 - ft0);
+	return rr;
+}
+static duk_ret_t nsweb_find_inner(duk_context *ctx)
+{
+	node_private_t *priv;
+	dom_node *root, *n;
+	dom_string *tag = NULL, *id = NULL;
+	lwc_string *cls = NULL;
+	int limit = duk_is_number(ctx, 4) ? duk_get_int(ctx, 4) : 0;
+	dom_string *attr = NULL;
+	duk_uarridx_t count = 0;
+	size_t len;
+	const char *s;
+
+	duk_get_prop_string(ctx, 0, dukky_magic_string_private);
+	priv = duk_get_pointer(ctx, -1);
+	duk_pop(ctx);
+	if (priv == NULL || priv->node == NULL) {
+		duk_push_array(ctx);
+		return 1;
+	}
+	root = priv->node;
+	if (duk_is_string(ctx, 1)) {
+		s = duk_safe_to_lstring(ctx, 1, &len);
+		if (len > 0 && !(len == 1 && s[0] == '*'))
+			dom_string_create((const uint8_t *)s, len, &tag);
+	}
+	if (duk_is_string(ctx, 2)) {
+		s = duk_safe_to_lstring(ctx, 2, &len);
+		if (len > 0)
+			lwc_intern_string(s, len, &cls);
+	}
+	if (duk_is_string(ctx, 3)) {
+		s = duk_safe_to_lstring(ctx, 3, &len);
+		if (len > 0)
+			dom_string_create((const uint8_t *)s, len, &id);
+	}
+
+	if (duk_is_string(ctx, 5)) {
+		s = duk_safe_to_lstring(ctx, 5, &len);
+		if (len > 0)
+			dom_string_create((const uint8_t *)s, len, &attr);
+	}
+
+	duk_push_array(ctx);
+	dom_node_ref(root);
+	n = nsweb_next(root, root, true);
+	while (n != NULL) {
+		dom_node_type type;
+		bool ok;
+		nsweb_find_nodes++;
+		if (dom_node_get_node_type(n, &type) != DOM_NO_ERR ||
+		    type != DOM_ELEMENT_NODE) {
+			n = nsweb_next(root, n, false);
+			continue;
+		}
+		ok = true;
+		if (tag != NULL) {
+			dom_string *name = NULL;
+			dom_node_get_node_name(n, &name);
+			ok = name != NULL && dom_string_caseless_isequal(name, tag);
+			if (name != NULL)
+				dom_string_unref(name);
+		}
+		if (ok && cls != NULL) {
+			bool m = false;
+			dom_element_has_class((dom_element *)n, cls, &m);
+			ok = m;
+		}
+		if (ok && id != NULL) {
+			dom_string *v = NULL;
+			dom_element_get_attribute(n, corestring_dom_id, &v);
+			ok = v != NULL && dom_string_isequal(v, id);
+			if (v != NULL)
+				dom_string_unref(v);
+		}
+		if (ok && attr != NULL) {
+			bool has = false;
+			dom_element_has_attribute((dom_element *)n, attr, &has);
+			ok = has;
+		}
+		if (ok && dukky_push_node(ctx, n)) {
+			duk_put_prop_index(ctx, -2, count++);
+			if (limit > 0 && (int)count >= limit) {
+				dom_node_unref(n);
+				break;
+			}
+		}
+		n = nsweb_next(root, n, true);
+	}
+	if (tag != NULL)
+		dom_string_unref(tag);
+	if (id != NULL)
+		dom_string_unref(id);
+	if (cls != NULL)
+		lwc_string_unref(cls);
+	if (attr != NULL)
+		dom_string_unref(attr);
+	return 1;
+}
+
+
+/* ---- getComputedStyle -------------------------------------------------- */
+
+static css_select_results *nsweb_select(html_content *c,
+		css_select_ctx *sctx, dom_node *n,
+		const css_computed_style *parent, const css_computed_style *root)
+{
+	dom_string *s = NULL;
+	css_stylesheet *inline_style = NULL;
+	css_select_results *r;
+	nscss_select_ctx ctx;
+
+	if (nsoption_bool(author_level_css) &&
+	    dom_element_get_attribute(n, corestring_dom_style, &s) !=
+			DOM_NO_ERR)
+		return NULL;
+	if (s != NULL) {
+		inline_style = nscss_create_inline_style(
+				(const uint8_t *) dom_string_data(s),
+				dom_string_byte_length(s), c->encoding,
+				nsurl_access(c->base_url),
+				c->quirks != DOM_DOCUMENT_QUIRKS_MODE_NONE);
+		dom_string_unref(s);
+	}
+	ctx.ctx = sctx;
+	ctx.quirks = (c->quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL);
+	ctx.base_url = c->base_url;
+	ctx.universal = c->universal;
+	ctx.root_style = root;
+	ctx.parent_style = parent;
+	html_webos_ensure_dims(c);
+	r = nscss_get_style(&ctx, n, &c->media, &c->unit_len_ctx,
+			inline_style);
+	if (inline_style != NULL)
+		css_stylesheet_destroy(inline_style);
+	return r;
+}
+
+/* __nscss_supports(text, sel): whether libcss keeps the declaration
+ * "p: v", or with sel the rule "text { color: red }" */
+static size_t nsweb_inline_size(const char *d, size_t l, bool sheet)
+{
+	size_t sz = 0;
+	css_stylesheet *sh = sheet ?
+		nscss_create_sheet_now((const uint8_t *) d, l,
+			"UTF-8", "about:blank", false) :
+		nscss_create_inline_style((const uint8_t *) d, l,
+			"UTF-8", "about:blank", false);
+	if (sh == NULL)
+		return 0;
+	if (css_stylesheet_size(sh, &sz) != CSS_OK)
+		sz = 0;
+	css_stylesheet_destroy(sh);
+	return sz;
+}
+
+static duk_ret_t nsweb_css_supports(duk_context *ctx)
+{
+	static size_t empty, empty_sheet;
+	duk_size_t l;
+	const char *d = duk_safe_to_lstring(ctx, 0, &l);
+	size_t sz;
+	if (duk_to_boolean(ctx, 1)) {
+		char *b;
+		if (memchr(d, '{', l) || memchr(d, '}', l) || memchr(d, ',', l)) {
+			duk_push_false(ctx);
+			return 1;
+		}
+		b = malloc(l + 16);
+		if (b == NULL) {
+			duk_push_false(ctx);
+			return 1;
+		}
+		memcpy(b, d, l);
+		memcpy(b + l, "{color:red}", 12);
+		if (empty_sheet == 0)
+			empty_sheet = nsweb_inline_size("", 0, true);
+		sz = nsweb_inline_size(b, l + 11, true);
+		free(b);
+		duk_push_boolean(ctx, empty_sheet != 0 && sz > empty_sheet);
+		return 1;
+	}
+	if (empty == 0)
+		empty = nsweb_inline_size("", 0, false);
+	sz = nsweb_inline_size(d, l, false);
+	duk_push_boolean(ctx, empty != 0 && sz > empty);
+	return 1;
+}
+
+static void nsweb_dump_custom(void *pw, const char *name, size_t nlen,
+		const char *value, size_t vlen)
+{
+	FILE *f = pw;
+	fputc('\x01', f);
+	fwrite(name, 1, nlen, f);
+	fputc('\x02', f);
+	fwrite(value, 1, vlen, f);
+}
+
+/**
+ * __nscomputed(element, pseudo): the element's computed style, as the
+ * "property: value" text of nscss_dump_computed_style(), or "" if it can't
+ * be computed (no document content, not an element).
+ */
+/* the libdom node of a node wrapper argument, or NULL */
+static dom_node *nsweb_node_arg(duk_context *ctx, duk_idx_t idx)
+{
+	node_private_t *priv;
+
+	if (!duk_is_object(ctx, idx))
+		return NULL;
+	duk_get_prop_string(ctx, idx, dukky_magic_string_private);
+	priv = duk_get_pointer(ctx, -1);
+	duk_pop(ctx);
+	return priv != NULL ? priv->node : NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* __nsserialize(node, raw): the HTML serialization of node's children (the
+ * innerHTML getter); raw when node is a raw text element.  One native call
+ * instead of several per node and attribute from JavaScript. */
+
+struct nsweb_sb {
+	char *p;
+	size_t len, cap;
+	bool fail;
+};
+
+static void nsweb_sb_put(struct nsweb_sb *b, const char *s, size_t n)
+{
+	if (b->fail || n == 0)
+		return;
+	if (b->len + n > b->cap) {
+		size_t nc = b->cap ? b->cap * 2 : 4096;
+		char *np;
+		while (nc < b->len + n)
+			nc *= 2;
+		np = realloc(b->p, nc);
+		if (np == NULL) {
+			b->fail = true;
+			return;
+		}
+		b->p = np;
+		b->cap = nc;
+	}
+	memcpy(b->p + b->len, s, n);
+	b->len += n;
+}
+
+static void nsweb_sb_esc(struct nsweb_sb *b, const char *s, size_t n,
+		bool attr)
+{
+	size_t i, start = 0;
+	for (i = 0; i < n; i++) {
+		const char *rep = NULL;
+		size_t skip = 1;
+		switch (s[i]) {
+		case '&': rep = "&amp;"; break;
+		case '"': if (attr) rep = "&quot;"; break;
+		case '<': if (!attr) rep = "&lt;"; break;
+		case '>': if (!attr) rep = "&gt;"; break;
+		case '\xc2':
+			if (i + 1 < n && s[i + 1] == '\xa0') {
+				rep = "&nbsp;";
+				skip = 2;
+			}
+			break;
+		default:
+			break;
+		}
+		if (rep != NULL) {
+			nsweb_sb_put(b, s + start, i - start);
+			nsweb_sb_put(b, rep, strlen(rep));
+			i += skip - 1;
+			start = i + 1;
+		}
+	}
+	nsweb_sb_put(b, s + start, n - start);
+}
+
+static bool nsweb_name_in(const char *name, const char *const *list)
+{
+	for (; *list != NULL; list++)
+		if (strcmp(name, *list) == 0)
+			return true;
+	return false;
+}
+
+static const char *const nsweb_void_el[] = { "area", "base", "br", "col",
+	"embed", "hr", "img", "input", "link", "meta", "param", "source",
+	"track", "wbr", NULL };
+static const char *const nsweb_raw_el[] = { "script", "style", "xmp",
+	"iframe", "noembed", "noframes", "plaintext", "noscript", NULL };
+
+static void nsweb_ser_children(struct nsweb_sb *b, dom_node *n, bool raw,
+		int depth);
+
+static void nsweb_ser_node(struct nsweb_sb *b, dom_node *n, bool raw,
+		int depth)
+{
+	dom_node_type t;
+	dom_string *ds = NULL;
+
+	if (b->fail || dom_node_get_node_type(n, &t) != DOM_NO_ERR)
+		return;
+	switch (t) {
+	case DOM_ELEMENT_NODE: {
+		char name[64];
+		size_t nl, i;
+		bool html = true;
+		dom_string *ns = NULL;
+		dom_namednodemap *attrs = NULL;
+		uint32_t na = 0, k;
+
+		if (dom_node_get_node_name(n, &ds) != DOM_NO_ERR || ds == NULL)
+			return;
+		if (dom_node_get_namespace(n, &ns) == DOM_NO_ERR && ns != NULL) {
+			html = dom_string_isequal(ns,
+					dom_namespaces[DOM_NAMESPACE_HTML]);
+			dom_string_unref(ns);
+		}
+		nl = dom_string_byte_length(ds);
+		if (nl >= sizeof(name))
+			nl = sizeof(name) - 1;
+		memcpy(name, dom_string_data(ds), nl);
+		name[nl] = 0;
+		dom_string_unref(ds);
+		if (html)
+			for (i = 0; i < nl; i++)
+				name[i] = tolower((unsigned char) name[i]);
+		nsweb_sb_put(b, "<", 1);
+		nsweb_sb_put(b, name, nl);
+		if (dom_node_get_attributes(n, &attrs) == DOM_NO_ERR &&
+				attrs != NULL) {
+			if (dom_namednodemap_get_length(attrs, &na) != DOM_NO_ERR)
+				na = 0;
+			for (k = 0; k < na; k++) {
+				dom_attr *a = NULL;
+				dom_string *an = NULL, *av = NULL;
+				if (dom_namednodemap_item(attrs, k, (void *) &a) !=
+						DOM_NO_ERR || a == NULL)
+					continue;
+				if (dom_attr_get_name(a, &an) == DOM_NO_ERR &&
+						an != NULL) {
+					nsweb_sb_put(b, " ", 1);
+					nsweb_sb_put(b, dom_string_data(an),
+						dom_string_byte_length(an));
+					nsweb_sb_put(b, "=\"", 2);
+					if (dom_attr_get_value(a, &av) ==
+							DOM_NO_ERR && av != NULL) {
+						nsweb_sb_esc(b, dom_string_data(av),
+							dom_string_byte_length(av),
+							true);
+						dom_string_unref(av);
+					}
+					nsweb_sb_put(b, "\"", 1);
+					dom_string_unref(an);
+				}
+				dom_node_unref(a);
+			}
+			dom_namednodemap_unref(attrs);
+		}
+		nsweb_sb_put(b, ">", 1);
+		if (html && nsweb_name_in(name, nsweb_void_el))
+			return;
+		nsweb_ser_children(b, n, html && nsweb_name_in(name,
+				nsweb_raw_el), depth + 1);
+		nsweb_sb_put(b, "</", 2);
+		nsweb_sb_put(b, name, nl);
+		nsweb_sb_put(b, ">", 1);
+		return;
+	}
+	case DOM_TEXT_NODE:
+	case DOM_CDATA_SECTION_NODE:
+		if (dom_characterdata_get_data(n, &ds) == DOM_NO_ERR &&
+				ds != NULL) {
+			if (raw)
+				nsweb_sb_put(b, dom_string_data(ds),
+					dom_string_byte_length(ds));
+			else
+				nsweb_sb_esc(b, dom_string_data(ds),
+					dom_string_byte_length(ds), false);
+			dom_string_unref(ds);
+		}
+		return;
+	case DOM_COMMENT_NODE:
+		if (dom_characterdata_get_data(n, &ds) == DOM_NO_ERR &&
+				ds != NULL) {
+			nsweb_sb_put(b, "<!--", 4);
+			nsweb_sb_put(b, dom_string_data(ds),
+				dom_string_byte_length(ds));
+			nsweb_sb_put(b, "-->", 3);
+			dom_string_unref(ds);
+		}
+		return;
+	case DOM_DOCUMENT_FRAGMENT_NODE:
+		nsweb_ser_children(b, n, false, depth + 1);
+		return;
+	default:
+		return;
+	}
+}
+
+static void nsweb_ser_children(struct nsweb_sb *b, dom_node *n, bool raw,
+		int depth)
+{
+	dom_node *c = NULL, *next;
+	if (depth > 512) {
+		/* absurdly deep: stop rather than exhaust the C stack */
+		return;
+	}
+	if (dom_node_get_first_child(n, &c) != DOM_NO_ERR)
+		return;
+	while (c != NULL && !b->fail) {
+		nsweb_ser_node(b, c, raw, depth);
+		next = NULL;
+		if (dom_node_get_next_sibling(c, &next) != DOM_NO_ERR)
+			next = NULL;
+		dom_node_unref(c);
+		c = next;
+	}
+	if (c != NULL)
+		dom_node_unref(c);
+}
+
+static html_content *nsweb_node_html(dom_node *n);
+
+/* __nsgen(node): the page's DOM change counter (bumped on insertions and
+ * on changes that may alter rendering), for caches kept in JavaScript */
+static duk_ret_t nsweb_gen(duk_context *ctx)
+{
+	dom_node *n = nsweb_node_arg(ctx, 0);
+	html_content *c = n != NULL ? nsweb_node_html(n) : NULL;
+	if (c == NULL)
+		return 0;
+	duk_push_number(ctx, (double) c->dom_generation);
+	return 1;
+}
+
+/* __nsclasslive(name): 0 when no element anywhere has this class (exact);
+ * otherwise a positive count that only means "maybe" */
+static duk_ret_t nsweb_classlive(duk_context *ctx)
+{
+	size_t len;
+	const char *s = duk_safe_to_lstring(ctx, 0, &len);
+	lwc_string *l = NULL;
+	uint32_t n;
+	if (len == 0 || lwc_intern_string(s, len, &l) != lwc_error_ok) {
+		duk_push_number(ctx, 1);
+		return 1;
+	}
+	n = dom_element_class_live_count(l);
+	lwc_string_unref(l);
+	duk_push_number(ctx, (double) n);
+	return 1;
+}
+
+/* __nsmut(node): bumped on every insertion, removal and attribute change
+ * of the node's page (querySelector result cache) */
+static duk_ret_t nsweb_mut(duk_context *ctx)
+{
+	dom_node *n = nsweb_node_arg(ctx, 0);
+	html_content *c = n != NULL ? nsweb_node_html(n) : NULL;
+	if (c == NULL)
+		return 0;
+	duk_push_number(ctx, (double) c->mut_generation);
+	return 1;
+}
+
+static duk_ret_t nsweb_serialize(duk_context *ctx)
+{
+	dom_node *n = nsweb_node_arg(ctx, 0);
+	struct nsweb_sb b = { NULL, 0, 0, false };
+
+	if (n == NULL)
+		return 0;	/* undefined: the caller falls back */
+	nsweb_ser_children(&b, n, duk_to_boolean(ctx, 1), 0);
+	if (b.fail) {
+		free(b.p);
+		return 0;
+	}
+	duk_push_lstring(ctx, b.p != NULL ? b.p : "", b.len);
+	free(b.p);
+	return 1;
+}
+
+/**
+ * __nsincl(a, b): is a an inclusive ancestor of b?  (one native call for
+ * the DOM Range / NodeIterator bookkeeping done on every mutation)
+ */
+static duk_ret_t nsweb_incl(duk_context *ctx)
+{
+	dom_node *a = nsweb_node_arg(ctx, 0), *n = nsweb_node_arg(ctx, 1);
+	dom_node *up;
+	bool found = false;
+
+	if (a == NULL || n == NULL) {
+		duk_push_boolean(ctx, 0);
+		return 1;
+	}
+	n = dom_node_ref(n);
+	while (n != NULL) {
+		if (n == a) {
+			found = true;
+			dom_node_unref(n);
+			break;
+		}
+		up = NULL;
+		dom_node_get_parent_node(n, &up);
+		dom_node_unref(n);
+		n = up;
+	}
+	duk_push_boolean(ctx, found);
+	return 1;
+}
+
+/** __nsidx(n): n's index among its parent's children */
+static duk_ret_t nsweb_idx(duk_context *ctx)
+{
+	dom_node *n = nsweb_node_arg(ctx, 0), *prev;
+	int i = 0;
+
+	if (n == NULL) {
+		duk_push_int(ctx, 0);
+		return 1;
+	}
+	n = dom_node_ref(n);
+	for (;;) {
+		prev = NULL;
+		dom_node_get_previous_sibling(n, &prev);
+		dom_node_unref(n);
+		if (prev == NULL)
+			break;
+		n = prev;
+		i++;
+	}
+	duk_push_int(ctx, i);
+	return 1;
+}
+
+/* __nsparsing(document): is NetSurf's parser still building it? */
+static duk_ret_t nsweb_parsing(duk_context *ctx)
+{
+	dom_node *n = nsweb_node_arg(ctx, 0);
+	html_content *c = NULL;
+
+	if (n != NULL)
+		dom_node_get_user_data(n,
+				corestring_dom___ns_key_html_content_data,
+				(void *) &c);
+	duk_push_boolean(ctx, c != NULL && c->parser != NULL &&
+			!c->parse_completed);
+	return 1;
+}
+
+static void nsweb_xml_msg(uint32_t severity, void *ctx, const char *msg, ...)
+{
+	(void)severity; (void)ctx; (void)msg;
+}
+
+/* __nsframexml(element): the document of an <iframe>/<object> whose content
+ * is XML (image/svg+xml, text/xml, application/xml).  Returns undefined
+ * when there is no content yet, null when the content is not XML (HTML
+ * frames have a native contentDocument), false when the XML is not
+ * well-formed, else a new XML document parsed from the content's source. */
+static duk_ret_t nsweb_framexml(duk_context *ctx)
+{
+	dom_node *n = nsweb_node_arg(ctx, 0);
+	dom_document *doc = NULL, *xdoc = NULL;
+	html_content *c = NULL;
+	struct hlcache_handle *h = NULL;
+	struct content_html_iframe *f;
+	struct content_html_object *o;
+	dom_xml_parser *parser;
+	lwc_string *mime;
+	const uint8_t *data;
+	size_t size = 0;
+	bool xml;
+
+	if (n == NULL)
+		return 0;
+	if (dom_node_get_owner_document(n, &doc) != DOM_NO_ERR || doc == NULL)
+		return 0;
+	dom_node_get_user_data(doc, corestring_dom___ns_key_html_content_data,
+			(void *) &c);
+	dom_node_unref(doc);
+	if (c == NULL)
+		return 0;
+	for (f = c->iframe; f != NULL && h == NULL; f = f->next) {
+		if (f->box != NULL && f->box->node == n && f->box->iframe != NULL)
+			h = f->box->iframe->current_content;
+	}
+	for (o = c->object_list; o != NULL && h == NULL; o = o->next) {
+		if (!o->background && o->box != NULL && o->box->node == n)
+			h = o->content;
+	}
+	if (h == NULL)
+		return 0;
+	if (content_get_status(h) != CONTENT_STATUS_DONE &&
+	    content_get_status(h) != CONTENT_STATUS_READY)
+		return 0;
+	mime = content_get_mime_type(h);
+	xml = mime != NULL && content_get_type(h) != CONTENT_HTML &&
+		strstr(lwc_string_data(mime), "xml") != NULL;
+	if (mime != NULL)
+		lwc_string_unref(mime);
+	if (!xml) {
+		duk_push_null(ctx);
+		return 1;
+	}
+	data = content_get_source_data(h, &size);
+	if (data == NULL)
+		return 0;
+	parser = dom_xml_parser_create(NULL, "UTF-8", nsweb_xml_msg, NULL,
+			&xdoc);
+	if (parser == NULL)
+		return 0;
+	if (dom_xml_parser_parse_chunk(parser, (uint8_t *)data, size) !=
+			DOM_XML_OK ||
+	    dom_xml_parser_completed(parser) != DOM_XML_OK) {
+		dom_xml_parser_destroy(parser);
+		if (xdoc != NULL)
+			dom_node_unref(xdoc);
+		duk_push_false(ctx);
+		return 1;
+	}
+	dom_xml_parser_destroy(parser);
+	if (xdoc == NULL)
+		return 0;
+	dukky_push_node(ctx, (dom_node *)xdoc);
+	dom_node_unref(xdoc);
+	return 1;
+}
+
+/* __nsdocwrite(document, html): replace the document's children with a
+ * fresh parse of html (document.open/write/close on a finished document).
+ * Scripts in it are not run. */
+static duk_ret_t nsweb_docwrite(duk_context *ctx)
+{
+	dom_node *n = nsweb_node_arg(ctx, 0);
+	duk_size_t len;
+	const char *s = duk_safe_to_lstring(ctx, 1, &len);
+	dom_hubbub_parser_params params;
+	dom_hubbub_parser *parser = NULL;
+	dom_document_fragment *frag = NULL;
+	dom_node *child = NULL, *next, *ref;
+	dom_node_type t;
+
+	if (n == NULL || dom_node_get_node_type(n, &t) != DOM_NO_ERR ||
+	    t != DOM_DOCUMENT_NODE)
+		return 0;
+
+	/* empty the document first: the parse sets its quirks mode only
+	 * while it has no root */
+	while (dom_node_get_first_child(n, &child) == DOM_NO_ERR &&
+	       child != NULL) {
+		dom_exception e;
+		ref = NULL;
+		e = dom_node_remove_child(n, child, &ref);
+		if (ref != NULL)
+			dom_node_unref(ref);
+		dom_node_unref(child);
+		child = NULL;
+		if (e != DOM_NO_ERR) {
+			NSLOG(netsurf, INFO, "docwrite: can't empty document (%d)", e);
+			return 0;
+		}
+	}
+
+	/* parse with the document's own factory, so the nodes are its */
+	memset(&params, 0, sizeof params);
+	params.enc = "UTF-8";
+	params.fix_enc = true;
+	params.enable_script = false;
+	if (dom_hubbub_fragment_parser_create(&params, (dom_document *)n,
+			&parser, &frag) != DOM_HUBBUB_OK)
+		return 0;
+	if (dom_hubbub_parser_parse_chunk(parser, (const uint8_t *)s, len) !=
+			DOM_HUBBUB_OK ||
+	    dom_hubbub_parser_completed(parser) != DOM_HUBBUB_OK)
+		goto out;
+
+	/* the doctype is on the document already; move <html> over */
+	dom_node_get_first_child(frag, &child);
+	while (child != NULL) {
+		next = NULL;
+		dom_node_get_next_sibling(child, &next);
+		ref = NULL;
+		if (dom_node_remove_child(frag, child, &ref) == DOM_NO_ERR &&
+		    ref != NULL)
+			dom_node_unref(ref);
+		ref = NULL;
+		if (dom_node_append_child(n, child, &ref) == DOM_NO_ERR &&
+		    ref != NULL)
+			dom_node_unref(ref);
+		dom_node_unref(child);
+		child = next;
+	}
+out:
+	dom_hubbub_parser_destroy(parser);
+	if (frag != NULL)
+		dom_node_unref(frag);
+	return 0;
+}
+
+/* the html content of a node's document, or NULL */
+static html_content *nsweb_node_html(dom_node *n)
+{
+	dom_document *doc = NULL;
+	html_content *c = NULL;
+	dom_node_type t;
+
+	if (n == NULL)
+		return NULL;
+	if (dom_node_get_node_type(n, &t) == DOM_NO_ERR &&
+	    t == DOM_DOCUMENT_NODE) {
+		doc = (dom_document *) dom_node_ref(n);
+	} else if (dom_node_get_owner_document(n, &doc) != DOM_NO_ERR) {
+		return NULL;
+	}
+	if (doc == NULL)
+		return NULL;
+	dom_node_get_user_data(doc, corestring_dom___ns_key_html_content_data,
+			(void *) &c);
+	dom_node_unref(doc);
+	return c;
+}
+
+#ifdef __webos__
+/* the html content of a context's window document, or NULL */
+static html_content *nsweb_ctx_html(duk_context *ctx)
+{
+	html_content *c = NULL;
+	duk_get_global_string(ctx, "document");
+	if (duk_is_object(ctx, -1))
+		c = nsweb_node_html(nsweb_node_arg(ctx, -1));
+	duk_pop(ctx);
+	return c;
+}
+#endif
+
+/* the window's scroll offset, CSS px */
+static void nsweb_window_scroll(html_content *c, int *sx, int *sy)
+{
+	struct browser_window *bw = c->bw;
+	*sx = *sy = 0;
+	if (bw == NULL)
+		return;
+	if (bw->window != NULL) {
+		guit->window->get_scroll(bw->window, sx, sy);
+	} else {
+		*sx = scrollbar_get_offset(bw->scroll_x);
+		*sy = scrollbar_get_offset(bw->scroll_y);
+	}
+	if (bw->scale > 0 && bw->scale != 1.0f) {
+		*sx = (int)(*sx / bw->scale);
+		*sy = (int)(*sy / bw->scale);
+	}
+}
+
+/* __nsview(document): [viewport width, height, scrollX, scrollY,
+ * document width, height] in CSS px, from the current layout */
+static duk_ret_t nsweb_view(duk_context *ctx)
+{
+	html_content *c = nsweb_node_html(nsweb_node_arg(ctx, 0));
+	int sx, sy;
+	duk_idx_t a;
+
+	if (c == NULL)
+		return 0;
+	nsweb_window_scroll(c, &sx, &sy);
+	a = duk_push_array(ctx);
+	duk_push_int(ctx, FIXTOINT(c->media.width));
+	duk_put_prop_index(ctx, a, 0);
+	duk_push_int(ctx, FIXTOINT(c->media.height));
+	duk_put_prop_index(ctx, a, 1);
+	duk_push_int(ctx, sx);
+	duk_put_prop_index(ctx, a, 2);
+	duk_push_int(ctx, sy);
+	duk_put_prop_index(ctx, a, 3);
+	duk_push_int(ctx, c->base.width);
+	duk_put_prop_index(ctx, a, 4);
+	duk_push_int(ctx, c->base.height);
+	duk_put_prop_index(ctx, a, 5);
+	return 1;
+}
+
+#ifdef __webos__
+/* frontends/framebuffer/webos.h */
+bool webos_ignore_script_scroll_to_top(void);
+#endif
+
+/* __nsscrollto(document, x, y): scroll the document's window */
+static duk_ret_t nsweb_scrollto(duk_context *ctx)
+{
+	html_content *c = nsweb_node_html(nsweb_node_arg(ctx, 0));
+	struct rect r;
+	float scale;
+
+	if (c == NULL || c->bw == NULL)
+		return 0;
+	scale = c->bw->scale > 0 ? c->bw->scale : 1.0f;
+	r.x0 = r.x1 = (int)(duk_to_number(ctx, 1) * scale);
+	r.y0 = r.y1 = (int)(duk_to_number(ctx, 2) * scale);
+	if (r.x0 < 0) r.x0 = r.x1 = 0;
+	if (r.y0 < 0) r.y0 = r.y1 = 0;
+#ifdef __webos__
+	if (r.x0 == 0 && r.y0 == 0 && webos_ignore_script_scroll_to_top()) {
+		NSLOG(netsurf, INFO, "ignored script scroll to top");
+		return 0;
+	}
+#endif
+	browser_window_scroll_to_rect(c->bw, &r);
+	return 0;
+}
+
+/* a box's element's border box in page coordinates (inline elements: the
+ * union of their fragments) */
+static void nsweb_box_page_rect(struct box *b, int *px0, int *py0, int *px1,
+		int *py1)
+{
+	struct box *s, *end;
+	int x0 = 0, y0 = 0, x1 = 0, y1 = 0, x, y;
+	bool any = false;
+
+	if (b->type == BOX_INLINE && b->inline_end != NULL) {
+		/* an inline element: the union of its fragments */
+		end = b->inline_end;
+		for (s = b; s != NULL; s = s->next) {
+			if (s->type != BOX_INLINE_END &&
+			    (s->width > 0 || s->height > 0 || s == b)) {
+				box_coords(s, &x, &y);
+				x -= s->border[LEFT].width;
+				y -= s->border[TOP].width;
+				if (!any) {
+					x0 = x; y0 = y;
+					x1 = x + s->border[LEFT].width + s->padding[LEFT] + s->width + s->padding[RIGHT] + s->border[RIGHT].width;
+					y1 = y + s->border[TOP].width + s->padding[TOP] + s->height + s->padding[BOTTOM] + s->border[BOTTOM].width;
+					any = true;
+				} else {
+					int r = x + s->border[LEFT].width + s->padding[LEFT] + s->width + s->padding[RIGHT] + s->border[RIGHT].width;
+					int bt = y + s->border[TOP].width + s->padding[TOP] + s->height + s->padding[BOTTOM] + s->border[BOTTOM].width;
+					if (x < x0) x0 = x;
+					if (y < y0) y0 = y;
+					if (r > x1) x1 = r;
+					if (bt > y1) y1 = bt;
+				}
+			}
+			if (s == end)
+				break;
+		}
+	} else {
+		box_coords(b, &x, &y);
+		x0 = x - b->border[LEFT].width;
+		y0 = y - b->border[TOP].width;
+		x1 = x + b->padding[LEFT] + b->width + b->padding[RIGHT] + b->border[RIGHT].width;
+		y1 = y + b->padding[TOP] + b->height + b->padding[BOTTOM] + b->border[BOTTOM].width;
+	}
+
+	*px0 = x0; *py0 = y0; *px1 = x1; *py1 = y1;
+}
+
+/* __nshide(node, hidden): a text node that gets no box (the content of a
+ * hidden <slot>, which is not inside the slot here) */
+static duk_ret_t nsweb_hide(duk_context *ctx)
+{
+	dom_node *n = nsweb_node_arg(ctx, 0);
+	bool hide = duk_to_boolean(ctx, 1);
+	html_content *c;
+	void *old = NULL;
+
+	if (n == NULL)
+		return 0;
+	if (dom_node_get_user_data(n, corestring_dom___ns_key_hidden, &old) !=
+			DOM_NO_ERR || (old != NULL) == hide)
+		return 0;
+	dom_node_set_user_data(n, corestring_dom___ns_key_hidden,
+			hide ? (void *) 1 : NULL, NULL, &old);
+	c = nsweb_node_html(n);
+	if (c != NULL)
+		html_webos_document_changed(c);
+	return 0;
+}
+
+/* __nsshadow(host): the host of a shadow root, which is light DOM here.
+ * Its children now are its light content (later ones are taken as its
+ * shadow tree): box construction puts them in the host's slots */
+static duk_ret_t nsweb_shadow(duk_context *ctx)
+{
+	dom_node *n = nsweb_node_arg(ctx, 0), *c = NULL, *next;
+	void *old = NULL;
+
+	if (n == NULL)
+		return 0;
+	dom_node_set_user_data(n, corestring_dom___ns_key_shost, (void *) 1,
+			NULL, &old);
+	if (dom_node_get_first_child(n, &c) != DOM_NO_ERR)
+		return 0;
+	while (c != NULL) {
+		dom_node_type t;
+		bool mark = false;
+
+		if (dom_node_get_node_type(c, &t) == DOM_NO_ERR) {
+			if (t == DOM_ELEMENT_NODE)
+				mark = true;
+			else if (t == DOM_TEXT_NODE) {
+				dom_string *d = NULL;
+				if (dom_characterdata_get_data(c, &d) ==
+						DOM_NO_ERR && d != NULL) {
+					const char *s = dom_string_data(d);
+					size_t i, l = dom_string_byte_length(d);
+					for (i = 0; i < l; i++)
+						if (s[i] != ' ' && s[i] != '\n' &&
+							s[i] != '\t' && s[i] != '\r' &&
+							s[i] != '\f') {
+							mark = true;
+							break;
+						}
+					dom_string_unref(d);
+				}
+			}
+		}
+		if (mark)
+			dom_node_set_user_data(c, corestring_dom___ns_key_light,
+					(void *) 1, NULL, &old);
+		next = NULL;
+		if (dom_node_get_next_sibling(c, &next) != DOM_NO_ERR)
+			next = NULL;
+		dom_node_unref(c);
+		c = next;
+	}
+	return 0;
+}
+
+/* __nsrect(element): the element's border box in the current layout,
+ * relative to the viewport: [left, top, width, height, border-left, -top,
+ * -right, -bottom, scrollWidth, scrollHeight]; null when it has no box */
+static duk_ret_t nsweb_rect(duk_context *ctx)
+{
+	dom_node *n = nsweb_node_arg(ctx, 0);
+	html_content *c = nsweb_node_html(n);
+	struct box *b = NULL;
+	int x0 = 0, y0 = 0, x1 = 0, y1 = 0, sx, sy;
+	int vals[11];
+	duk_idx_t a;
+	int i;
+
+	if (c == NULL || c->layout == NULL)
+		return 0;
+	if (dom_node_get_user_data(n, corestring_dom___ns_key_box_node_data,
+			(void *) &b) != DOM_NO_ERR || b == NULL || b->node != n ||
+			(b->flags & IS_CONTENTS))
+		return 0;
+
+	nsweb_box_page_rect(b, &x0, &y0, &x1, &y1);
+
+	nsweb_window_scroll(c, &sx, &sy);
+	vals[0] = x0 - sx;
+	vals[1] = y0 - sy;
+	vals[2] = x1 - x0;
+	vals[3] = y1 - y0;
+	vals[4] = b->border[LEFT].width;
+	vals[5] = b->border[TOP].width;
+	vals[6] = b->border[RIGHT].width;
+	vals[7] = b->border[BOTTOM].width;
+	/* scroll size: the padding box, or the descendants' extent */
+	vals[8] = b->padding[LEFT] + b->width + b->padding[RIGHT];
+	vals[9] = b->padding[TOP] + b->height + b->padding[BOTTOM];
+	if (b->descendant_x1 + b->padding[RIGHT] > vals[8])
+		vals[8] = b->descendant_x1 + b->padding[RIGHT];
+	if (b->descendant_y1 + b->padding[BOTTOM] > vals[9])
+		vals[9] = b->descendant_y1 + b->padding[BOTTOM];
+	vals[10] = (b->type == BOX_INLINE) ? 1 : 0;
+	a = duk_push_array(ctx);
+	for (i = 0; i < 11; i++) {
+		duk_push_int(ctx, vals[i]);
+		duk_put_prop_index(ctx, a, i);
+	}
+	return 1;
+}
+
+/* __nselementFromPoint(document, x, y): the topmost element whose box is
+ * at the viewport point, by the same hit test as a tap; null if none */
+static duk_ret_t nsweb_element_from_point(duk_context *ctx)
+{
+	dom_node *d = nsweb_node_arg(ctx, 0);
+	html_content *c = nsweb_node_html(d);
+	struct box *b, *hit = NULL;
+	int x = duk_to_int(ctx, 1), y = duk_to_int(ctx, 2);
+	int sx, sy, bx = 0, by = 0;
+
+	if (c == NULL || c->layout == NULL)
+		return 0;
+	nsweb_window_scroll(c, &sx, &sy);
+	x += sx;
+	y += sy;
+	b = c->layout;
+	if (x < 0 || y < 0)
+		return 0;
+	hit = b;
+	{
+		/* boxes come in document order; positioned ones (and higher
+		 * z-index) paint over in-flow ones, as in browsers */
+		int best = INT_MIN;
+		while ((b = box_at_point(&c->unit_len_ctx, b, x, y, &bx,
+				&by)) != NULL) {
+			int score = 0;
+			struct box *p;
+			if (b->style != NULL &&
+			    css_computed_visibility(b->style) ==
+					CSS_VISIBILITY_HIDDEN)
+				continue;
+			for (p = b; p != NULL; p = p->parent) {
+				int32_t z = 0;
+				if (p->style == NULL ||
+				    css_computed_position(p->style) ==
+					CSS_POSITION_STATIC)
+					continue;
+				if (css_computed_z_index(p->style, &z) !=
+						CSS_Z_INDEX_SET)
+					z = 0;
+				score = z < 0 ? z : 1 + z;
+				break;
+			}
+			if (score >= best) {
+				best = score;
+				hit = b;
+			}
+		}
+	}
+	/* a text box belongs to the inline element around it: its box is
+	 * an earlier sibling (BOX_INLINE ... BOX_INLINE_END), not a parent */
+	if (hit != NULL && hit->node == NULL) {
+		struct box *sb;
+		int depth = 0;
+		for (sb = hit->prev; sb != NULL; sb = sb->prev) {
+			if (sb->type == BOX_INLINE_END) {
+				depth++;
+			} else if (sb->type == BOX_INLINE) {
+				if (depth == 0) {
+					if (sb->node != NULL)
+						hit = sb;
+					break;
+				}
+				depth--;
+			}
+		}
+	}
+	/* the element: text belongs to its DOM parent, anonymous boxes to
+	 * their parent box */
+	for (; hit != NULL; hit = hit->parent) {
+		dom_node_type t;
+		if (hit->node == NULL ||
+		    dom_node_get_node_type(hit->node, &t) != DOM_NO_ERR)
+			continue;
+		if (t == DOM_ELEMENT_NODE)
+			break;
+		if (t == DOM_TEXT_NODE) {
+			dom_node *pn = NULL;
+			duk_bool_t ok = 0;
+			if (dom_node_get_parent_node(hit->node, &pn) ==
+					DOM_NO_ERR && pn != NULL) {
+				if (dom_node_get_node_type(pn, &t) ==
+						DOM_NO_ERR &&
+				    t == DOM_ELEMENT_NODE)
+					ok = dukky_push_node(ctx, pn);
+				dom_node_unref(pn);
+			}
+			if (ok)
+				return 1;
+		}
+	}
+	if (hit == NULL || !dukky_push_node(ctx, hit->node))
+		return 0;
+	return 1;
+}
+
+/* __nsoffset(element): [offsetParent, offsetLeft, offsetTop] from the
+ * current layout, or null when the element has no box */
+static duk_ret_t nsweb_offset(duk_context *ctx)
+{
+	dom_node *n = nsweb_node_arg(ctx, 0), *p = NULL, *up;
+	html_content *c = nsweb_node_html(n);
+	struct box *b = NULL, *pb = NULL;
+	int x0, y0, x1, y1, px = 0, py = 0;
+	dom_html_element_type et;
+	duk_idx_t a;
+
+	if (c == NULL || c->layout == NULL)
+		return 0;
+	if (dom_node_get_user_data(n, corestring_dom___ns_key_box_node_data,
+			(void *) &b) != DOM_NO_ERR || b == NULL || b->node != n ||
+			(b->flags & IS_CONTENTS))
+		return 0;
+	nsweb_box_page_rect(b, &x0, &y0, &x1, &y1);
+
+	/* position: fixed has no offsetParent; else the nearest positioned
+	 * ancestor, a td/th/table (when itself static), or body */
+	if (b->style == NULL ||
+	    css_computed_position(b->style) != CSS_POSITION_FIXED) {
+		dom_node_get_parent_node(n, &p);
+		while (p != NULL) {
+			dom_node_type t;
+			struct box *ab = NULL;
+			bool hit = false;
+			if (dom_node_get_node_type(p, &t) != DOM_NO_ERR ||
+			    t != DOM_ELEMENT_NODE) {
+				dom_node_unref(p);
+				p = NULL;
+				break;
+			}
+			if (dom_html_element_get_tag_type(p, &et) != DOM_NO_ERR)
+				et = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+			dom_node_get_user_data(p,
+				corestring_dom___ns_key_box_node_data,
+				(void *) &ab);
+			if (ab != NULL && ab->node != p)
+				ab = NULL;
+			if (et == DOM_HTML_ELEMENT_TYPE_BODY) {
+				hit = true;
+			} else if (ab != NULL && ab->style != NULL) {
+				uint8_t pos = css_computed_position(ab->style);
+				if (pos != CSS_POSITION_STATIC)
+					hit = true;
+				else if (et == DOM_HTML_ELEMENT_TYPE_TD ||
+					 et == DOM_HTML_ELEMENT_TYPE_TH ||
+					 et == DOM_HTML_ELEMENT_TYPE_TABLE)
+					hit = true;
+			}
+			if (hit) {
+				pb = ab;
+				break;
+			}
+			up = NULL;
+			dom_node_get_parent_node(p, &up);
+			dom_node_unref(p);
+			p = up;
+		}
+	}
+	if (p != NULL && pb != NULL && dom_html_element_get_tag_type(p, &et) ==
+			DOM_NO_ERR && et != DOM_HTML_ELEMENT_TYPE_BODY) {
+		/* relative to the parent's padding edge */
+		box_coords(pb, &px, &py);
+	}
+	a = duk_push_array(ctx);
+	if (p != NULL) {
+		dukky_push_node(ctx, p);
+		dom_node_unref(p);
+	} else {
+		duk_push_null(ctx);
+	}
+	duk_put_prop_index(ctx, a, 0);
+	duk_push_int(ctx, x0 - px);
+	duk_put_prop_index(ctx, a, 1);
+	duk_push_int(ctx, y0 - py);
+	duk_put_prop_index(ctx, a, 2);
+	return 1;
+}
+
+/* __nsquirks(document): 0 no quirks, 1 limited, 2 full */
+static duk_ret_t nsweb_quirks(duk_context *ctx)
+{
+	dom_node *n = nsweb_node_arg(ctx, 0);
+	dom_document_quirks_mode q = DOM_DOCUMENT_QUIRKS_MODE_NONE;
+	dom_node_type t;
+
+	if (n != NULL && dom_node_get_node_type(n, &t) == DOM_NO_ERR &&
+	    t == DOM_DOCUMENT_NODE)
+		dom_document_get_quirks_mode((dom_document *)n, &q);
+	duk_push_int(ctx, (int)q);
+	return 1;
+}
+
+static duk_ret_t nsweb_computed(duk_context *ctx)
+{
+	node_private_t *priv;
+	dom_node *n, *p, *chain[256];
+	void *saved[256];
+	css_select_ctx *sctx = NULL;
+	css_stylesheet **temps = NULL;
+	unsigned int ntemps = 0;
+	dom_document *doc = NULL;
+	html_content *c = NULL;
+	css_select_results *prev = NULL, *root = NULL, *r = NULL;
+	const css_computed_style *style = NULL;
+	struct box *box = NULL;
+	enum css_pseudo_element pe = CSS_PSEUDO_ELEMENT_NONE;
+	dom_node_type type;
+	int depth = 0, i;
+	char *buf = NULL;
+	size_t blen = 0;
+	FILE *f;
+	bool ovr = false;
+	css_fixed om_w = 0, om_h = 0, ou_w = 0, ou_h = 0;
+
+	duk_get_prop_string(ctx, 0, dukky_magic_string_private);
+	priv = duk_get_pointer(ctx, -1);
+	duk_pop(ctx);
+	if (priv == NULL || priv->node == NULL ||
+	    dom_node_get_node_type(priv->node, &type) != DOM_NO_ERR ||
+	    type != DOM_ELEMENT_NODE)
+		goto none;
+	n = priv->node;
+	if (duk_is_string(ctx, 1)) {
+		const char *ps = duk_get_string(ctx, 1);
+		while (*ps == ':')
+			ps++;
+		if (strcasecmp(ps, "before") == 0)
+			pe = CSS_PSEUDO_ELEMENT_BEFORE;
+		else if (strcasecmp(ps, "after") == 0)
+			pe = CSS_PSEUDO_ELEMENT_AFTER;
+	}
+
+	if (dom_node_get_owner_document(n, &doc) != DOM_NO_ERR || doc == NULL)
+		goto none;
+	dom_node_get_user_data(doc, corestring_dom___ns_key_html_content_data,
+			(void *) &c);
+	dom_node_unref(doc);
+	if (c == NULL || c->stylesheets == NULL)
+		goto none;
+
+	/* a viewport given (an iframe's document, its frame resized since
+	 * it was laid out): media queries see that size for this call */
+	if (duk_is_number(ctx, 2) && duk_is_number(ctx, 3)) {
+		css_fixed w = FLTTOFIX(duk_to_number(ctx, 2));
+		css_fixed h = FLTTOFIX(duk_to_number(ctx, 3));
+		if (w != c->media.width || h != c->media.height) {
+			ovr = true;
+			om_w = c->media.width;
+			om_h = c->media.height;
+			ou_w = c->unit_len_ctx.viewport_width;
+			ou_h = c->unit_len_ctx.viewport_height;
+			c->media.width = c->unit_len_ctx.viewport_width = w;
+			c->media.height = c->unit_len_ctx.viewport_height = h;
+		}
+	}
+
+	/* laid out and nothing changed since: the box has it */
+	if (!ovr && pe == CSS_PSEUDO_ELEMENT_NONE && !c->webos_rebox_pending &&
+	    c->dom_generation == c->box_generation &&
+	    dom_node_get_user_data(n, corestring_dom___ns_key_box_node_data,
+			(void *) &box) == DOM_NO_ERR &&
+	    box != NULL && box->node == n && box->style != NULL) {
+		style = box->style;
+		goto dump;
+	}
+
+	/* otherwise select it afresh, root first */
+	sctx = html_css_sync_select_ctx(c, &temps, &ntemps);
+	if (sctx == NULL)
+		goto out;
+	p = n;
+	dom_node_ref(p);
+	while (p != NULL && depth < 256) {
+		dom_node *up = NULL;
+		if (dom_node_get_node_type(p, &type) != DOM_NO_ERR ||
+		    type != DOM_ELEMENT_NODE) {
+			dom_node_unref(p);
+			break;
+		}
+		chain[depth++] = p;
+		dom_node_get_parent_node(p, &up);
+		p = up;
+	}
+	for (i = 0; i < depth; i++)
+		saved[i] = nscss_node_data_detach(chain[i]);
+	for (i = depth - 1; i >= 0; i--) {
+		r = nsweb_select(c, sctx, chain[i],
+				prev ? prev->styles[CSS_PSEUDO_ELEMENT_NONE] : NULL,
+				root ? root->styles[CSS_PSEUDO_ELEMENT_NONE] : NULL);
+		if (r == NULL)
+			break;
+		if (root == NULL)
+			root = r;
+		else if (prev != root && prev != NULL)
+			css_select_results_destroy(prev);
+		prev = r;
+	}
+	for (i = 0; i < depth; i++) {
+		nscss_node_data_restore(chain[i], saved[i]);
+		dom_node_unref(chain[i]);
+	}
+	if (r == NULL)
+		goto out;
+	style = r->styles[pe];
+	if (style == NULL)
+		goto out;
+
+dump:
+	f = open_memstream(&buf, &blen);
+	if (f != NULL) {
+		nscss_dump_computed_style(f, style);
+		/* then its custom properties, for getPropertyValue('--x') */
+		css_computed_custom_properties(style, nsweb_dump_custom, f);
+		fclose(f);
+	}
+out:
+	if (prev != NULL && prev != root)
+		css_select_results_destroy(prev);
+	if (root != NULL)
+		css_select_results_destroy(root);
+	if (sctx != NULL)
+		html_css_sync_select_ctx_done(c, sctx, temps, ntemps);
+	if (ovr) {
+		c->media.width = om_w;
+		c->media.height = om_h;
+		c->unit_len_ctx.viewport_width = ou_w;
+		c->unit_len_ctx.viewport_height = ou_h;
+	}
+	if (buf != NULL) {
+		duk_push_lstring(ctx, buf, blen);
+		free(buf);
+		return 1;
+	}
+none:
+	duk_push_string(ctx, "");
+	return 1;
+}
+
+#ifdef __webos__
+/* ---- messages between a page and its frames ----
+ * Each page has its own script engine, so window.postMessage to another
+ * frame and MessagePorts sent to one go through here as JSON text,
+ * delivered as a task (in order) to the receiving page's __nsframemsg. */
+struct nsweb_fmsg {
+	struct nsweb_fmsg *next;
+	html_content *to;
+	int kind;	/* 0 from a child frame, 1 from the parent, 2 other
+			 * window, 3 for a MessagePort */
+	dom_node *src;	/* kind 0: the sender's iframe element */
+	double port;	/* kind 3: the receiving port */
+	char *data, *origin, *torigin;
+};
+static struct nsweb_fmsg *nsweb_fmsgs;
+static bool nsweb_fmsg_sched;
+
+struct nsweb_fport {
+	struct nsweb_fport *next;
+	double id;
+	html_content *owner;
+};
+static struct nsweb_fport *nsweb_fports;
+
+/* messages for a port that is on its way to another page */
+struct nsweb_forphan {
+	struct nsweb_forphan *next;
+	double id;
+	char *data;
+};
+static struct nsweb_forphan *nsweb_forphans;
+static unsigned nsweb_forphan_count;
+
+static html_content *nsweb_h_html(struct hlcache_handle *h)
+{
+	if (h == NULL || content_get_type(h) != CONTENT_HTML)
+		return NULL;
+	return (html_content *) hlcache_handle_get_content(h);
+}
+
+/* the page in a window: the one loading (whose scripts are running) */
+static html_content *nsweb_bw_html(struct browser_window *bw)
+{
+	html_content *c;
+	if (bw == NULL)
+		return NULL;
+	c = nsweb_h_html(bw->loading_content);
+	return c ? c : nsweb_h_html(bw->current_content);
+}
+
+/* the page holding frame window child */
+static html_content *nsweb_parent_html(struct browser_window *child)
+{
+	struct hlcache_handle *hs[2];
+	int i;
+	if (child == NULL || child->parent == NULL)
+		return NULL;
+	hs[0] = child->parent->current_content;
+	hs[1] = child->parent->loading_content;
+	for (i = 0; i < 2; i++) {
+		html_content *c = nsweb_h_html(hs[i]);
+		struct content_html_iframe *f;
+		for (f = c ? c->iframe : NULL; f != NULL; f = f->next)
+			if (f->box != NULL && f->box->iframe == child)
+				return c;
+	}
+	return nsweb_bw_html(child->parent);
+}
+
+/* this script's window and page */
+static struct browser_window *nsweb_ctx_win(duk_context *ctx,
+		html_content **hc)
+{
+	window_private_t *priv;
+	duk_push_global_object(ctx);
+	duk_get_prop_string(ctx, -1, dukky_magic_string_private);
+	priv = duk_get_pointer(ctx, -1);
+	duk_pop_2(ctx);
+	if (hc != NULL)
+		*hc = priv ? priv->htmlc : NULL;
+	return priv ? priv->win : NULL;
+}
+
+static void nsweb_fmsg_free(struct nsweb_fmsg *m)
+{
+	if (m->src != NULL)
+		dom_node_unref(m->src);
+	free(m->data);
+	free(m->origin);
+	free(m->torigin);
+	free(m);
+}
+
+static void nsweb_fmsg_flush(void *p)
+{
+	(void) p;
+	nsweb_fmsg_sched = false;
+	while (nsweb_fmsgs != NULL) {
+		struct nsweb_fmsg *m = nsweb_fmsgs;
+		html_content *hc = m->to;
+		struct jsthread *t;
+		duk_context *ctx;
+		if (!hc->webos_closed && html_webos_defer_scripts(hc)) {
+			nsweb_fmsg_sched = true;
+			guit->misc->schedule(25, nsweb_fmsg_flush, NULL);
+			return;
+		}
+		nsweb_fmsgs = m->next;
+		t = hc->jsthread;
+		ctx = hc->webos_closed ? NULL : dukky_thread_enter(t);
+		if (ctx != NULL) {
+			duk_push_global_object(ctx);
+			duk_get_prop_string(ctx, -1, "__nsframemsg");
+			if (duk_is_function(ctx, -1)) {
+				duk_push_int(ctx, m->kind);
+				duk_push_string(ctx, m->data);
+				duk_push_string(ctx, m->origin ? m->origin : "");
+				duk_push_string(ctx, m->torigin ? m->torigin : "*");
+				if (m->src == NULL || !dukky_push_node(ctx, m->src)) {
+					if (m->src != NULL)
+						duk_pop(ctx);
+					duk_push_null(ctx);
+				}
+				duk_push_number(ctx, m->port);
+				(void) dukky_pcall(ctx, 6, true);
+			}
+			duk_pop_2(ctx);
+			dukky_thread_leave(t);
+		}
+		nsweb_fmsg_free(m);
+	}
+}
+
+static bool nsweb_fmsg_queue(html_content *to, int kind, dom_node *src,
+		double port, const char *data, const char *origin,
+		const char *torigin)
+{
+	struct nsweb_fmsg *m, **pp;
+	if (to == NULL || to->webos_closed || to->jsthread == NULL)
+		return false;
+	m = calloc(1, sizeof *m);
+	if (m == NULL)
+		return false;
+	m->to = to;
+	m->kind = kind;
+	m->port = port;
+	m->data = strdup(data ? data : "");
+	m->origin = origin ? strdup(origin) : NULL;
+	m->torigin = torigin ? strdup(torigin) : NULL;
+	if (m->data == NULL) {
+		nsweb_fmsg_free(m);
+		return false;
+	}
+	if (src != NULL)
+		m->src = dom_node_ref(src);
+	for (pp = &nsweb_fmsgs; *pp != NULL; pp = &(*pp)->next)
+		;
+	*pp = m;
+	if (!nsweb_fmsg_sched) {
+		nsweb_fmsg_sched = true;
+		guit->misc->schedule(0, nsweb_fmsg_flush, NULL);
+	}
+	return true;
+}
+
+static void nsweb_push_bw_url(duk_context *ctx, struct browser_window *bw)
+{
+	struct nsurl *u = NULL;
+	if (bw != NULL && bw->current_content != NULL)
+		u = hlcache_handle_get_url(bw->current_content);
+	else if (bw != NULL && bw->loading_content != NULL)
+		u = hlcache_handle_get_url(bw->loading_content);
+	duk_push_string(ctx, u ? nsurl_access(u) : "");
+}
+
+/* __nsframeinfo(): [depth, parent URL, top URL, child frame count] */
+static duk_ret_t nsweb_frameinfo(duk_context *ctx)
+{
+	html_content *c = NULL;
+	struct browser_window *bw = nsweb_ctx_win(ctx, &c), *top;
+	int depth = 0;
+	struct content_html_iframe *f;
+	int n = 0;
+	duk_push_array(ctx);
+	for (top = bw; top != NULL && top->parent != NULL; top = top->parent)
+		depth++;
+	duk_push_int(ctx, depth);
+	duk_put_prop_index(ctx, -2, 0);
+	nsweb_push_bw_url(ctx, depth ? bw->parent : NULL);
+	duk_put_prop_index(ctx, -2, 1);
+	nsweb_push_bw_url(ctx, depth ? top : NULL);
+	duk_put_prop_index(ctx, -2, 2);
+	for (f = c ? c->iframe : NULL; f != NULL; f = f->next)
+		n++;
+	duk_push_int(ctx, n);
+	duk_put_prop_index(ctx, -2, 3);
+	return 1;
+}
+
+/* __nsframepost(to, element, data, origin, targetOrigin): to is 0 for
+ * the parent, 1 for the top window, 2 for the frame of an iframe
+ * element in this page.  False when there is no such window. */
+static duk_ret_t nsweb_framepost(duk_context *ctx)
+{
+	int to = duk_get_int(ctx, 0);
+	html_content *c = NULL, *target = NULL;
+	struct browser_window *bw = nsweb_ctx_win(ctx, &c), *top;
+	const char *data = duk_safe_to_string(ctx, 2);
+	const char *origin = duk_safe_to_string(ctx, 3);
+	const char *torigin = duk_safe_to_string(ctx, 4);
+	dom_node *src = NULL;
+	int kind = 2;
+	bool ok = false;
+
+	if (bw == NULL || c == NULL)
+		goto done;
+	if (to == 2) {
+		dom_node *el = nsweb_node_arg(ctx, 1);
+		struct content_html_iframe *f;
+		for (f = c->iframe; f != NULL && el != NULL; f = f->next) {
+			if (f->box != NULL && f->box->node == el &&
+			    f->box->iframe != NULL) {
+				target = nsweb_bw_html(f->box->iframe);
+				break;
+			}
+		}
+		kind = 1;
+	} else if (bw->parent != NULL) {
+		for (top = bw; top->parent != NULL; top = top->parent)
+			;
+		if (to == 0 || top == bw->parent) {
+			target = nsweb_parent_html(bw);
+			if (bw->box != NULL && bw->box->node != NULL) {
+				src = bw->box->node;
+				kind = 0;
+			}
+		} else {
+			target = nsweb_bw_html(top);
+		}
+	}
+	ok = nsweb_fmsg_queue(target, kind, src, 0, data, origin, torigin);
+done:
+	duk_push_boolean(ctx, ok);
+	return 1;
+}
+
+/* __nsportown(id, own): this page now holds MessagePort id (or no more) */
+static duk_ret_t nsweb_portown(duk_context *ctx)
+{
+	double id = duk_to_number(ctx, 0);
+	bool own = duk_to_boolean(ctx, 1);
+	html_content *c = NULL;
+	struct nsweb_fport **pp, *p;
+	for (pp = &nsweb_fports; *pp != NULL; pp = &(*pp)->next) {
+		if ((*pp)->id == id) {
+			p = *pp;
+			*pp = p->next;
+			free(p);
+			break;
+		}
+	}
+	(void) nsweb_ctx_win(ctx, &c);
+	if (own && c != NULL) {
+		struct nsweb_forphan **op = &nsweb_forphans;
+		p = malloc(sizeof *p);
+		if (p != NULL) {
+			p->id = id;
+			p->owner = c;
+			p->next = nsweb_fports;
+			nsweb_fports = p;
+		}
+		/* messages sent while it was in transit, in order */
+		while (*op != NULL) {
+			struct nsweb_forphan *o = *op;
+			if (o->id == id) {
+				*op = o->next;
+				nsweb_forphan_count--;
+				(void) nsweb_fmsg_queue(c, 3, NULL, id, o->data,
+						NULL, NULL);
+				free(o->data);
+				free(o);
+			} else {
+				op = &o->next;
+			}
+		}
+	}
+	return 0;
+}
+
+/* __nsportpost(id, data): a message for MessagePort id, wherever it is */
+static duk_ret_t nsweb_portpost(duk_context *ctx)
+{
+	double id = duk_to_number(ctx, 0);
+	const char *data = duk_safe_to_string(ctx, 1);
+	struct nsweb_fport *p;
+	bool ok = false;
+	for (p = nsweb_fports; p != NULL; p = p->next) {
+		if (p->id == id) {
+			ok = nsweb_fmsg_queue(p->owner, 3, NULL, id, data,
+					NULL, NULL);
+			break;
+		}
+	}
+	if (p == NULL && nsweb_forphan_count < 256) {
+		/* the port is in transit: keep it for its next page */
+		struct nsweb_forphan *o = malloc(sizeof *o), **op;
+		if (o != NULL && (o->data = strdup(data)) != NULL) {
+			o->id = id;
+			o->next = NULL;
+			for (op = &nsweb_forphans; *op != NULL; op = &(*op)->next)
+				;
+			*op = o;
+			nsweb_forphan_count++;
+			ok = true;
+		} else {
+			free(o);
+		}
+	}
+	duk_push_boolean(ctx, ok);
+	return 1;
+}
+
+static void nsweb_frames_gone(html_content *c)
+{
+	struct nsweb_fmsg **mp = &nsweb_fmsgs;
+	struct nsweb_fport **pp = &nsweb_fports;
+	while (*mp != NULL) {
+		struct nsweb_fmsg *m = *mp;
+		if (m->to == c) {
+			*mp = m->next;
+			nsweb_fmsg_free(m);
+		} else {
+			mp = &m->next;
+		}
+	}
+	while (*pp != NULL) {
+		struct nsweb_fport *p = *pp;
+		if (p->owner == c) {
+			*pp = p->next;
+			free(p);
+		} else {
+			pp = &p->next;
+		}
+	}
+}
+#endif
+
+#ifdef __webos__
+/* ---- web fonts: the page's script fetches @font-face files ---- */
+bool fb_webfont_use(const char *family, int weight, bool italic,
+		const char *url);
+bool fb_webfont_add(const char *family, int weight, bool italic,
+		const char *url, const unsigned char *data, size_t len);
+
+/* __nsfont_use(family, weight, italic, url): true when that file is
+ * already loaded (now also used for family) */
+static duk_ret_t nsweb_font_use(duk_context *ctx)
+{
+	char *fam = strdup(duk_safe_to_string(ctx, 0));
+	char *url = strdup(duk_safe_to_string(ctx, 3));
+	bool ok = false;
+	html_content *c = NULL;
+	if (fam != NULL && url != NULL)
+		ok = fb_webfont_use(fam, duk_to_int(ctx, 1),
+				duk_to_boolean(ctx, 2), url);
+	free(fam);
+	free(url);
+	(void) nsweb_ctx_win(ctx, &c);
+	if (ok && c != NULL)
+		html_object_schedule_reformat(c);
+	duk_push_boolean(ctx, ok);
+	return 1;
+}
+
+/* __nsfont_add(family, weight, italic, url, bytes): register a font
+ * file and lay the page out again */
+static duk_ret_t nsweb_font_add(duk_context *ctx)
+{
+	size_t len = 0;
+	const uint8_t *p = duk_qjs_get_bytes(ctx, 4, &len);
+	char *fam = strdup(duk_safe_to_string(ctx, 0));
+	char *url = strdup(duk_safe_to_string(ctx, 3));
+	bool ok = false;
+	html_content *c = NULL;
+	if (fam != NULL && url != NULL && p != NULL)
+		ok = fb_webfont_add(fam, duk_to_int(ctx, 1),
+				duk_to_boolean(ctx, 2), url, p, len);
+	free(fam);
+	free(url);
+	(void) nsweb_ctx_win(ctx, &c);
+	if (ok && c != NULL)
+		html_object_schedule_reformat(c);
+	duk_push_boolean(ctx, ok);
+	return 1;
+}
+#endif
+
+#ifdef __webos__
+/* a private-use character (U+E000-U+F8FF) at d[i]: UTF-8 EE 80 80 -
+ * EF A3 BF, or a CSS escape \e000-\f8ff */
+static bool nsweb_pua_at(const uint8_t *d, size_t len, size_t i)
+{
+	if (d[i] == 0xEE && i + 2 < len)
+		return true;
+	if (d[i] == 0xEF && i + 2 < len && d[i + 1] < 0xA4)
+		return true;
+	if (d[i] == '\\' && i + 4 < len &&
+	    (d[i + 1] == 'e' || d[i + 1] == 'E' ||
+	     ((d[i + 1] == 'f' || d[i + 1] == 'F') &&
+	      strchr("012345678", d[i + 2]) != NULL)) &&
+	    isxdigit(d[i + 2]) && isxdigit(d[i + 3]) && isxdigit(d[i + 4]) &&
+	    (i + 5 >= len || !isxdigit(d[i + 5])))
+		return true;
+	return false;
+}
+
+/* is family fam (len fl) an icon font in this sheet: named in a rule that
+ * shows private-use characters, or in a ::before / ::after rule of a
+ * sheet that has them (icon kits split the two) */
+static bool nsweb_family_is_icon(const uint8_t *d, size_t len,
+		const char *fam, size_t fl)
+{
+	size_t i = 0, sel = 0;
+	bool in_pseudo = false;
+	if (fl == 0)
+		return false;
+	for (i = 0; i < len; i++) {
+		size_t e, k;
+		bool pua = false, named = false;
+		if (d[i] == '}') {
+			sel = i + 1;
+			continue;
+		}
+		if (d[i] != '{')
+			continue;
+		in_pseudo = false;
+		for (k = sel; k + 6 < i; k++)
+			if (d[k] == ':' && (strncasecmp((const char *)d + k,
+					":before", 7) == 0 ||
+					strncasecmp((const char *)d + k,
+					":after", 6) == 0)) {
+				in_pseudo = true;
+				break;
+			}
+		for (e = i + 1; e < len && d[e] != '}' && d[e] != '{'; e++) {
+			if (!pua && nsweb_pua_at(d, len, e))
+				pua = true;
+			if (!named && e + fl <= len &&
+			    strncasecmp((const char *)d + e, fam, fl) == 0)
+				named = true;
+		}
+		if (named && (pua || in_pseudo))
+			return true;
+		sel = e < len && d[e] == '}' ? e + 1 : e;
+		i = e < len && d[e] == '{' ? e - 1 : e;
+	}
+	return false;
+}
+
+/* the @font-face blocks of one sheet (and its imports) */
+static void nsweb_fontfaces_sheet(duk_context *ctx, struct hlcache_handle *h,
+		duk_uarridx_t *n, int depth)
+{
+	size_t len = 0, i;
+	const uint8_t *d;
+	struct nscss_import *imp;
+	uint32_t ni = 0, k;
+	struct nsurl *u;
+	if (h == NULL || depth > 3)
+		return;
+	d = content_get_source_data(h, &len);
+	u = hlcache_handle_get_url(h);
+	int sheet_pua = -1;	/* has private-use characters (lazy) */
+	for (i = 0; d != NULL && i + 10 < len && *n < 200; i++) {
+		size_t j, e;
+		if (d[i] != '@' || strncasecmp((const char *)d + i, "@font-face", 10) != 0)
+			continue;
+		for (j = i + 10; j < len && d[j] != '{'; j++)
+			;
+		for (e = j; e < len && d[e] != '}'; e++)
+			;
+		if (e >= len)
+			break;
+		duk_push_array(ctx);
+		duk_push_string(ctx, u ? nsurl_access(u) : "");
+		duk_put_prop_index(ctx, -2, 0);
+		duk_push_lstring(ctx, (const char *)d + j + 1, e - j - 1);
+		duk_put_prop_index(ctx, -2, 1);
+		{
+			/* [2]: used as an icon font in this sheet */
+			size_t f, fs, fe;
+			bool icon = false;
+			for (f = j; f + 11 < e; f++)
+				if (strncasecmp((const char *)d + f,
+						"font-family", 11) == 0)
+					break;
+			if (f + 11 < e) {
+				for (fs = f + 11; fs < e && (d[fs] == ':' ||
+						d[fs] == ' ' || d[fs] == '\t' ||
+						d[fs] == '\'' || d[fs] == '"');
+						fs++)
+					;
+				for (fe = fs; fe < e && d[fe] != ';' &&
+						d[fe] != '\'' && d[fe] != '"' &&
+						d[fe] != '}'; fe++)
+					;
+				while (fe > fs && (d[fe - 1] == ' ' ||
+						d[fe - 1] == '\t'))
+					fe--;
+				if (sheet_pua < 0) {
+					size_t q;
+					sheet_pua = 0;
+					for (q = 0; q < len; q++)
+						if (nsweb_pua_at(d, len, q)) {
+							sheet_pua = 1;
+							break;
+						}
+				}
+				if (sheet_pua && fe - fs >= 2 && fe - fs < 80) {
+					char fam[80];
+					memcpy(fam, d + fs, fe - fs);
+					fam[fe - fs] = '\0';
+					/* names after the face itself */
+					icon = nsweb_family_is_icon(d + e,
+							len - e, fam, fe - fs);
+				}
+			}
+			duk_push_boolean(ctx, icon);
+			duk_put_prop_index(ctx, -2, 2);
+		}
+		duk_put_prop_index(ctx, -2, (*n)++);
+		i = e;
+	}
+	if (content_get_type(h) == CONTENT_CSS) {
+		imp = nscss_get_imports(h, &ni);
+		for (k = 0; imp != NULL && k < ni; k++)
+			nsweb_fontfaces_sheet(ctx, imp[k].c, n, depth + 1);
+	}
+}
+
+/* __nsfontfaces(): [[sheet URL, @font-face body]...] from the page's
+ * style sheets, linked ones included */
+static duk_ret_t nsweb_fontfaces(duk_context *ctx)
+{
+	html_content *c = NULL;
+	duk_uarridx_t n = 0;
+	unsigned int i;
+	(void) nsweb_ctx_win(ctx, &c);
+	duk_push_array(ctx);
+	for (i = 0; c != NULL && i < c->stylesheet_count; i++)
+		nsweb_fontfaces_sheet(ctx, c->stylesheets[i].sheet, &n, 0);
+	return 1;
+}
+#endif
+
+#ifdef __webos__
+/* __nsdecode_enc(bytes, iconv name): text in another encoding to a
+ * string, or null when it cannot be converted */
+static duk_ret_t nsweb_decode_enc(duk_context *ctx)
+{
+	size_t len = 0, olen = 0;
+	const uint8_t *p = duk_qjs_get_bytes(ctx, 0, &len);
+	char *enc = strdup(duk_safe_to_string(ctx, 1));
+	char *out = NULL;
+	if (enc == NULL) {
+		duk_push_null(ctx);
+		return 1;
+	}
+	if (len == 0) {
+		free(enc);
+		duk_push_string(ctx, "");
+		return 1;
+	}
+	if (p == NULL || utf8_from_enc((const char *)p, enc, len, &out,
+			&olen) != NSERROR_OK || out == NULL) {
+		free(enc);
+		duk_push_null(ctx);
+		return 1;
+	}
+	free(enc);
+	duk_push_lstring(ctx, out, olen);
+	free(out);
+	return 1;
+}
+#endif
+
+/* exported interface documented in ns_web.h */
+void nsweb_install(duk_context *ctx)
+{
+#ifdef __webos__
+	duk_push_string(ctx, "__nsdecode_enc");
+	duk_push_c_function(ctx, nsweb_decode_enc, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+#endif
+#ifdef __webos__
+	duk_push_string(ctx, "__nsfontfaces");
+	duk_push_c_function(ctx, nsweb_fontfaces, 0);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+#endif
+#ifdef __webos__
+	duk_push_string(ctx, "__nsfont_use");
+	duk_push_c_function(ctx, nsweb_font_use, 4);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsfont_add");
+	duk_push_c_function(ctx, nsweb_font_add, 5);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+#endif
+#ifdef __webos__
+	duk_push_string(ctx, "__nsframeinfo");
+	duk_push_c_function(ctx, nsweb_frameinfo, 0);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsframepost");
+	duk_push_c_function(ctx, nsweb_framepost, 5);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsportown");
+	duk_push_c_function(ctx, nsweb_portown, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsportpost");
+	duk_push_c_function(ctx, nsweb_portpost, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+#endif
+	/* ... win */
+	duk_push_string(ctx, "__nsfind");
+	duk_push_c_function(ctx, nsweb_find, 6);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE |
+		     DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsdecode");
+	duk_push_c_function(ctx, nsweb_decode, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsencode");
+	duk_push_c_function(ctx, nsweb_encode, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nscv_fill");
+	duk_push_c_function(ctx, nsweb_cv_fill, 12);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE | DUK_DEFPROP_HAVE_CONFIGURABLE | DUK_DEFPROP_CONFIGURABLE);
+	duk_push_string(ctx, "__nscv_measure");
+	duk_push_c_function(ctx, nsweb_cv_measure, 5);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE | DUK_DEFPROP_HAVE_CONFIGURABLE | DUK_DEFPROP_CONFIGURABLE);
+	duk_push_string(ctx, "__nscv_text");
+	duk_push_c_function(ctx, nsweb_cv_text, 17);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE | DUK_DEFPROP_HAVE_CONFIGURABLE | DUK_DEFPROP_CONFIGURABLE);
+	duk_push_string(ctx, "__nscv_image");
+	duk_push_c_function(ctx, nsweb_cv_image, 16);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE | DUK_DEFPROP_HAVE_CONFIGURABLE | DUK_DEFPROP_CONFIGURABLE);
+	duk_push_string(ctx, "__nscv_png");
+	duk_push_c_function(ctx, nsweb_cv_png, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE | DUK_DEFPROP_HAVE_CONFIGURABLE | DUK_DEFPROP_CONFIGURABLE);
+	duk_push_string(ctx, "__nsatob");
+	duk_push_c_function(ctx, nsweb_atob, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE | DUK_DEFPROP_HAVE_CONFIGURABLE | DUK_DEFPROP_CONFIGURABLE);
+	duk_push_string(ctx, "__nsbtoa");
+	duk_push_c_function(ctx, nsweb_btoa, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE | DUK_DEFPROP_HAVE_CONFIGURABLE | DUK_DEFPROP_CONFIGURABLE);
+	duk_push_string(ctx, "__nsrandom");
+	duk_push_c_function(ctx, nsweb_random, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsmodule_define");
+	duk_push_c_function(ctx, nsweb_module_define, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsmodscan");
+	duk_push_c_function(ctx, nsweb_modscan, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsmodule_has");
+	duk_push_c_function(ctx, nsweb_module_has, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsdialog");
+	duk_push_c_function(ctx, nsweb_dialog, 3);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsdebug_script");
+	duk_push_c_function(ctx, nsweb_debug_script, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nslocaltz");
+	duk_push_c_function(ctx, nsweb_localtz, 0);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsstore_read");
+	duk_push_c_function(ctx, nsweb_store_read, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsstore_write");
+	duk_push_c_function(ctx, nsweb_store_write, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsmodule");
+	duk_push_c_function(ctx, nsweb_module, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsincl");
+	duk_push_c_function(ctx, nsweb_incl, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsparsing");
+	duk_push_c_function(ctx, nsweb_parsing, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nshide");
+	duk_push_c_function(ctx, nsweb_hide, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsshadow");
+	duk_push_c_function(ctx, nsweb_shadow, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsgen");
+	duk_push_c_function(ctx, nsweb_gen, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsclasslive");
+	duk_push_c_function(ctx, nsweb_classlive, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsmut");
+	duk_push_c_function(ctx, nsweb_mut, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsserialize");
+	duk_push_c_function(ctx, nsweb_serialize, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsrect");
+	duk_push_c_function(ctx, nsweb_rect, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nselementFromPoint");
+	duk_push_c_function(ctx, nsweb_element_from_point, 3);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsoffset");
+	duk_push_c_function(ctx, nsweb_offset, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsview");
+	duk_push_c_function(ctx, nsweb_view, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsscrollto");
+	duk_push_c_function(ctx, nsweb_scrollto, 3);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsframexml");
+	duk_push_c_function(ctx, nsweb_framexml, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsdocwrite");
+	duk_push_c_function(ctx, nsweb_docwrite, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsquirks");
+	duk_push_c_function(ctx, nsweb_quirks, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsidx");
+	duk_push_c_function(ctx, nsweb_idx, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nscomputed");
+	duk_push_c_function(ctx, nsweb_computed, 4);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsimg");
+	duk_push_c_function(ctx, nsweb_img, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE |
+		     DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsimgstate");
+	duk_push_c_function(ctx, nsweb_imgstate, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE |
+		     DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nscss_supports");
+	duk_push_c_function(ctx, nsweb_css_supports, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE |
+		     DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsfetch");
+	duk_push_c_function(ctx, nsweb_fetch, 5);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE |
+		     DUK_DEFPROP_HAVE_ENUMERABLE |
+		     DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+}
+
+/* exported interface documented in ns_web.h */
+#ifdef __webos__
+/* a page is being destroyed: drop the requests it made */
+void nsweb_html_gone(html_content *c)
+{
+	nsweb_frames_gone(c);
+	struct nsweb_dreq **dp = &nsweb_dreqs;
+	while (*dp != NULL) {
+		struct nsweb_dreq *r = *dp;
+		if (r->hc == c) {
+			*dp = r->next;
+			r->finished = true;
+			if (r->held)
+				guit->misc->schedule(-1, nsweb_dreq_retry, r);
+			nsweb_dreq_free(r);	/* aborts the fetch */
+		} else {
+			dp = &r->next;
+		}
+	}
+}
+#endif
+
+void nsweb_thread_gone(duk_context *ctx)
+{
+	struct nsweb_img **ip = &nsweb_imgs;
+	while (*ip != NULL) {
+		struct nsweb_img *r = *ip;
+		if (r->ctx == ctx) {
+			*ip = r->next;
+			r->finished = true;
+			if (r->handle != NULL) {
+				hlcache_handle_abort(r->handle);
+				hlcache_handle_release(r->handle);
+			}
+			free(r);
+		} else {
+			ip = &r->next;
+		}
+	}
+	struct nsweb_dreq **dp = &nsweb_dreqs;
+	while (*dp != NULL) {
+		struct nsweb_dreq *r = *dp;
+		if (r->ctx == ctx) {
+			*dp = r->next;
+			r->finished = true;
+#ifdef __webos__
+			if (r->held)
+				guit->misc->schedule(-1, nsweb_dreq_retry, r);
+#endif
+			nsweb_dreq_free(r);	/* aborts the fetch */
+		} else {
+			dp = &r->next;
+		}
+	}
+}

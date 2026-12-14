@@ -19,6 +19,7 @@
 #include <assert.h>
 #include <string.h>
 #include <strings.h>
+#include <ctype.h>
 
 #include "utils/nsoption.h"
 #include "utils/corestrings.h"
@@ -90,6 +91,8 @@ static css_error set_libcss_node_data(void *pw, void *node,
 		void *libcss_node_data);
 static css_error get_libcss_node_data(void *pw, void *node,
 		void **libcss_node_data);
+static css_error parent_style(void *pw, void *node,
+		const css_computed_style **parent);
 
 /**
  * Selection callback table for libcss
@@ -133,7 +136,9 @@ static css_select_handler selection_handler = {
 	ua_default_for_property,
 	set_libcss_node_data,
 	get_libcss_node_data,
+	parent_style
 };
+
 
 /**
  * Create an inline style
@@ -145,8 +150,26 @@ static css_select_handler selection_handler = {
  * \param allow_quirks  True to permit CSS parsing quirks
  * \return Pointer to stylesheet, or NULL on failure.
  */
+static css_stylesheet *nscss_create_sheet(const uint8_t *data, size_t len,
+		const char *charset, const char *url, bool allow_quirks,
+		bool inline_style);
+
 css_stylesheet *nscss_create_inline_style(const uint8_t *data, size_t len,
 		const char *charset, const char *url, bool allow_quirks)
+{
+	return nscss_create_sheet(data, len, charset, url, allow_quirks, true);
+}
+
+/* exported interface documented in css/select.h */
+css_stylesheet *nscss_create_sheet_now(const uint8_t *data, size_t len,
+		const char *charset, const char *url, bool allow_quirks)
+{
+	return nscss_create_sheet(data, len, charset, url, allow_quirks, false);
+}
+
+static css_stylesheet *nscss_create_sheet(const uint8_t *data, size_t len,
+		const char *charset, const char *url, bool allow_quirks,
+		bool inline_style)
 {
 	css_stylesheet_params params;
 	css_stylesheet *sheet;
@@ -158,7 +181,7 @@ css_stylesheet *nscss_create_inline_style(const uint8_t *data, size_t len,
 	params.url = url;
 	params.title = NULL;
 	params.allow_quirks = allow_quirks;
-	params.inline_style = true;
+	params.inline_style = inline_style;
 	params.resolve = nscss_resolve_url;
 	params.resolve_pw = NULL;
 	params.import = NULL;
@@ -370,6 +393,182 @@ css_computed_style *nscss_get_blank_style(nscss_select_ctx *ctx,
  * \return CSS_OK on success,
  *         CSS_NOMEM on memory exhaustion.
  */
+/* lazily made dom strings for the state pseudo-classes */
+static dom_string *nscss_dstr(dom_string **cache, const char *s)
+{
+	if (*cache == NULL)
+		dom_string_create_interned((const uint8_t *)s, strlen(s), cache);
+	return *cache;
+}
+static dom_string *ds_disabled, *ds_lang;
+
+/* the lower-case local name of an HTML element, or "" */
+static void nscss_html_name(dom_node *n, char *out, size_t len)
+{
+	dom_string *name = NULL;
+	size_t i, l;
+
+	out[0] = 0;
+	if (dom_node_get_node_name(n, &name) != DOM_NO_ERR || name == NULL)
+		return;
+	l = dom_string_byte_length(name);
+	if (l >= len)
+		l = len - 1;
+	for (i = 0; i < l; i++)
+		out[i] = tolower((unsigned char)dom_string_data(name)[i]);
+	out[l] = 0;
+	dom_string_unref(name);
+}
+
+static bool nscss_has_attr(dom_node *n, dom_string *a)
+{
+	bool has = false;
+	if (a == NULL)
+		return false;
+	dom_element_has_attribute(n, a, &has);
+	return has;
+}
+
+/* disabled form control (its own attribute, or a disabled fieldset or
+ * optgroup above it) */
+static bool nscss_is_disabled(dom_node *n, const char *tag)
+{
+	dom_node *p, *up;
+	char ptag[16];
+
+	if (nscss_has_attr(n, nscss_dstr(&ds_disabled, "disabled")))
+		return true;
+	if (strcmp(tag, "option") == 0) {
+		if (dom_node_get_parent_node(n, &p) == DOM_NO_ERR && p != NULL) {
+			bool d;
+			nscss_html_name(p, ptag, sizeof ptag);
+			d = strcmp(ptag, "optgroup") == 0 &&
+				nscss_has_attr(p, ds_disabled);
+			dom_node_unref(p);
+			return d;
+		}
+		return false;
+	}
+	if (dom_node_get_parent_node(n, &p) != DOM_NO_ERR)
+		return false;
+	while (p != NULL) {
+		dom_node_type t;
+		if (dom_node_get_node_type(p, &t) == DOM_NO_ERR &&
+		    t == DOM_ELEMENT_NODE) {
+			nscss_html_name(p, ptag, sizeof ptag);
+			if (strcmp(ptag, "fieldset") == 0 &&
+			    nscss_has_attr(p, ds_disabled)) {
+				dom_node_unref(p);
+				return true;
+			}
+		}
+		up = NULL;
+		dom_node_get_parent_node(p, &up);
+		dom_node_unref(p);
+		p = up;
+	}
+	return false;
+}
+
+static bool nscss_is_form_control(const char *tag)
+{
+	return strcmp(tag, "input") == 0 || strcmp(tag, "button") == 0 ||
+		strcmp(tag, "select") == 0 || strcmp(tag, "textarea") == 0 ||
+		strcmp(tag, "optgroup") == 0 || strcmp(tag, "option") == 0 ||
+		strcmp(tag, "fieldset") == 0;
+}
+
+/* HTML attributes whose values selectors match case-insensitively; all
+ * others match case-sensitively */
+static bool nscss_attr_caseless_slow(const css_qname *qname);
+
+/* Attribute names used by selectors, as DOM strings, with whether their
+ * values compare caselessly: selector matching asks for the same few names
+ * many thousands of times.  Each entry holds a reference to its lwc_string
+ * so the key cannot be freed and reused. */
+#define NSCSS_ACACHE 256
+static struct nscss_acache {
+	lwc_string *l;
+	dom_string *d;
+	bool caseless;
+} nscss_acache[NSCSS_ACACHE];
+
+static struct nscss_acache *nscss_attr_entry(const css_qname *qname)
+{
+	struct nscss_acache *e = &nscss_acache[
+			((uintptr_t) qname->name >> 4) % NSCSS_ACACHE];
+	dom_string *d;
+
+	if (e->l == qname->name)
+		return e;
+	if (dom_string_create_interned(
+			(const uint8_t *) lwc_string_data(qname->name),
+			lwc_string_length(qname->name), &d) != DOM_NO_ERR)
+		return NULL;
+	if (e->l != NULL) {
+		lwc_string_unref(e->l);
+		dom_string_unref(e->d);
+	}
+	e->l = lwc_string_ref(qname->name);
+	e->d = d;
+	e->caseless = nscss_attr_caseless_slow(qname);
+	return e;
+}
+
+static dom_exception nscss_attr_name(const css_qname *qname, dom_string **name)
+{
+	struct nscss_acache *e = nscss_attr_entry(qname);
+
+	if (e == NULL)
+		return DOM_NO_MEM_ERR;
+	*name = dom_string_ref(e->d);
+	return DOM_NO_ERR;
+}
+
+static bool nscss_attr_caseless(const css_qname *qname)
+{
+	struct nscss_acache *e = nscss_attr_entry(qname);
+
+	return e != NULL ? e->caseless : nscss_attr_caseless_slow(qname);
+}
+
+static bool nscss_attr_caseless_slow(const css_qname *qname)
+{
+	static const char *const names[] = { "accept", "accept-charset",
+		"align", "alink", "axis", "bgcolor", "charset", "checked",
+		"clear", "codetype", "color", "compact", "declare", "defer",
+		"dir", "direction", "disabled", "enctype", "face", "frame",
+		"hreflang", "http-equiv", "lang", "language", "link", "media",
+		"method", "multiple", "nohref", "noresize", "noshade",
+		"nowrap", "readonly", "rel", "rev", "rules", "scope",
+		"scrolling", "selected", "shape", "target", "text", "type",
+		"valign", "valuetype", "vlink" };
+	const char *n = lwc_string_data(qname->name);
+	size_t len = lwc_string_length(qname->name), i;
+
+	for (i = 0; i < sizeof names / sizeof names[0]; i++)
+		if (strlen(names[i]) == len && strncasecmp(names[i], n, len) == 0)
+			return true;
+	return false;
+}
+
+static bool nscss_attr_isequal(const css_qname *qname, dom_string *v,
+		lwc_string *value)
+{
+	if (nscss_attr_caseless(qname))
+		return dom_string_caseless_lwc_isequal(v, value);
+	return dom_string_byte_length(v) == lwc_string_length(value) &&
+		memcmp(dom_string_data(v), lwc_string_data(value),
+		       lwc_string_length(value)) == 0;
+}
+
+static int nscss_attr_ncmp(const css_qname *qname, const char *a,
+		const char *b, size_t n)
+{
+	return nscss_attr_caseless(qname) ? strncasecmp(a, b, n) :
+		strncmp(a, b, n);
+}
+
 css_error node_name(void *pw, void *node, css_qname *qname)
 {
 	dom_node *n = node;
@@ -818,9 +1017,7 @@ css_error node_has_attribute(void *pw, void *node,
 	dom_string *name;
 	dom_exception err;
 
-	err = dom_string_create_interned(
-			(const uint8_t *) lwc_string_data(qname->name),
-			lwc_string_length(qname->name), &name);
+	err = nscss_attr_name(qname, &name);
 	if (err != DOM_NO_ERR)
 		return CSS_NOMEM;
 
@@ -864,9 +1061,7 @@ css_error node_has_attribute_equal(void *pw, void *node,
 		return CSS_OK;
 	}
 
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
+	err = nscss_attr_name(qname, &name);
 	if (err != DOM_NO_ERR)
 		return CSS_NOMEM;
 
@@ -879,7 +1074,7 @@ css_error node_has_attribute_equal(void *pw, void *node,
 
 	dom_string_unref(name);
 
-	*match = dom_string_caseless_lwc_isequal(atr_val, value);
+	*match = nscss_attr_isequal(qname, atr_val, value);
 
 	dom_string_unref(atr_val);
 
@@ -916,9 +1111,7 @@ css_error node_has_attribute_dashmatch(void *pw, void *node,
 		return CSS_OK;
 	}
 
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
+	err = nscss_attr_name(qname, &name);
 	if (err != DOM_NO_ERR)
 		return CSS_NOMEM;
 
@@ -932,7 +1125,7 @@ css_error node_has_attribute_dashmatch(void *pw, void *node,
 	dom_string_unref(name);
 
 	/* check for exact match */
-	*match = dom_string_caseless_lwc_isequal(atr_val, value);
+	*match = nscss_attr_isequal(qname, atr_val, value);
 
 	/* check for dashmatch */
 	if (*match == false) {
@@ -941,7 +1134,7 @@ css_error node_has_attribute_dashmatch(void *pw, void *node,
 		size_t len = dom_string_byte_length(atr_val);
 
 		if (len > vlen && data[vlen] == '-' &&
-		    strncasecmp(data, vdata, vlen) == 0) {
+		    nscss_attr_ncmp(qname, data, vdata, vlen) == 0) {
 				*match = true;
 		}
 	}
@@ -984,9 +1177,7 @@ css_error node_has_attribute_includes(void *pw, void *node,
 		return CSS_OK;
 	}
 
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
+	err = nscss_attr_name(qname, &name);
 	if (err != DOM_NO_ERR)
 		return CSS_NOMEM;
 
@@ -1006,7 +1197,7 @@ css_error node_has_attribute_includes(void *pw, void *node,
 	for (p = start; p <= end; p++) {
 		if (*p == ' ' || *p == '\0') {
 			if ((size_t) (p - start) == vlen &&
-			    strncasecmp(start,
+			    nscss_attr_ncmp(qname, start,
 					lwc_string_data(value),
 					vlen) == 0) {
 				*match = true;
@@ -1052,9 +1243,7 @@ css_error node_has_attribute_prefix(void *pw, void *node,
 		return CSS_OK;
 	}
 
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
+	err = nscss_attr_name(qname, &name);
 	if (err != DOM_NO_ERR)
 		return CSS_NOMEM;
 
@@ -1068,7 +1257,7 @@ css_error node_has_attribute_prefix(void *pw, void *node,
 	dom_string_unref(name);
 
 	/* check for exact match */
-	*match = dom_string_caseless_lwc_isequal(atr_val, value);
+	*match = nscss_attr_isequal(qname, atr_val, value);
 
 	/* check for prefix match */
 	if (*match == false) {
@@ -1076,7 +1265,7 @@ css_error node_has_attribute_prefix(void *pw, void *node,
 		size_t len = dom_string_byte_length(atr_val);
 
 		if ((len >= vlen) &&
-		    (strncasecmp(data, lwc_string_data(value), vlen) == 0)) {
+		    (nscss_attr_ncmp(qname, data, lwc_string_data(value), vlen) == 0)) {
 			*match = true;
 		}
 	}
@@ -1116,9 +1305,7 @@ css_error node_has_attribute_suffix(void *pw, void *node,
 		return CSS_OK;
 	}
 
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
+	err = nscss_attr_name(qname, &name);
 	if (err != DOM_NO_ERR)
 		return CSS_NOMEM;
 
@@ -1132,7 +1319,7 @@ css_error node_has_attribute_suffix(void *pw, void *node,
 	dom_string_unref(name);
 
 	/* check for exact match */
-	*match = dom_string_caseless_lwc_isequal(atr_val, value);
+	*match = nscss_attr_isequal(qname, atr_val, value);
 
 	/* check for prefix match */
 	if (*match == false) {
@@ -1142,7 +1329,7 @@ css_error node_has_attribute_suffix(void *pw, void *node,
 		const char *start = (char *) data + len - vlen;
 
 		if ((len >= vlen) &&
-		    (strncasecmp(start, lwc_string_data(value), vlen) == 0)) {
+		    (nscss_attr_ncmp(qname, start, lwc_string_data(value), vlen) == 0)) {
 			*match = true;
 		}
 
@@ -1184,9 +1371,7 @@ css_error node_has_attribute_substring(void *pw, void *node,
 		return CSS_OK;
 	}
 
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
+	err = nscss_attr_name(qname, &name);
 	if (err != DOM_NO_ERR)
 		return CSS_NOMEM;
 
@@ -1199,25 +1384,30 @@ css_error node_has_attribute_substring(void *pw, void *node,
 
 	dom_string_unref(name);
 
-	/* check for exact match */
-	*match = dom_string_caseless_lwc_isequal(atr_val, value);
-
-	/* check for prefix match */
-	if (*match == false) {
+	/* check for a substring match */
+	{
 		const char *vdata = lwc_string_data(value);
 		const char *start = (const char *) dom_string_data(atr_val);
 		size_t len = dom_string_byte_length(atr_val);
-		const char *last_start = start + len - vlen;
 
+		*match = false;
 		if (len >= vlen) {
-			while (start <= last_start) {
-				if (strncasecmp(start, vdata,
-						vlen) == 0) {
-					*match = true;
-					break;
-				}
+			const char *last_start = start + len - vlen;
 
-				start++;
+			if (nscss_attr_caseless(qname)) {
+				int c0 = tolower((unsigned char) vdata[0]);
+				for (; start <= last_start; start++) {
+					if (tolower((unsigned char) *start) ==
+							c0 &&
+					    strncasecmp(start, vdata,
+							vlen) == 0) {
+						*match = true;
+						break;
+					}
+				}
+			} else {
+				*match = memmem(start, len, vdata, vlen) !=
+						NULL;
 			}
 		}
 	}
@@ -1400,11 +1590,25 @@ css_error node_is_empty(void *pw, void *node, bool *match)
 			return CSS_BADPARM;
 		}
 
-		if (ntype == DOM_ELEMENT_NODE ||
-		    ntype == DOM_TEXT_NODE) {
+		/* elements and non-empty text count; comments, processing
+		 * instructions and empty text nodes do not */
+		if (ntype == DOM_ELEMENT_NODE) {
 			*match = false;
 			dom_node_unref(n);
 			break;
+		}
+		if (ntype == DOM_TEXT_NODE || ntype == DOM_CDATA_SECTION_NODE) {
+			dom_string *v = NULL;
+			bool nonempty;
+			dom_node_get_node_value(n, &v);
+			nonempty = v != NULL && dom_string_byte_length(v) > 0;
+			if (v != NULL)
+				dom_string_unref(v);
+			if (nonempty) {
+				*match = false;
+				dom_node_unref(n);
+				break;
+			}
 		}
 
 		err = dom_node_get_next_sibling(n, &next);
@@ -1596,10 +1800,10 @@ css_error node_is_focus(void *pw, void *node, bool *match)
  */
 css_error node_is_enabled(void *pw, void *node, bool *match)
 {
-	/** \todo Support enabled nodes */
+	char tag[16];
 
-	*match = false;
-
+	nscss_html_name(node, tag, sizeof tag);
+	*match = nscss_is_form_control(tag) && !nscss_is_disabled(node, tag);
 	return CSS_OK;
 }
 
@@ -1615,10 +1819,10 @@ css_error node_is_enabled(void *pw, void *node, bool *match)
  */
 css_error node_is_disabled(void *pw, void *node, bool *match)
 {
-	/** \todo Support disabled nodes */
+	char tag[16];
 
-	*match = false;
-
+	nscss_html_name(node, tag, sizeof tag);
+	*match = nscss_is_form_control(tag) && nscss_is_disabled(node, tag);
 	return CSS_OK;
 }
 
@@ -1634,10 +1838,33 @@ css_error node_is_disabled(void *pw, void *node, bool *match)
  */
 css_error node_is_checked(void *pw, void *node, bool *match)
 {
-	/** \todo Support checked nodes */
+	char tag[16];
 
 	*match = false;
-
+	nscss_html_name(node, tag, sizeof tag);
+	if (strcmp(tag, "input") == 0) {
+		/* checkedness, which script and clicks change, not the
+		 * checked attribute */
+		bool c = false;
+		dom_string *ty = NULL;
+		bool box = false;
+		if (dom_element_get_attribute(node, corestring_dom_type, &ty) ==
+				DOM_NO_ERR && ty != NULL) {
+			box = dom_string_caseless_lwc_isequal(ty,
+					corestring_lwc_checkbox) ||
+				dom_string_caseless_lwc_isequal(ty,
+					corestring_lwc_radio);
+			dom_string_unref(ty);
+		}
+		if (box && dom_html_input_element_get_checked(
+				(dom_html_input_element *)node, &c) == DOM_NO_ERR)
+			*match = c;
+	} else if (strcmp(tag, "option") == 0) {
+		bool sel = false;
+		if (dom_html_option_element_get_selected(
+				(dom_html_option_element *)node, &sel) == DOM_NO_ERR)
+			*match = sel;
+	}
 	return CSS_OK;
 }
 
@@ -1674,10 +1901,34 @@ css_error node_is_target(void *pw, void *node, bool *match)
 css_error node_is_lang(void *pw, void *node,
 		lwc_string *lang, bool *match)
 {
-	/** \todo Support languages */
+	dom_node *n = dom_node_ref(node), *up;
+	dom_string *a = nscss_dstr(&ds_lang, "lang");
 
 	*match = false;
-
+	/* the nearest lang attribute decides: equal to lang, or lang
+	 * followed by '-', case-insensitively */
+	while (n != NULL) {
+		dom_node_type t;
+		dom_string *v = NULL;
+		if (dom_node_get_node_type(n, &t) == DOM_NO_ERR &&
+		    t == DOM_ELEMENT_NODE && a != NULL &&
+		    dom_element_get_attribute(n, a, &v) == DOM_NO_ERR &&
+		    v != NULL) {
+			size_t vl = dom_string_byte_length(v);
+			size_t ll = lwc_string_length(lang);
+			const char *vd = dom_string_data(v);
+			if (vl >= ll && strncasecmp(vd, lwc_string_data(lang), ll) == 0 &&
+			    (vl == ll || vd[ll] == '-'))
+				*match = true;
+			dom_string_unref(v);
+			dom_node_unref(n);
+			return CSS_OK;
+		}
+		up = NULL;
+		dom_node_get_parent_node(n, &up);
+		dom_node_unref(n);
+		n = up;
+	}
 	return CSS_OK;
 }
 
@@ -1729,6 +1980,56 @@ css_error ua_default_for_property(void *pw, uint32_t property, css_hint *hint)
 	return CSS_OK;
 }
 
+#ifdef __webos__
+/* exported function documented in css/select.h */
+void nscss_webos_clear_node_data(struct dom_node *root)
+{
+	dom_node *n, *x;
+
+	if (root == NULL)
+		return;
+	n = dom_node_ref(root);
+	while (n != NULL) {
+		dom_node_type type;
+		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE) {
+			void *old = NULL;
+			if (dom_node_set_user_data(n,
+					corestring_dom___ns_key_libcss_node_data,
+					NULL, NULL, &old) == DOM_NO_ERR &&
+			    old != NULL) {
+				css_libcss_node_data_handler(&selection_handler,
+						CSS_NODE_DELETED, NULL, n, NULL, old);
+			}
+		}
+		/* next in document order below root */
+		x = NULL;
+		dom_node_get_first_child(n, &x);
+		if (x != NULL) {
+			dom_node_unref(n);
+			n = x;
+			continue;
+		}
+		while (n != NULL && n != root) {
+			x = NULL;
+			dom_node_get_next_sibling(n, &x);
+			if (x != NULL) {
+				dom_node_unref(n);
+				n = x;
+				break;
+			}
+			dom_node_get_parent_node(n, &x);
+			dom_node_unref(n);
+			n = x;
+		}
+		if (n == root) {
+			dom_node_unref(n);
+			n = NULL;
+		}
+	}
+}
+#endif
+
 css_error set_libcss_node_data(void *pw, void *node, void *libcss_node_data)
 {
 	dom_node *n = node;
@@ -1762,5 +2063,44 @@ css_error get_libcss_node_data(void *pw, void *node, void **libcss_node_data)
 		return CSS_NOMEM;
 	}
 
+	return CSS_OK;
+}
+
+
+/* exported interface documented in css/select.h */
+void *nscss_node_data_detach(dom_node *n)
+{
+	void *old = NULL;
+
+	if (dom_node_set_user_data(n, corestring_dom___ns_key_libcss_node_data,
+			NULL, NULL, &old) != DOM_NO_ERR)
+		return NULL;
+	return old;
+}
+
+/* exported interface documented in css/select.h */
+void nscss_node_data_restore(dom_node *n, void *saved)
+{
+	void *cur = NULL;
+
+	if (dom_node_set_user_data(n, corestring_dom___ns_key_libcss_node_data,
+			saved, saved != NULL ? nscss_dom_user_data_handler : NULL,
+			&cur) != DOM_NO_ERR)
+		return;
+	if (cur != NULL)
+		css_libcss_node_data_handler(&selection_handler,
+				CSS_NODE_DELETED, NULL, n, NULL, cur);
+}
+
+/**
+ * The parent element's composed style, whose custom properties (var())
+ * the node inherits.
+ */
+static css_error parent_style(void *pw, void *node,
+		const css_computed_style **parent)
+{
+	nscss_select_ctx *ctx = pw;
+	(void) node;
+	*parent = ctx->parent_style;
 	return CSS_OK;
 }

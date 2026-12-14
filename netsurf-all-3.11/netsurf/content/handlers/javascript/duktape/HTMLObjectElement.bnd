@@ -52,3 +52,12 @@ setter HTMLObjectElement::useMap();
 getter HTMLObjectElement::width();
 setter HTMLObjectElement::width();
 
+getter HTMLObjectElement::contentDocument()
+%{
+	struct dom_document *doc = dukky_frame_document(
+			(struct dom_node *)((node_private_t *)priv)->node);
+	if (doc == NULL)
+		return 0;
+	dukky_push_node(ctx, (struct dom_node *)doc);
+	return 1;
+%}

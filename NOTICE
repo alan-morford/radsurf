@@ -1,0 +1,28 @@
+RadSurf
+Copyright (C) 2026 the RadSurf authors.
+Licensed under the GNU General Public License, version 2 (see LICENSE).
+
+RadSurf is based on, and includes modified copies of, the following software:
+
+NetSurf 3.11 and its libraries (netsurf-all-3.11/)
+  Copyright the NetSurf developers, https://www.netsurf-browser.org/
+  NetSurf is licensed under the GNU GPL version 2. The libraries are under
+  the MIT licence (libcss, libdom, libhubbub, libparserutils, libwapcaplet,
+  libnsbmp, libnsgif, libnsfb, libsvgtiny, libnsutils, libnslog, libnspsl,
+  librosprite, nsgenbind) or their own stated licences; see the COPYING
+  file in each directory.
+
+QuickJS-ng 0.10.1 (deps/qjs/)
+  Copyright Fabrice Bellard, Charlie Gordon and the QuickJS-ng authors.
+  MIT licence; see deps/qjs/quickjs-0.10.1/LICENSE.
+
+The release package also statically links these unmodified libraries,
+built from their upstream release sources (see scripts/fetch-deps.sh):
+  zlib 1.3.1 (zlib licence), libpng 1.6.44 (libpng licence),
+  libjpeg 9f (IJG licence), OpenSSL 1.1.1w (OpenSSL/SSLeay licence),
+  brotli 1.1.0 (MIT), FreeType 2.13.3 (FreeType licence),
+  libwebp 1.5.0 (BSD), curl 8.11.1 (curl licence), expat 2.6.4 (MIT),
+  and the Mozilla CA certificate bundle (MPL 2.0) as distributed by curl.
+
+The toolbar icons and panel images are original artwork drawn by
+webos/*.py; no HP or Palm images are included.

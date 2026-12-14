@@ -28,6 +28,7 @@
 
 #include "framebuffer/gui.h"
 #include "framebuffer/fbtk.h"
+#include "framebuffer/webos.h"
 
 #include "widget.h"
 
@@ -45,6 +46,16 @@ fb_redraw_window(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	nsfb_bbox_t bbox;
 	nsfb_t *nsfb;
 
+#ifdef __webos__
+	if (widget->bg == FBTK_CHROME_BG) {
+		nsfb = fbtk_get_nsfb(widget);
+		fbtk_get_bbox(widget, &bbox);
+		nsfb_claim(nsfb, &bbox);
+		webos_chrome_paint(nsfb, &bbox);
+		nsfb_update(nsfb, &bbox);
+		return 0;
+	}
+#endif
 	if ((widget->bg & 0xFF000000) == 0)
 		return 0;
 

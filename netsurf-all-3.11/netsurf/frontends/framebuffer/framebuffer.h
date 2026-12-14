@@ -37,4 +37,12 @@ bool framebuffer_set_cursor(struct fbtk_bitmap *bm);
  */
 nsfb_t *framebuffer_set_surface(nsfb_t *new_nsfb);
 
+struct plot_font_style;
+/** Canvas text: the coverage (0-255) of text with its baseline start at
+ * x,y, maxed into mask (w x h bytes, stride w).
+ * @return the advance width */
+int framebuffer_text_mask(const struct plot_font_style *fstyle,
+		const char *text, size_t length,
+		uint8_t *mask, int w, int h, int x, int y);
+
 #endif

@@ -64,29 +64,37 @@ static nsurl *get_resource_url(const char *path)
  */
 static const char *fetch_filetype(const char *unix_path)
 {
-	int l;
+	static const struct { const char *ext; const char *type; } types[] = {
+		{ "html", "text/html" }, { "htm", "text/html" },
+		{ "xhtml", "application/xhtml+xml" },
+		{ "css", "text/css" }, { "f79", "text/css" },
+		{ "js", "text/javascript" }, { "mjs", "text/javascript" },
+		{ "cjs", "text/javascript" },
+		{ "json", "application/json" }, { "map", "application/json" },
+		{ "txt", "text/plain" }, { "text", "text/plain" },
+		{ "md", "text/plain" }, { "log", "text/plain" },
+		{ "csv", "text/csv" }, { "xml", "application/xml" },
+		{ "jpg", "image/jpeg" }, { "jpeg", "image/jpeg" },
+		{ "gif", "image/gif" }, { "png", "image/png" },
+		{ "b60", "image/png" }, { "jng", "image/jng" },
+		{ "svg", "image/svg+xml" }, { "bmp", "image/bmp" },
+		{ "ico", "image/x-icon" }, { "webp", "image/webp" },
+		{ "avif", "image/avif" },
+		{ "woff", "font/woff" }, { "woff2", "font/woff2" },
+		{ "ttf", "font/ttf" }, { "otf", "font/otf" },
+		{ "pdf", "application/pdf" }, { "zip", "application/zip" },
+	};
+	const char *dot, *slash;
+	size_t i;
+
 	NSLOG(netsurf, INFO, "unix path %s", unix_path);
-	l = strlen(unix_path);
-	if (2 < l && strcasecmp(unix_path + l - 3, "css") == 0)
-		return "text/css";
-	if (2 < l && strcasecmp(unix_path + l - 3, "f79") == 0)
-		return "text/css";
-	if (2 < l && strcasecmp(unix_path + l - 3, "jpg") == 0)
-		return "image/jpeg";
-	if (3 < l && strcasecmp(unix_path + l - 4, "jpeg") == 0)
-		return "image/jpeg";
-	if (2 < l && strcasecmp(unix_path + l - 3, "gif") == 0)
-		return "image/gif";
-	if (2 < l && strcasecmp(unix_path + l - 3, "png") == 0)
-		return "image/png";
-	if (2 < l && strcasecmp(unix_path + l - 3, "b60") == 0)
-		return "image/png";
-	if (2 < l && strcasecmp(unix_path + l - 3, "jng") == 0)
-		return "image/jng";
-	if (2 < l && strcasecmp(unix_path + l - 3, "svg") == 0)
-		return "image/svg";
-	if (2 < l && strcasecmp(unix_path + l - 3, "bmp") == 0)
-		return "image/bmp";
+	dot = strrchr(unix_path, '.');
+	slash = strrchr(unix_path, '/');
+	if (dot != NULL && (slash == NULL || dot > slash)) {
+		for (i = 0; i < sizeof(types) / sizeof(types[0]); i++)
+			if (strcasecmp(dot + 1, types[i].ext) == 0)
+				return types[i].type;
+	}
 	return "text/html";
 }
 

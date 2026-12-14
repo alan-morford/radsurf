@@ -148,6 +148,8 @@ dom_exception _dom_characterdata_set_data(struct dom_characterdata *cdata,
 	c->value = data;
 
 	success = true;
+	if (c->parent == NULL)
+		return DOM_NO_ERR; /* detached: no subtree to tell */
 	return _dom_dispatch_subtree_modified_event(doc, c->parent, &success);
 }
 
@@ -259,6 +261,8 @@ dom_exception _dom_characterdata_append_data(struct dom_characterdata *cdata,
 	c->value = temp;
 
 	success = true;
+	if (c->parent == NULL)
+		return DOM_NO_ERR; /* detached: no subtree to tell */
 	return _dom_dispatch_subtree_modified_event(doc, c->parent, &success);
 }
 
@@ -321,6 +325,8 @@ dom_exception _dom_characterdata_insert_data(struct dom_characterdata *cdata,
 	c->value = temp;
 
 	success = true;
+	if (c->parent == NULL)
+		return DOM_NO_ERR; /* detached: no subtree to tell */
 	return _dom_dispatch_subtree_modified_event(doc, c->parent, &success);
 }
 
@@ -389,6 +395,8 @@ dom_exception _dom_characterdata_delete_data(struct dom_characterdata *cdata,
 	c->value = temp;
 
 	success = true;
+	if (c->parent == NULL)
+		return DOM_NO_ERR; /* detached: no subtree to tell */
 	return _dom_dispatch_subtree_modified_event(doc, c->parent, &success);
 }
 
@@ -455,6 +463,8 @@ dom_exception _dom_characterdata_replace_data(struct dom_characterdata *cdata,
 	c->value = temp;
 
 	success = true;
+	if (c->parent == NULL)
+		return DOM_NO_ERR; /* detached: no subtree to tell */
 	return _dom_dispatch_subtree_modified_event(doc, c->parent, &success);
 }
 

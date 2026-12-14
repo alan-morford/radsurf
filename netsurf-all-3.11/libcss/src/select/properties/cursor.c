@@ -104,6 +104,15 @@ css_error css__cascade_cursor(uint32_t opv, css_style *style,
 		case CURSOR_PROGRESS:
 			value = CSS_CURSOR_PROGRESS;
 			break;
+		case CURSOR_NONE:
+			value = CSS_CURSOR_NONE;
+			break;
+		default:
+			/* the CSS3 keywords follow on in the same order */
+			if (v > CURSOR_NONE &&
+			    v <= CURSOR_ALL_SCROLL)
+				value = v + 1;
+			break;
 		}
 	}
 

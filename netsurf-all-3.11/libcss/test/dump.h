@@ -1502,6 +1502,7 @@ void dump_bytecode(css_style *style, char **ptr, uint32_t depth)
 				}
 				break;
 			case CSS_PROP_COLUMN_GAP:
+			case CSS_PROP_ROW_GAP:
 				switch (value) {
 				case COLUMN_GAP_SET:
 				{

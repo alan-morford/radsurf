@@ -1,0 +1,7 @@
+#!/bin/bash
+NSROOT=${NSROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}; case "$NSROOT" in */tests) NSROOT=${NSROOT%/tests};; esac; . "$NSROOT/scripts/settings.sh"
+# devinject : read inject commands on stdin and hand them to NetSurf on the device
+T=$(mktemp); cat > $T
+"$NSROOT/tools/devput" $T /media/internal/.netsurf/inject.tmp >/dev/null
+"$NSROOT/tools/dev" "mv /media/internal/.netsurf/inject.tmp /media/internal/.netsurf/inject"
+rm -f $T

@@ -39,6 +39,7 @@
 
 #include "framebuffer/gui.h"
 #include "framebuffer/fbtk.h"
+#include "framebuffer/webos.h"
 #include "framebuffer/image_data.h"
 
 #include "widget.h"
@@ -275,6 +276,10 @@ fbtk_set_caret(fbtk_widget_t *widget, bool set,
 		root->u.root.caret.owner = NULL;
 		root->u.root.caret.remove_cb = NULL;
 	}
+#ifdef __webos__
+	/* text entry focus: summon or dismiss the system keyboard */
+	webos_keyboard_want(set);
+#endif
 }
 
 /* exported function documented in fbtk.h */
@@ -395,6 +400,12 @@ fbtk_set_ptr(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	fbtk_widget_t *root = fbtk_get_root_widget(widget);
 	struct fbtk_bitmap *bm = cbi->context;
 
+#ifdef __webos__
+	/* touch screen: never draw a pointer */
+	(void)root;
+	(void)bm;
+	return 0;
+#endif
 	nsfb_cursor_set(root->u.root.fb,
 			(nsfb_colour_t *)bm->pixdata,
 			bm->width,

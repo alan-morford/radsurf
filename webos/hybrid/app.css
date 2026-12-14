@@ -1,0 +1,66 @@
+body { background: #fff; }
+.netsurf-app { width: 100%; height: 100%; }
+.netsurf-prefs { background: url(images/background.png) #e5e5e5; }
+.netsurf-prefs-header { text-align: center; }
+.netsurf-prefs-header-image { vertical-align: middle; margin: -4px 8px 0 0; }
+.netsurf-prefs-box { width: 640px; margin: 18px auto 24px auto; }
+.netsurf-prefs-box .enyo-button { margin: 10px 0; }
+.netsurf-prefs-version { text-align: center; color: #888; font-size: 14px; margin-top: 18px; }
+.netsurf-prefs-done { width: 300px; }
+.netsurf-prompt-text { padding: 4px 4px 14px 4px; text-align: center; }
+
+/* page dialogs (alert/confirm/prompt) */
+.netsurf-dialog {
+	background: #3a3a3a;
+}
+.netsurf-dialog-box {
+	width: 520px;
+	background: #f0f0f0;
+	border-radius: 10px;
+	padding: 18px 20px 14px;
+	box-shadow: 0 4px 18px rgba(0, 0, 0, 0.5);
+}
+.netsurf-dialog-title {
+	font-size: 16px;
+	color: #666;
+	margin-bottom: 8px;
+}
+.netsurf-dialog-scroller {
+	max-height: 380px;
+}
+.netsurf-dialog-message {
+	font-size: 18px;
+	color: #222;
+	word-wrap: break-word;
+	white-space: pre-wrap;
+	margin-bottom: 12px;
+}
+.netsurf-dialog-buttons {
+	margin-top: 8px;
+}
+
+/* bookmarks / history / downloads panel, as the stock browser's */
+.enyo-toaster .enyo-header { height: 54px; }
+.enyo-toaster .enyo-header-inner { padding: 5px 13px; }
+.enyo-toaster .basic-back { background-color: #e5e5e5; }
+.enyo-toaster .enyo-toolbar { height: 56px; }
+.enyo-toaster .enyo-radiobutton.enyo-button-depressed .enyo-button-icon,
+.enyo-toaster .enyo-radiobutton.enyo-button-down .enyo-button-icon { background-position: 0 -32px; }
+.toaster-item { padding: 8px 3px 8px 11px; }
+.toaster-item .enyo-confirmprompt .enyo-button { min-width: 100px; }
+.item-image { width: 46px; height: 46px; margin: 4px; }
+.item-thumb-container { position: relative; width: 52px; height: 52px; }
+.item-image-frame { position: absolute; top: 0; left: 0; width: 52px; height: 52px;
+	background: url(images/bookmark-icon-frame.png) 0 0 no-repeat; }
+.bookmark-edit { padding: 11px; }
+.dl-toaster-item { padding: 8px 11px; min-height: 60px; }
+.dl-item-image { width: 36px; height: 36px; margin-top: 4px; }
+.dl-item-title { padding: 0 8px 0 6px; }
+.dl-toaster-item .enyo-progress-button { font-size: .8em; min-height: 30px; }
+.dl-toaster-item .enyo-progress-button-cancel { margin-top: 0; }
+.item-progress { margin-right: 2px; }
+.url-item-title { padding: 0 0 0 12px; }
+.url-item-url { padding: 0 0 0 12px; line-height: 18px; }
+.netsurf-list-empty { -webkit-box-flex: 1; text-align: center; color: #999; padding-top: 40px; }
+.netsurf-prompt-sub { padding: 0 4px 14px 4px; text-align: center; font-size: 14px; color: #666; }
+.launch-popup { margin-top: 5px; }

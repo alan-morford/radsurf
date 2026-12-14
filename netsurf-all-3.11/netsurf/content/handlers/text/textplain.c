@@ -859,7 +859,10 @@ text_draw(const char *utf8_text,
 
 	/* Need scaled text size to pass to plotters */
 	plot_fstyle = textplain_style;
+	plot_fstyle.layout_size = plot_fstyle.size;
 	plot_fstyle.size *= scale;
+	plot_fstyle.layout_key = PLOT_LAYOUT_KEY(plot_fstyle.layout_size,
+						 plot_fstyle.size);
 
 	/* is this box part of a selection? */
 	if (ctx->interactive == true) {
@@ -939,7 +942,12 @@ text_draw(const char *utf8_text,
 				}
 			}
 
+#ifdef __webos__
+			/* yellow selection, as in the webOS browser */
+			pstyle_fill_hback.fill_colour = 0x0066FEFE;
+#else
 			pstyle_fill_hback.fill_colour = textplain_style.foreground;
+#endif
 
 			/* highlighted portion */
 			r.x0 = x + startx;
@@ -975,6 +983,9 @@ text_draw(const char *utf8_text,
 				pstyle_fill_hback.fill_colour;
 			fstyle_hback.foreground = colour_to_bw_furthest(
 				pstyle_fill_hback.fill_colour);
+#ifdef __webos__
+			fstyle_hback.foreground = textplain_style.foreground;
+#endif
 
 			if (text_visible &&
 			    (ctx->plot->text(ctx,
@@ -1674,6 +1685,15 @@ nserror textplain_init(void)
 	if (error != NSERROR_OK) {
 		lwc_string_unref(textplain_default_charset);
 	}
+
+	/* XML documents show as source text (and give iframes a document
+	 * for scripts, see __nsframexml) instead of becoming downloads */
+	if (error == NSERROR_OK)
+		error = content_factory_register_handler("text/xml",
+						 &textplain_content_handler);
+	if (error == NSERROR_OK)
+		error = content_factory_register_handler("application/xml",
+						 &textplain_content_handler);
 
 	return error;
 }

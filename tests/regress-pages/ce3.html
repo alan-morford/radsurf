@@ -1,0 +1,38 @@
+<!DOCTYPE html><html><body>
+<my-greet name="early">x</my-greet>
+<script>
+var log = [];
+class MyGreet extends HTMLElement {
+  static get observedAttributes() { return ['name']; }
+  constructor() { super(); this.n = (this.n || 0) + 1; console.log("CE3 " + 'ctor'); }
+  connectedCallback() { console.log("CE3 " + 'conn:' + this.getAttribute('name')); this.textContent = 'Hello ' + this.getAttribute('name'); }
+  disconnectedCallback() { console.log("CE3 " + 'disc'); }
+  attributeChangedCallback(a, o, n) { console.log("CE3 " + 'attr:' + a + ':' + o + '>' + n); }
+  get greet() { return 'hi ' + this.getAttribute('name'); }
+}
+customElements.whenDefined('my-greet').then(function (c) { console.log("CE3 " + 'whenDefined:' + (c === MyGreet)); });
+customElements.define('my-greet', MyGreet);
+var e1 = document.querySelector('my-greet');
+console.log("CE3 " + 'upgraded:' + (e1 instanceof MyGreet) + ':' + e1.greet + ':' + (e1 instanceof HTMLElement));
+var e2 = document.createElement('my-greet'); e2.setAttribute('name', 'made');
+document.body.appendChild(e2);
+var e3 = new MyGreet(); console.log("CE3 " + 'new:' + e3.localName + ':' + (e3 instanceof MyGreet));
+e1.setAttribute('name', 'renamed'); e1.setAttribute('other', 'ignored'); e1.removeAttribute('name');
+document.body.removeChild(e2);
+var d = document.createElement('div'); d.innerHTML = '<my-greet name="inner"></my-greet>'; document.body.appendChild(d);
+console.log("CE3 " + 'inner:' + (d.firstChild instanceof MyGreet) + ':' + d.firstChild.textContent);
+try { customElements.define('nodash', class extends HTMLElement {}); } catch (e) { console.log("CE3 " + 'bad:' + e.name); }
+try { new HTMLElement(); } catch (e) { console.log("CE3 " + 'illegal:' + e.name); }
+console.log("CE3 " + 'get:' + (customElements.get('my-greet') === MyGreet) + ' name:' + customElements.getName(MyGreet));
+</script>
+<my-greet name="late"></my-greet>
+<script>
+var e4 = document.querySelectorAll('my-greet');
+console.log("CE3 " + 'late:' + (e4[e4.length - 1] instanceof MyGreet) + ':' + e4[e4.length - 1].textContent);
+document.addEventListener('DOMAttrModified', function (e) { if (e.target.id === 'mo') console.log("CE3 " + 'mutev:' + e.attrName + ':' + e.prevValue + ':' + e.newValue + ':' + e.attrChange + ':' + (e instanceof MutationEvent)); });
+var mo = new MutationObserver(function (r) { console.log("CE3 " + 'MO:' + r.map(function (x) { return x.type + ':' + x.attributeName; }).join(',')); });
+var t = document.createElement('p'); t.id = 'mo'; document.body.appendChild(t);
+mo.observe(t, { attributes: true }); t.setAttribute('data-x', '1');
+
+setTimeout(function () { clearTimeout(undefined); clearTimeout('5'); clearInterval(null); console.log('CE3 clear ok'); }, 400);
+</script></body></html>

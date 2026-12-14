@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include <dom/dom.h>
 #include <dom/bindings/xml/xmlparser.h>
@@ -385,6 +386,39 @@ scale_rotate_translate_points(double rx, double ry,
 	}
 }
 
+
+/**
+ * parse the seven arguments of an arc command: rx ry rotation large-arc
+ * sweep x y.  The two flags are single characters '0' or '1' that need no
+ * separator ("a1 1 0 00-1.4 0", "a2 2 0 01-2 2"), which sscanf %f would
+ * run together.  Commas were turned into spaces already.
+ *
+ * \return true and the characters used (trailing space included) in *used
+ */
+static bool
+parse_arc_args(const char *s, float *rx, float *ry, float *rotation,
+		float *large_arc, float *sweep, float *x, float *y, int *used)
+{
+	const char *p = s;
+	int n;
+
+	if (sscanf(p, " %f %f %f %n", rx, ry, rotation, &n) != 3)
+		return false;
+	p += n;
+	if (*p != '0' && *p != '1')
+		return false;
+	*large_arc = (float) (*p++ - '0');
+	while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+		p++;
+	if (*p != '0' && *p != '1')
+		return false;
+	*sweep = (float) (*p++ - '0');
+	if (sscanf(p, " %f %f %n", x, y, &n) != 2)
+		return false;
+	p += n;
+	*used = (int) (p - s);
+	return true;
+}
 
 /**
  * convert an svg path arc to a bezier curve
@@ -774,10 +808,46 @@ svgtiny_code svgtiny_parse_svg(dom_element *svg,
 				&min_x, &min_y, &vwidth, &vheight) == 4 ||
 				sscanf(s, "%f %f %f %f",
 				&min_x, &min_y, &vwidth, &vheight) == 4) {
-			state.ctm.a = (float) state.viewport_width / vwidth;
-			state.ctm.d = (float) state.viewport_height / vheight;
-			state.ctm.e += -min_x * state.ctm.a;
-			state.ctm.f += -min_y * state.ctm.d;
+			float sx = (float) state.viewport_width / vwidth;
+			float sy = (float) state.viewport_height / vheight;
+			float tx = 0, ty = 0;
+			/* preserveAspectRatio: default xMidYMid meet */
+			int ax = 1, ay = 1;	/* 0 min, 1 mid, 2 max */
+			bool none = false, slice = false;
+			dom_string *pn = NULL, *pv = NULL;
+			if (dom_string_create((const uint8_t *)
+					"preserveAspectRatio", 19, &pn) ==
+					DOM_NO_ERR) {
+				if (dom_element_get_attribute(svg, pn, &pv) !=
+						DOM_NO_ERR)
+					pv = NULL;
+				dom_string_unref(pn);
+			}
+			if (pv != NULL) {
+				const char *v = dom_string_data(pv);
+				if (strstr(v, "none") != NULL)
+					none = true;
+				if (strstr(v, "xMin") != NULL) ax = 0;
+				if (strstr(v, "xMax") != NULL) ax = 2;
+				if (strstr(v, "YMin") != NULL) ay = 0;
+				if (strstr(v, "YMax") != NULL) ay = 2;
+				if (strstr(v, "slice") != NULL)
+					slice = true;
+				dom_string_unref(pv);
+			}
+			if (!none && vwidth > 0 && vheight > 0) {
+				float k = slice ? (sx > sy ? sx : sy) :
+						(sx < sy ? sx : sy);
+				tx = ((float) state.viewport_width -
+						vwidth * k) * ax / 2;
+				ty = ((float) state.viewport_height -
+						vheight * k) * ay / 2;
+				sx = sy = k;
+			}
+			state.ctm.a = sx;
+			state.ctm.d = sy;
+			state.ctm.e += tx - min_x * state.ctm.a;
+			state.ctm.f += ty - min_y * state.ctm.d;
 		}
 		free(s);
 		dom_string_unref(view_box);
@@ -946,7 +1016,7 @@ svgtiny_code svgtiny_parse_path(dom_element *path,
 		char command[2];
 		int plot_command;
 		float x, y, x1, y1, x2, y2, rx, ry, rotation, large_arc, sweep;
-		int n;
+		int n, n2;
 
                 /* Ensure there is sufficient space for path elements */
 #define ALLOC_PATH_ELEMENTS(NUM_ELEMENTS)                               \
@@ -1092,14 +1162,15 @@ svgtiny_code svgtiny_parse_path(dom_element *path,
                                 ALLOC_PATH_ELEMENTS(7);
 
 				p[i++] = svgtiny_PATH_BEZIER;
-				last_quad_x = x1;
-				last_quad_y = y1;
 				if (*command == 'q') {
 					x1 += last_x;
 					y1 += last_y;
 					x += last_x;
 					y += last_y;
 				}
+				/* the absolute control point, for T */
+				last_quad_x = x1;
+				last_quad_y = y1;
 				p[i++] = 1./3 * last_x + 2./3 * x1;
 				p[i++] = 1./3 * last_y + 2./3 * y1;
 				p[i++] = 2./3 * x1 + 1./3 * x;
@@ -1119,13 +1190,13 @@ svgtiny_code svgtiny_parse_path(dom_element *path,
                                 ALLOC_PATH_ELEMENTS(7);
 
 				p[i++] = svgtiny_PATH_BEZIER;
+				/* the reflected control point is absolute
+				 * already: only the end point is relative */
 				x1 = last_x + (last_x - last_quad_x);
 				y1 = last_y + (last_y - last_quad_y);
 				last_quad_x = x1;
 				last_quad_y = y1;
 				if (*command == 't') {
-					x1 += last_x;
-					y1 += last_y;
 					x += last_x;
 					y += last_y;
 				}
@@ -1140,9 +1211,10 @@ svgtiny_code svgtiny_parse_path(dom_element *path,
 					&x, &y, &n) == 2);
 
 		/* elliptical arc (A, a) (7 arguments) */
-		} else if (sscanf(s, " %1[Aa] %f %f %f %f %f %f %f %n", command,
-				&rx, &ry, &rotation, &large_arc, &sweep,
-				&x, &y, &n) == 8) {
+		} else if (sscanf(s, " %1[Aa] %n", command, &n) == 1 &&
+				parse_arc_args(s + n, &rx, &ry, &rotation,
+					&large_arc, &sweep, &x, &y, &n2) &&
+				((n += n2), 1)) {
 			do {
 				int bzsegments;
 				double bzpoints[6*4]; /* allow for up to four bezier segments per arc */
@@ -1185,9 +1257,8 @@ svgtiny_code svgtiny_parse_path(dom_element *path,
 
 
 				s += n;
-			} while (sscanf(s, "%f %f %f %f %f %f %f %n",
-				&rx, &ry, &rotation, &large_arc, &sweep,
-				&x, &y, &n) == 7);
+			} while (parse_arc_args(s, &rx, &ry, &rotation,
+					&large_arc, &sweep, &x, &y, &n));
 
 		} else {
 			/* fprintf(stderr, "parse failed at \"%s\"\n", s); */
@@ -1957,6 +2028,10 @@ static void _svgtiny_parse_color(const char *s, svgtiny_colour *c,
 
 	} else if (len == 4 && strcmp(s, "none") == 0) {
 		*c = svgtiny_TRANSPARENT;
+
+	} else if (len == 12 && strcasecmp(s, "currentColor") == 0) {
+		/* an image has no context colour: the initial one */
+		*c = svgtiny_RGB(0, 0, 0);
 
 	} else if (5 < len && s[0] == 'u' && s[1] == 'r' && s[2] == 'l' &&
 			s[3] == '(') {

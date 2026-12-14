@@ -37,6 +37,7 @@
 #include "framebuffer/gui.h"
 #include "framebuffer/fbtk.h"
 #include "framebuffer/image_data.h"
+#include "framebuffer/webos.h"
 
 #include "widget.h"
 
@@ -85,6 +86,32 @@ fbtk_click(fbtk_widget_t *widget, nsfb_event_t *event)
 	y = fbtk_get_absy(clicked);
 
 	NSLOG(netsurf, DEEPDEBUG, "clicked %p at %d,%d", clicked, x, y);
+
+#ifdef __webos__
+	{
+		/* buttons glow while the finger is on them */
+		static fbtk_widget_t *pressed = NULL;
+		static struct fbtk_bitmap *pressed_image = NULL;
+		static struct fbtk_bitmap *normal_image = NULL;
+
+		if (pressed != NULL && event->type == NSFB_EVENT_KEY_UP) {
+			if (pressed->u.bitmap.bitmap == pressed_image)
+				fbtk_set_bitmap(pressed, normal_image);
+			pressed = NULL;
+		}
+		if (event->type == NSFB_EVENT_KEY_DOWN &&
+		    clicked->type == FB_WIDGET_TYPE_BITMAP) {
+			struct fbtk_bitmap *p;
+			p = webos_pressed_image(clicked->u.bitmap.bitmap);
+			if (p != NULL) {
+				pressed = clicked;
+				normal_image = clicked->u.bitmap.bitmap;
+				pressed_image = p;
+				fbtk_set_bitmap(clicked, p);
+			}
+		}
+	}
+#endif
 
 	/* post the click */
 	fbtk_post_callback(clicked, FBTK_CBT_CLICK, event, cloc.x0 - x, cloc.y0 - y);

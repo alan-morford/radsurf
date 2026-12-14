@@ -798,6 +798,51 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 	case CSS_CURSOR_PROGRESS:
 		fprintf(stream, " progress ");
 		break;
+	case CSS_CURSOR_NONE:
+		fprintf(stream, " none ");
+		break;
+	case CSS_CURSOR_CONTEXT_MENU:
+		fprintf(stream, " context-menu ");
+		break;
+	case CSS_CURSOR_CELL:
+		fprintf(stream, " cell ");
+		break;
+	case CSS_CURSOR_VERTICAL_TEXT:
+		fprintf(stream, " vertical-text ");
+		break;
+	case CSS_CURSOR_ALIAS:
+		fprintf(stream, " alias ");
+		break;
+	case CSS_CURSOR_COPY:
+		fprintf(stream, " copy ");
+		break;
+	case CSS_CURSOR_NO_DROP:
+		fprintf(stream, " no-drop ");
+		break;
+	case CSS_CURSOR_NOT_ALLOWED:
+		fprintf(stream, " not-allowed ");
+		break;
+	case CSS_CURSOR_EW_RESIZE:
+		fprintf(stream, " ew-resize ");
+		break;
+	case CSS_CURSOR_NS_RESIZE:
+		fprintf(stream, " ns-resize ");
+		break;
+	case CSS_CURSOR_NESW_RESIZE:
+		fprintf(stream, " nesw-resize ");
+		break;
+	case CSS_CURSOR_NWSE_RESIZE:
+		fprintf(stream, " nwse-resize ");
+		break;
+	case CSS_CURSOR_COL_RESIZE:
+		fprintf(stream, " col-resize ");
+		break;
+	case CSS_CURSOR_ROW_RESIZE:
+		fprintf(stream, " row-resize ");
+		break;
+	case CSS_CURSOR_ALL_SCROLL:
+		fprintf(stream, " all-scroll ");
+		break;
 	default:
 		break;
 	}
@@ -1815,6 +1860,57 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		break;
 	}
 
+	/* border radii and background-size */
+	{
+		static const char *const rn[4] = { "border-top-left-radius",
+			"border-top-right-radius",
+			"border-bottom-right-radius",
+			"border-bottom-left-radius" };
+		uint8_t (*rg[4])(const css_computed_style *, css_fixed *,
+				css_unit *) = {
+			css_computed_ns_radius_tl, css_computed_ns_radius_tr,
+			css_computed_ns_radius_br, css_computed_ns_radius_bl };
+		css_fixed rv[4];
+		css_unit ru[4];
+		bool same = true;
+		int i;
+		for (i = 0; i < 4; i++) {
+			rv[i] = 0;
+			ru[i] = CSS_UNIT_PX;
+			rg[i](style, &rv[i], &ru[i]);
+			fprintf(stream, "%s: ", rn[i]);
+			dump_css_unit(stream, rv[i], ru[i]);
+			fprintf(stream, " ");
+			if (rv[i] != rv[0] || ru[i] != ru[0])
+				same = false;
+		}
+		fprintf(stream, "border-radius: ");
+		for (i = 0; i < (same ? 1 : 4); i++) {
+			if (i > 0)
+				fprintf(stream, " ");
+			dump_css_unit(stream, rv[i], ru[i]);
+		}
+		fprintf(stream, " background-size: ");
+		css_computed_ns_bg_size_w(style, &len1, &unit1);
+		css_computed_ns_bg_size_h(style, &len2, &unit2);
+		if (len1 == INTTOFIX(-2))
+			fprintf(stream, "cover");
+		else if (len1 == INTTOFIX(-3))
+			fprintf(stream, "contain");
+		else {
+			if (len1 == INTTOFIX(-1))
+				fprintf(stream, "auto");
+			else
+				dump_css_unit(stream, len1, unit1);
+			fprintf(stream, " ");
+			if (len2 == INTTOFIX(-1))
+				fprintf(stream, "auto");
+			else
+				dump_css_unit(stream, len2, unit2);
+		}
+		fprintf(stream, " ");
+	}
+
 	/* z-index */
 	val = css_computed_z_index(style, &zindex);
 	switch (val) {
@@ -1822,7 +1918,7 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		fprintf(stream, "z-index: auto ");
 		break;
 	case CSS_Z_INDEX_SET:
-		fprintf(stream, "z-index: %"PRId32" ", zindex);
+		fprintf(stream, "z-index: %"PRId32" ", FIXTOINT(zindex));
 		break;
 	default:
 		break;

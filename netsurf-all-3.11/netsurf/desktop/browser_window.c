@@ -93,6 +93,21 @@ static nserror browser_window__navigate_internal(
  *
  * \param bw browser window
  */
+/**
+ * Scale used for page layout. On webOS zooming magnifies or shrinks the
+ * page as laid out for the screen (as the system browser does); it never
+ * reflows it.
+ */
+static inline float browser_window_layout_scale(struct browser_window *bw)
+{
+#ifdef __webos__
+	(void)bw;
+	return 1.0f;
+#else
+	return bw->scale;
+#endif
+}
+
 static void browser_window_destroy_children(struct browser_window *bw)
 {
 	int i;
@@ -252,6 +267,13 @@ browser_window_set_scroll(struct browser_window *bw, const struct rect *rect)
 	}
 
 	return NSERROR_OK;
+}
+
+/* exported interface documented in desktop/browser_private.h */
+nserror browser_window_scroll_to_rect(struct browser_window *bw,
+		const struct rect *rect)
+{
+	return browser_window_set_scroll(bw, rect);
 }
 
 
@@ -832,6 +854,7 @@ static nserror browser_window_content_ready(struct browser_window *bw)
 
 	bw->current_content = bw->loading_content;
 	bw->loading_content = NULL;
+	bw->page_back = bw->page_fwd = 0;
 
 	if (!bw->internal_nav) {
 		/* Transfer the fetch parameters */
@@ -846,9 +869,21 @@ static nserror browser_window_content_ready(struct browser_window *bw)
 
 	/* Format the new content to the correct dimensions */
 	browser_window_get_dimensions(bw, &width, &height);
+#ifndef __webos__
+	/* (webOS: laid out for the screen at any zoom) */
 	width /= bw->scale;
 	height /= bw->scale;
+#endif
 	content_reformat(bw->current_content, false, width, height);
+
+	/* a page loaded in an iframe counts as visited (:visited), but is
+	 * not added to the global history */
+	if (bw->browser_window_type == BROWSER_WINDOW_IFRAME &&
+	    !bw->internal_nav) {
+		nsurl *url = hlcache_handle_get_url(bw->current_content);
+		if (url != NULL && urldb_add_url(url))
+			urldb_update_url_visit_data(url);
+	}
 
 	/* history */
 	if (bw->history_add && bw->history && !bw->internal_nav) {
@@ -964,6 +999,11 @@ browser_window_content_done(struct browser_window *bw)
 	if (bw->refresh_interval != -1) {
 		guit->misc->schedule(bw->refresh_interval * 10,
 				     browser_window_refresh, bw);
+	}
+
+	if (bw->browser_window_type == BROWSER_WINDOW_IFRAME &&
+	    bw->parent != NULL) {
+		html_iframe_loaded(bw->parent->current_content, bw);
 	}
 
 	return NSERROR_OK;
@@ -1624,8 +1664,10 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 
 			browser_window_get_dimensions(bw, &width, &height);
 
-			*(event->data.getdims.viewport_width) = width / bw->scale;
-			*(event->data.getdims.viewport_height) = height / bw->scale;
+			*(event->data.getdims.viewport_width) =
+				width / browser_window_layout_scale(bw);
+			*(event->data.getdims.viewport_height) =
+				height / browser_window_layout_scale(bw);
 			break;
 		}
 
@@ -1947,6 +1989,15 @@ browser_window_set_scale_internal(struct browser_window *bw, float scale)
 
 	bw->scale = scale;
 
+#ifdef __webos__
+	/* the layout does not depend on the zoom: only redraw */
+	if (bw->current_content != NULL &&
+	    bw->browser_window_type == BROWSER_WINDOW_NORMAL) {
+		browser_window_update_extent(bw);
+		guit->window->invalidate(bw->window, NULL);
+	}
+	if (0)
+#endif
 	if (bw->current_content != NULL) {
 		if (content_can_reformat(bw->current_content) == false) {
 			browser_window_update(bw, false);
@@ -2600,7 +2651,7 @@ browser_window_redraw(struct browser_window *bw,
 	int height = 0;
 	bool plot_ok = true;
 	content_type content_type;
-	struct content_redraw_data data;
+	struct content_redraw_data data = { 0 };
 	struct rect content_clip;
 	nserror res;
 
@@ -3426,6 +3477,23 @@ browser_window_navigate(struct browser_window *bw,
 				NSURL_COMPLETE);
 		}
 
+		/* the page is still loading (a script followed a "#id"
+		 * link while it ran): the same document, so no new fetch;
+		 * the fragment is scrolled to when the load completes */
+		if ((same_url == false) &&
+		    (bw->loading_content != NULL) &&
+		    (hlcache_handle_get_url(bw->loading_content) != NULL) &&
+		    (fetch_is_post == false) &&
+		    nsurl_compare(url,
+				  hlcache_handle_get_url(bw->loading_content),
+				  NSURL_COMPLETE)) {
+			nsurl_unref(url);
+			if (referrer != NULL) {
+				nsurl_unref(referrer);
+			}
+			return NSERROR_OK;
+		}
+
 		/* if we're simply moving to another ID on the same page,
 		 * don't bother to fetch, just update the window.
 		 */
@@ -3969,6 +4037,13 @@ struct history * browser_window_get_history(struct browser_window *bw)
 
 
 /* Exported interface, documented in netsurf/browser_window.h */
+bool browser_window_is_loading(struct browser_window *bw)
+{
+	return bw != NULL && bw->loading_content != NULL;
+}
+
+
+/* Exported interface, documented in netsurf/browser_window.h */
 bool browser_window_has_content(struct browser_window *bw)
 {
 	assert(bw != NULL);
@@ -4260,6 +4335,7 @@ nserror browser_window_schedule_reformat(struct browser_window *bw)
 }
 
 
+
 /* exported function documented in netsurf/browser_window.h */
 void
 browser_window_reformat(struct browser_window *bw,
@@ -4274,8 +4350,8 @@ browser_window_reformat(struct browser_window *bw,
 
 	if (bw->browser_window_type != BROWSER_WINDOW_IFRAME) {
 		/* Iframe dimensions are already scaled in parent's layout */
-		width  /= bw->scale;
-		height /= bw->scale;
+		width  /= browser_window_layout_scale(bw);
+		height /= browser_window_layout_scale(bw);
 	}
 
 	if (bw->window == NULL) {
@@ -4537,13 +4613,33 @@ bool browser_window_back_available(struct browser_window *bw)
 		/* Internal nav, back is possible */
 		return true;
 	}
+	if (bw != NULL && bw->page_back > 0)
+		return true;
 	return (bw && bw->history && browser_window_history_back_available(bw));
+}
+
+/* exported interface documented in netsurf/browser_window.h */
+bool browser_window_page_history(struct browser_window *bw, int delta)
+{
+	static const char back[] = "history.back()";
+	static const char fwd[] = "history.forward()";
+
+	if (bw == NULL || bw->current_content == NULL ||
+	    bw->loading_content != NULL)
+		return false;
+	if (delta < 0 && bw->page_back > 0)
+		return browser_window_exec(bw, back, sizeof(back) - 1);
+	if (delta > 0 && bw->page_fwd > 0)
+		return browser_window_exec(bw, fwd, sizeof(fwd) - 1);
+	return false;
 }
 
 
 /* exported interface documented in netsurf/browser_window.h */
 bool browser_window_forward_available(struct browser_window *bw)
 {
+	if (bw != NULL && bw->page_fwd > 0)
+		return true;
 	return (bw && bw->history && browser_window_history_forward_available(bw));
 }
 
@@ -4811,3 +4907,30 @@ nserror browser_window_show_certificates(struct browser_window *bw)
 
 	return res;
 }
+
+#ifdef __webos__
+/* DEBUG: the window tree's contents and their load state */
+void html_webos_debug_content(FILE *f, struct content *cc);
+void browser_window_debug_state(FILE *f, struct browser_window *bw, int depth);
+void browser_window_debug_state(FILE *f, struct browser_window *bw, int depth)
+{
+	int i;
+	struct hlcache_handle *hs[2] = { bw->current_content, bw->loading_content };
+	for (i = 0; i < 2; i++) {
+		struct content *c;
+		if (hs[i] == NULL)
+			continue;
+		c = hlcache_handle_get_content(hs[i]);
+		fprintf(f, "BWS %*s%s type %d status %d\n", depth * 2, "",
+			i ? "loading" : "current", content_get_type(hs[i]),
+			content_get_status(hs[i]));
+		if (c != NULL && content_get_type(hs[i]) == CONTENT_HTML)
+			html_webos_debug_content(f, c);
+	}
+	if (bw->children != NULL)
+		for (i = 0; i < bw->cols * bw->rows; i++)
+			browser_window_debug_state(f, &bw->children[i], depth + 1);
+	for (i = 0; i < bw->iframe_count; i++)
+		browser_window_debug_state(f, &bw->iframes[i], depth + 1);
+}
+#endif

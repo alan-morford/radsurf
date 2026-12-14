@@ -19,6 +19,7 @@
 #include <dom/core/string.h>
 
 bool _dom_validate_name(dom_string *name);
+extern bool _dom_validate_relaxed;
 bool _dom_validate_ncname(dom_string *name);
 
 #endif

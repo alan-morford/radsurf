@@ -1,0 +1,7 @@
+<!DOCTYPE html><html><body><script>
+var r=[];
+try { var o=window.setTimeout; window.setTimeout=function(f,t){ return o(f,t); }; r.push('setTimeout-ok'); } catch(e){ r.push('setTimeout-err:' + e); }
+try { var a=Element.prototype.setAttribute; Element.prototype.setAttribute=function(n,v){ r.push('patched:' + n); return a.call(this,n,v); }; document.body.setAttribute('data-x','1'); r.push('proto-ok'); } catch(e){ r.push('proto-err:' + e); }
+try { document.getElementById = function(){ return 'mine'; }; r.push('own:' + document.getElementById('x')); } catch(e){ r.push('own-err:' + e); }
+console.log('RO ' + r.join(' '));
+</script></body></html>

@@ -27,6 +27,7 @@
 #include "utils/config.h"
 #include "utils/log.h"
 #include "utils/messages.h"
+#include "utils/corestrings.h"
 #include "netsurf/keypress.h"
 #include "netsurf/misc.h"
 #include "desktop/textarea.h"
@@ -351,8 +352,14 @@ bool box_textarea_create_textarea(html_content *html,
 	ta_setup.text.background = NS_TRANSPARENT;
 	/* Make selected text either black or white, as gives greatest contrast
 	 * with background colour. */
+#ifdef __webos__
+	/* yellow selection with the text colour kept, as in the webOS browser */
+	ta_setup.selected_bg = 0x0066FEFE;
+	ta_setup.selected_text = fstyle.foreground;
+#else
 	ta_setup.selected_bg = fstyle.foreground;
 	ta_setup.selected_text = colour_to_bw_furthest(ta_setup.selected_bg);
+#endif
 
 	/* Hand reference to dom text over to gadget */
 	gadget->data.text.initial = dom_text;
@@ -366,6 +373,17 @@ bool box_textarea_create_textarea(html_content *html,
 
 	if (!textarea_set_text(gadget->data.text.ta, text))
 		return false;
+
+	{
+		dom_string *ph = NULL;
+		if (dom_element_get_attribute(node, corestring_dom_placeholder,
+				&ph) == DOM_NO_ERR && ph != NULL) {
+			textarea_set_placeholder(gadget->data.text.ta,
+					dom_string_data(ph),
+					dom_string_byte_length(ph));
+			dom_string_unref(ph);
+		}
+	}
 
 	return true;
 }

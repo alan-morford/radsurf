@@ -1,0 +1,4 @@
+#!/bin/bash
+NSROOT=${NSROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}; case "$NSROOT" in */tests) NSROOT=${NSROOT%/tests};; esac; . "$NSROOT/scripts/settings.sh"
+# devput <localfile> <devicepath>
+exec timeout ${DEVT:-180} "$NOVACOM" $NOVACOM_DEV put "file://$2" < "$1"

@@ -28,6 +28,15 @@
 duk_ret_t dukky_create_object(duk_context *ctx, const char *name, int args);
 duk_bool_t dukky_push_node_stacked(duk_context *ctx);
 duk_bool_t dukky_push_node(duk_context *ctx, struct dom_node *node);
+
+/** throw a DOMException for a libdom error (does not return) */
+duk_ret_t dukky_throw_dom(duk_context *ctx, int err);
+
+/**
+ * The HTML document shown by a frame element (<iframe>, <frame>, <object>),
+ * or NULL (not loaded yet, not HTML, not displayed).  Not referenced.
+ */
+struct dom_document *dukky_frame_document(struct dom_node *element);
 void dukky_inject_not_ctr(duk_context *ctx, int idx, const char *name);
 void dukky_register_event_listener_for(duk_context *ctx,
 				       struct dom_element *ele,
@@ -50,11 +59,17 @@ void dukky_shuffle_array(duk_context *ctx, duk_uarridx_t idx);
 
 /* pcall something, and if it errored, also dump the error to the log */
 duk_int_t dukky_pcall(duk_context *ctx, duk_size_t argc, bool reset_timeout);
+struct jsthread;
+duk_context *dukky_thread_enter(struct jsthread *thread);
+void dukky_thread_leave(struct jsthread *thread);
 
 /* Push a generics function onto the stack */
 void dukky_push_generics(duk_context *ctx, const char *generic);
 
 /* Log the current stack frame if possible */
 void dukky_log_stack_frame(duk_context *ctx, const char * reason);
+
+/** restart the script run-time limit (after a modal wait) */
+void dukky_reset_start_time(duk_context *ctx);
 
 #endif

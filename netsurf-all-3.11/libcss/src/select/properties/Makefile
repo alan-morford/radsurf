@@ -25,6 +25,10 @@ border_top_style.c \
 border_top_width.c \
 bottom.c \
 box_sizing.c \
+ns_translate.c \
+ns_box.c \
+ns_gradient.c \
+ns_shadow.c \
 break_after.c \
 break_before.c \
 break_inside.c \
@@ -109,6 +113,11 @@ speak_numeral.c \
 speak_punctuation.c \
 stress.c \
 stroke_opacity.c \
+aspect_ratio.c \
+row_gap.c \
+object_fit.c \
+svg_paint.c \
+grid_raw.c \
 table_layout.c \
 text_align.c \
 text_decoration.c \

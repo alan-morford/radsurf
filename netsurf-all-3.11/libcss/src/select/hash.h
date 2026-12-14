@@ -30,6 +30,18 @@ struct css_hash_selection_requirments {
 	const css_media *media;		/* Media spec we're selecting for */
 	const css_unit_ctx *unit_ctx;	/* Document unit conversion context. */
 	const css_bloom *node_bloom;	/* Node's bloom filter */
+
+	/* for skipping universal selectors that need the root element or
+	 * an attribute the node lacks (see hash.c _entry_possible) */
+	void *node;
+	const struct css_select_handler *handler;
+	void *pw;
+	bool is_root;
+	uint8_t nacache;
+	struct {
+		lwc_string *name;
+		bool has;
+	} acache[16];
 };
 
 typedef css_error (*css_selector_hash_iterator)(

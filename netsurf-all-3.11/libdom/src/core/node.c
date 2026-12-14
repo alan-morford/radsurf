@@ -44,6 +44,8 @@ static inline dom_exception _dom_node_attach(dom_node_internal *node,
 		dom_node_internal *parent,
 		dom_node_internal *previous, 
 		dom_node_internal *next);
+static bool _dom_detach_quiet;
+uint32_t _dom_tree_gen = 1;
 static inline void _dom_node_detach(dom_node_internal *node);
 static inline dom_exception _dom_node_attach_range(dom_node_internal *first, 
 		dom_node_internal *last,
@@ -456,6 +458,24 @@ dom_exception _dom_node_set_node_value(dom_node_internal *node,
 	if (node->type == DOM_ATTRIBUTE_NODE)
 		return dom_attr_set_value((struct dom_attr *) node, value);
 
+	/* character data goes through its own setter, which sends the
+	 * mutation events (so the page re-renders) */
+	if (node->type == DOM_TEXT_NODE || node->type == DOM_COMMENT_NODE ||
+			node->type == DOM_CDATA_SECTION_NODE) {
+		dom_string *empty = NULL;
+		dom_exception err;
+		if (value != NULL)
+			return dom_characterdata_set_data(
+				(struct dom_characterdata *) node, value);
+		err = dom_string_create((const uint8_t *) "", 0, &empty);
+		if (err != DOM_NO_ERR)
+			return err;
+		err = dom_characterdata_set_data(
+				(struct dom_characterdata *) node, empty);
+		dom_string_unref(empty);
+		return err;
+	}
+
 	if (node->value != NULL)
 		dom_string_unref(node->value);
 
@@ -801,6 +821,7 @@ dom_exception _dom_node_insert_before(dom_node_internal *node,
 
 			new_child->first_child = NULL;
 			new_child->last_child = NULL;
+			_dom_tree_changed();
 		}
 	} else {
 		err = _dom_node_attach(new_child, 
@@ -970,11 +991,8 @@ dom_exception _dom_node_remove_child(dom_node_internal *node,
 	dom_exception err;
 	bool success = true;
 
-	/* We don't support removal of DocumentType or root Element nodes */
-	if (node->type == DOM_DOCUMENT_NODE &&
-			(old_child->type == DOM_DOCUMENT_TYPE_NODE ||
-			old_child->type == DOM_ELEMENT_NODE))
-		return DOM_NOT_SUPPORTED_ERR;
+	/* (The DOM allows removing a document's doctype and root element;
+	 * document.open() and scripts rebuilding a document need it.) */
 
 	/* Ensure old_child is a child of node */
 	if (old_child->parent != node)
@@ -990,8 +1008,11 @@ dom_exception _dom_node_remove_child(dom_node_internal *node,
 	if (err != DOM_NO_ERR)
 		return err;
 
-	/* Detach the node */
+	/* Detach the node (the removal event was fired above: webOS port
+	 * fix, it used to fire twice) */
+	_dom_detach_quiet = true;
 	_dom_node_detach(old_child);
+	_dom_detach_quiet = false;
 
 	/* When a Node is removed, it should be destroy. When its refcnt is not 
 	 * zero, it will be added to the document's deletion pending list. 
@@ -1505,6 +1526,13 @@ dom_exception _dom_node_set_text_content(dom_node_internal *node,
 		/* The returned node was reffed, so unref it */
 		dom_node_unref(r);
 	}
+
+	/* an empty string leaves no children (DOM: "replace all with
+	 * null"); an empty text node would show up in childNodes */
+	if ((content == NULL || dom_string_length(content) == 0) &&
+	    (node->type == DOM_ELEMENT_NODE ||
+	     node->type == DOM_DOCUMENT_FRAGMENT_NODE))
+		return DOM_NO_ERR;
 
 	doc = node->owner;
 	assert(doc != NULL);
@@ -2088,6 +2116,7 @@ dom_exception _dom_node_attach_range(dom_node_internal *first,
 	bool success = true;
 	dom_node_internal *n;
 
+	_dom_tree_changed();
 	first->previous = previous;
 	last->next = next;
 
@@ -2110,6 +2139,7 @@ dom_exception _dom_node_attach_range(dom_node_internal *first,
 			return err;
 	}
 
+	_dom_tree_changed();
 	success = true;
 	err = _dom_dispatch_subtree_modified_event(parent->owner, parent,
 			&success);
@@ -2135,6 +2165,7 @@ dom_exception _dom_node_detach_range(dom_node_internal *first,
 	dom_node_internal *n;
 	dom_exception err = DOM_NO_ERR;
 
+	_dom_tree_changed();
 	if (first->previous != NULL)
 		first->previous->next = last->next;
 	else
@@ -2148,8 +2179,9 @@ dom_exception _dom_node_detach_range(dom_node_internal *first,
 	parent = first->parent;
 	for (n = first; n != last->next; n = n->next) {
 		/* Dispatch a DOMNodeRemoval event */
-		err = dom_node_dispatch_node_change_event(n->owner, n,
-				n->parent, DOM_MUTATION_REMOVAL, &success);
+		if (!_dom_detach_quiet)
+			err = dom_node_dispatch_node_change_event(n->owner, n,
+					n->parent, DOM_MUTATION_REMOVAL, &success);
 
 		n->parent = NULL;
 	}
@@ -2160,6 +2192,7 @@ dom_exception _dom_node_detach_range(dom_node_internal *first,
 
 	first->previous = NULL;
 	last->next = NULL;
+	_dom_tree_changed();
 
 	return err;
 }
@@ -2181,6 +2214,8 @@ void _dom_node_replace(dom_node_internal *old,
 {
 	dom_node_internal *first, *last;
 	dom_node_internal *n;
+
+	_dom_tree_changed();
 
 	if (replacement->type == DOM_DOCUMENT_FRAGMENT_NODE) {
 		first = replacement->first_child;
@@ -2222,7 +2257,7 @@ void _dom_node_replace(dom_node_internal *old,
 		n->parent = old->parent;
 	}
 
-	old->previous = old->next = old->parent = NULL;
+	old->previous = old->next = old->parent = NULL;	_dom_tree_changed();
 }
 
 /**
@@ -2447,6 +2482,7 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 	if (doc == NULL) {
 		/* TODO: In the progress of parsing, many Nodes in the DTD has
 		 * no document at all, do nothing for this kind of node */
+		evt->in_dispatch = false;
 		return DOM_NO_ERR;
 	}
 	
@@ -2457,8 +2493,10 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 	ntargets_allocated = 0;
 	ntargets = 0;
 
-	/* Add interested event listeners to array */
-	for (; target != NULL; target = target->parent) {
+	/* Add interested event listeners to array: ancestors only, the
+	 * target itself is handled by the at-target phase (webOS port fix:
+	 * listeners used to run twice) */
+	for (target = target->parent; target != NULL; target = target->parent) {
 		struct listener_entry *le = target->eti.listeners;
 		bool target_has_listener = false;
 
@@ -2494,8 +2532,11 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 		targets[ntargets++] = (dom_event_target *)dom_node_ref(target);
 	}
 
-	/* Fill the target of the event */
-	evt->target = et;
+	/* Fill the target of the event (holding a reference: scripts can
+	 * keep the event after the node is gone) */
+	if (evt->target != NULL)
+		dom_node_unref(evt->target);
+	evt->target = (dom_event_target *) dom_node_ref(et);
 	evt->phase = DOM_CAPTURING_PHASE;
 
 	/* The started callback of default action */
@@ -2538,10 +2579,10 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 	if (evt->stop_now == true || evt->stop == true)
 		goto cleanup;
 
-	/* Bubbling phase */
+	/* Bubbling phase, only for events that bubble */
 	evt->phase = DOM_BUBBLING_PHASE;
 
-	for (targetnr = 0; targetnr < ntargets; ++targetnr) {
+	for (targetnr = 0; evt->bubble && targetnr < ntargets; ++targetnr) {
 		dom_node_internal *node =
 			(dom_node_internal *) targets[targetnr];
 		err = _dom_event_target_dispatch(targets[targetnr],
@@ -2589,6 +2630,11 @@ cleanup:
 			cb(evt, pw);
 		}
 	}
+
+	/* after dispatch: no current target, and it may be dispatched again */
+	evt->current = NULL;
+	evt->phase = 0;
+	evt->in_dispatch = false;
 
 	return ret;
 }

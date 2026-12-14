@@ -573,7 +573,7 @@ bool save_as_draw(struct hlcache_handle *h, const char *path)
 	pencil_code code;
 	char *drawfile_buffer;
 	struct rect clip;
-	struct content_redraw_data data;
+	struct content_redraw_data data = { 0 };
 	size_t drawfile_size;
 	os_error *error;
 	struct redraw_context ctx = {

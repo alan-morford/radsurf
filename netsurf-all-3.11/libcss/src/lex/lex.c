@@ -636,6 +636,12 @@ css_error CDCOrIdentOrFunctionOrNPD(css_lexer *lexer, css_token **token)
 			APPEND(lexer, cptr, clen);
 
 			t->type = CSS_TOKEN_CDC;
+		} else if (c != '\\' && startNMChar(c)) {
+			/* "--name": a custom property identifier
+			 * (CSS Syntax Level 3) */
+			lexer->state = sIDENT;
+			lexer->substate = 0;
+			return IdentOrFunction(lexer, token);
 		} else {
 			/* Remove the '-' we read above */
 			lexer->bytesReadForToken -= 1;

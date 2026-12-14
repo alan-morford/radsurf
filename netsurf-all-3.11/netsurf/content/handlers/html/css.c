@@ -21,6 +21,7 @@
  * Processing for html content css operations.
  */
 
+#include <nsutils/time.h>
 #include "utils/config.h"
 
 #include <assert.h>
@@ -38,6 +39,7 @@
 #include "netsurf/content.h"
 #include "content/hlcache.h"
 #include "css/css.h"
+#include "css/select.h"
 #include "desktop/gui_internal.h"
 
 #include "html/html.h"
@@ -104,6 +106,8 @@ html_convert_css_callback(hlcache_handle *css,
 	     i++, s++) {
 		if (s->sheet == css)
 			break;
+		if (s->old_sheet == css)
+			return NSERROR_OK;	/* superseded, still in use */
 	}
 
 	assert(i != parent->stylesheet_count);
@@ -113,8 +117,20 @@ html_convert_css_callback(hlcache_handle *css,
 	case CONTENT_MSG_DONE:
 		NSLOG(netsurf, INFO, "done stylesheet slot %d '%s'", i,
 		      nsurl_access(hlcache_handle_get_url(css)));
+		if (s->old_sheet != NULL) {
+			hlcache_handle_release(s->old_sheet);
+			s->old_sheet = NULL;
+		}
 		parent->base.active--;
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
+#ifdef __webos__
+		/* a sheet that arrives after layout (added by a script) is
+		 * applied by rebuilding the boxes */
+		if (parent->had_initial_layout)
+			html_webos_document_changed(parent);
+#endif
+		/* <link onload> (pages wait for it to show their content) */
+		html_node_evt_queue(parent, s->node, false);
 		break;
 
 	case CONTENT_MSG_ERROR:
@@ -123,7 +139,9 @@ html_convert_css_callback(hlcache_handle *css,
 		      event->data.errordata.errormsg);
 
 		hlcache_handle_release(css);
-		s->sheet = NULL;
+		html_node_evt_queue(parent, s->node, true);
+		s->sheet = s->old_sheet;
+		s->old_sheet = NULL;
 		parent->base.active--;
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
 		break;
@@ -139,6 +157,7 @@ html_convert_css_callback(hlcache_handle *css,
 	if (html_can_begin_conversion(parent)) {
 		html_begin_conversion(parent);
 	}
+	html_check_done(parent);
 
 	return NSERROR_OK;
 }
@@ -250,8 +269,10 @@ html_create_style_element(html_content *c, dom_node *style)
 
 	c->stylesheets[c->stylesheet_count].node = dom_node_ref(style);
 	c->stylesheets[c->stylesheet_count].sheet = NULL;
+	c->stylesheets[c->stylesheet_count].old_sheet = NULL;
 	c->stylesheets[c->stylesheet_count].modified = false;
 	c->stylesheets[c->stylesheet_count].unused = false;
+	c->stylesheets[c->stylesheet_count].removed = false;
 	c->stylesheet_count++;
 
 	return c->stylesheets + (c->stylesheet_count - 1);
@@ -278,14 +299,19 @@ html_css_process_modified_style(html_content *c, struct html_stylesheet *s)
 		if (s->sheet != NULL) {
 			switch (content_get_status(s->sheet)) {
 			case CONTENT_STATUS_DONE:
+				/* keep styling with it until the new one is
+				 * done: no unstyled flash while it converts */
+				if (s->old_sheet != NULL)
+					hlcache_handle_release(s->old_sheet);
+				s->old_sheet = s->sheet;
 				break;
 			default:
 				hlcache_handle_abort(s->sheet);
 				c->base.active--;
 				NSLOG(netsurf, INFO, "%d fetches active",
 				      c->base.active);
+				hlcache_handle_release(s->sheet);
 			}
-			hlcache_handle_release(s->sheet);
 		}
 		s->sheet = sheet;
 	}
@@ -320,6 +346,38 @@ static void html_css_process_modified_styles(void *pw)
 
 
 /* exported function documented in html/css.h */
+/* Is node inside a <template>?  Template content is inert, and a
+ * declarative shadow root's styles belong to that component alone; shadow
+ * trees are light DOM here, so such sheets must not style the document. */
+static bool html_css_in_template(dom_node *node)
+{
+	dom_node *p = NULL, *n;
+	dom_html_element_type t;
+	bool in = false;
+
+	if (dom_node_get_parent_node(node, &p) != DOM_NO_ERR)
+		return false;
+	while (p != NULL) {
+		dom_node_type nt;
+		if (dom_node_get_node_type(p, &nt) != DOM_NO_ERR ||
+		    nt != DOM_ELEMENT_NODE) {
+			dom_node_unref(p);
+			break;
+		}
+		if (dom_html_element_get_tag_type(p, &t) == DOM_NO_ERR &&
+		    t == DOM_HTML_ELEMENT_TYPE_TEMPLATE) {
+			in = true;
+			dom_node_unref(p);
+			break;
+		}
+		if (dom_node_get_parent_node(p, &n) != DOM_NO_ERR)
+			n = NULL;
+		dom_node_unref(p);
+		p = n;
+	}
+	return in;
+}
+
 bool html_css_update_style(html_content *c, dom_node *style)
 {
 	unsigned int i;
@@ -331,6 +389,8 @@ bool html_css_update_style(html_content *c, dom_node *style)
 			break;
 	}
 	if (i == c->stylesheet_count) {
+		if (html_css_in_template(style))
+			return true;
 		s = html_create_style_element(c, style);
 	}
 	if (s == NULL) {
@@ -366,6 +426,9 @@ bool html_css_process_style(html_content *c, dom_node *node)
 	if (i == c->stylesheet_count) {
 		return false;
 	}
+
+	if (html_css_in_template(node))
+		s->unused = true;
 
 	exc = dom_element_get_attribute(node, corestring_dom_media, &val);
 	if (exc == DOM_NO_ERR && val != NULL) {
@@ -409,6 +472,9 @@ bool html_css_process_link(html_content *htmlc, dom_node *node)
 	if (nsoption_bool(author_level_css) == false) {
 		return true;
 	}
+
+	if (html_css_in_template(node))
+		return true;
 
 	/* type='text/css' or not present */
 	exc = dom_element_get_attribute(node, corestring_dom_type, &type_attr);
@@ -462,9 +528,13 @@ bool html_css_process_link(html_content *htmlc, dom_node *node)
 	}
 
 	htmlc->stylesheets = stylesheets;
-	htmlc->stylesheets[htmlc->stylesheet_count].node = NULL;
+	/* the element: its load/error events, and removing it from the
+	 * document stops its rules applying */
+	htmlc->stylesheets[htmlc->stylesheet_count].node = dom_node_ref(node);
 	htmlc->stylesheets[htmlc->stylesheet_count].modified = false;
 	htmlc->stylesheets[htmlc->stylesheet_count].unused = false;
+	htmlc->stylesheets[htmlc->stylesheet_count].removed = false;
+	htmlc->stylesheets[htmlc->stylesheet_count].old_sheet = NULL;
 
 	/* start fetch */
 	child.charset = htmlc->encoding;
@@ -478,8 +548,15 @@ bool html_css_process_link(html_content *htmlc, dom_node *node)
 
 	nsurl_unref(joined);
 
-	if (ns_error != NSERROR_OK)
-		goto no_memory;
+	if (ns_error != NSERROR_OK) {
+		dom_node_unref(htmlc->stylesheets[htmlc->stylesheet_count].node);
+		htmlc->stylesheets[htmlc->stylesheet_count].node = NULL;
+		if (ns_error == NSERROR_NOMEM)
+			goto no_memory;
+		/* not fetchable (e.g. a blocked host): no sheet */
+		html_node_evt_queue(htmlc, node, true);
+		return true;
+	}
 
 	htmlc->stylesheet_count++;
 
@@ -537,6 +614,9 @@ nserror html_css_free_stylesheets(html_content *html)
 	for (i = 0; i != html->stylesheet_count; i++) {
 		if (html->stylesheets[i].sheet != NULL) {
 			hlcache_handle_release(html->stylesheets[i].sheet);
+		}
+		if (html->stylesheets[i].old_sheet != NULL) {
+			hlcache_handle_release(html->stylesheets[i].old_sheet);
 		}
 		if (html->stylesheets[i].node != NULL) {
 			dom_node_unref(html->stylesheets[i].node);
@@ -618,7 +698,10 @@ nserror html_css_new_stylesheets(html_content *c)
 	NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
 
 
-	if (nsoption_bool(block_advertisements)) {
+	/* the ad slot sheet goes with ad server blocking: it closes the
+	 * space left by the adverts that are no longer fetched */
+	if (nsoption_bool(block_advertisements) ||
+	    nsoption_bool(block_ad_hosts)) {
 		ns_error = hlcache_handle_retrieve(html_adblock_stylesheet_url,
 				0, content_get_url(&c->base), NULL,
 				html_convert_css_callback,
@@ -647,6 +730,29 @@ nserror html_css_new_stylesheets(html_content *c)
 	return ns_error;
 }
 
+
+
+/* is a <style>/<link> element still in the document? (removed ones keep
+ * their slot in c->stylesheets, but their rules must stop applying) */
+static bool html_css_node_in_document(html_content *c, dom_node *node)
+{
+	dom_node *n, *up;
+
+	if (node == NULL)
+		return true;	/* UA and user sheets */
+	n = dom_node_ref(node);
+	while (n != NULL) {
+		if (n == (dom_node *) c->document) {
+			dom_node_unref(n);
+			return true;
+		}
+		up = NULL;
+		dom_node_get_parent_node(n, &up);
+		dom_node_unref(n);
+		n = up;
+	}
+	return false;
+}
 
 /* exported function documented in html/css.h */
 nserror
@@ -677,17 +783,24 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
 		/* TODO: We should probably pass the sheet in anyway, and let
 		 *       libcss handle the filtering.
 		 */
-		if (hsheet->unused) {
+		if (hsheet->unused ||
+		    !html_css_node_in_document(c, hsheet->node)) {
 			continue;
 		}
 
-		if (i < STYLESHEET_USER) {
+		if (i < STYLESHEET_USER && i != STYLESHEET_ADBLOCK) {
 			origin = CSS_ORIGIN_UA;
 		} else if (i < STYLESHEET_START) {
 			origin = CSS_ORIGIN_USER;
 		}
 
-		if (hsheet->sheet != NULL) {
+		/* a sheet still loading (added by a script) has no content
+		 * yet: it is used when it arrives */
+		if (hsheet->old_sheet != NULL && (hsheet->sheet == NULL ||
+		    content_get_status(hsheet->sheet) != CONTENT_STATUS_DONE)) {
+			sheet = nscss_get_stylesheet(hsheet->old_sheet);
+		} else if (hsheet->sheet != NULL &&
+		    hlcache_handle_get_content(hsheet->sheet) != NULL) {
 			sheet = nscss_get_stylesheet(hsheet->sheet);
 		}
 
@@ -765,4 +878,161 @@ void html_css_fini(void)
 		nsurl_unref(html_default_stylesheet_url);
 		html_default_stylesheet_url = NULL;
 	}
+}
+
+
+/* is this <style> sheet changed and not yet (re)converted? */
+static bool html_css_style_pending(const struct html_stylesheet *h)
+{
+	dom_html_element_type tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+
+	if (h->node == NULL || h->unused)
+		return false;
+	if (dom_html_element_get_tag_type(h->node, &tag) != DOM_NO_ERR ||
+	    tag != DOM_HTML_ELEMENT_TYPE_STYLE)
+		return false;
+	return h->modified || h->sheet == NULL ||
+		content_get_status(h->sheet) != CONTENT_STATUS_DONE;
+}
+
+/* is a stylesheet of the document still being (re)converted?  A rebox
+ * then would drop its rules, e.g. styled-components moving the server's
+ * <style> into a new one */
+bool html_css_sheets_settling(html_content *c)
+{
+	unsigned int i;
+
+	for (i = STYLESHEET_START; i < c->stylesheet_count; i++) {
+		struct html_stylesheet *h = &c->stylesheets[i];
+		content_status st;
+
+		if (h->unused || h->node == NULL ||
+		    !html_css_node_in_document(c, h->node))
+			continue;
+		if (h->modified)
+			return true;
+		if (h->sheet == NULL)
+			continue;
+		st = content_get_status(h->sheet);
+		if (st != CONTENT_STATUS_DONE && st != CONTENT_STATUS_ERROR)
+			return true;
+	}
+	return false;
+}
+
+/* exported function documented in html/css.h */
+css_select_ctx *html_css_sync_select_ctx(html_content *c,
+		css_stylesheet ***temps, unsigned int *ntemps)
+{
+	css_select_ctx *ctx;
+	unsigned int i, n = 0;
+	bool pending = false;
+
+	*temps = NULL;
+	*ntemps = 0;
+	/* nothing changed since the last one was made */
+	if (c->sync_ctx != NULL && c->sync_gen == c->dom_generation &&
+	    c->sync_nsheets == c->stylesheet_count)
+		return c->sync_ctx;
+	html_css_sync_select_ctx_free(c);
+	for (i = STYLESHEET_START; i < c->stylesheet_count; i++) {
+		struct html_stylesheet *h = &c->stylesheets[i];
+		bool in_doc;
+
+		pending |= html_css_style_pending(h);
+		/* elements removed or put back since the context was made */
+		if (h->node != NULL) {
+			in_doc = html_css_node_in_document(c, h->node);
+			if (in_doc == h->removed) {
+				h->removed = !in_doc;
+				pending = true;
+			}
+		}
+	}
+	/* during the parse there is no selection context yet: make one
+	 * from the sheets so far */
+	if ((!pending && !c->webos_rebox_pending && c->select_ctx != NULL) ||
+	    c->stylesheets == NULL ||
+	    c->stylesheets[STYLESHEET_BASE].sheet == NULL)
+		return c->select_ctx;
+
+	if (css_select_ctx_create(&ctx) != CSS_OK)
+		return c->select_ctx;
+	*temps = calloc(c->stylesheet_count, sizeof(css_stylesheet *));
+	if (*temps == NULL) {
+		css_select_ctx_destroy(ctx);
+		return c->select_ctx;
+	}
+	for (i = STYLESHEET_BASE; i != c->stylesheet_count; i++) {
+		struct html_stylesheet *h = &c->stylesheets[i];
+		css_stylesheet *sheet = NULL;
+		css_origin origin = CSS_ORIGIN_AUTHOR;
+
+		if (h->unused || !html_css_node_in_document(c, h->node))
+			continue;
+		if (i < STYLESHEET_USER && i != STYLESHEET_ADBLOCK)
+			origin = CSS_ORIGIN_UA;
+		else if (i < STYLESHEET_START)
+			origin = CSS_ORIGIN_USER;
+
+		if (i >= STYLESHEET_START && html_css_style_pending(h)) {
+			dom_string *text = NULL;
+			if (dom_node_get_text_content(h->node, &text) ==
+					DOM_NO_ERR && text != NULL) {
+				sheet = nscss_create_sheet_now(
+					(const uint8_t *) dom_string_data(text),
+					dom_string_byte_length(text),
+					c->encoding, nsurl_access(c->base_url),
+					c->base.quirks);
+				dom_string_unref(text);
+				if (sheet != NULL)
+					(*temps)[n++] = sheet;
+			}
+		} else if (h->sheet != NULL &&
+			   hlcache_handle_get_content(h->sheet) != NULL) {
+			sheet = nscss_get_stylesheet(h->sheet);
+		}
+		if (sheet != NULL)
+			css_select_ctx_append_sheet(ctx, sheet, origin,
+					"screen");
+	}
+	/* kept until the document changes */
+	c->sync_ctx = ctx;
+	c->sync_temps = *temps;
+	c->sync_ntemps = n;
+	c->sync_gen = c->dom_generation;
+	c->sync_nsheets = c->stylesheet_count;
+	*temps = NULL;
+	*ntemps = 0;
+	return ctx;
+}
+
+/* exported function documented in html/css.h */
+void html_css_sync_select_ctx_free(html_content *c)
+{
+	unsigned int i;
+
+	if (c->sync_ctx == NULL)
+		return;
+	css_select_ctx_destroy(c->sync_ctx);
+	for (i = 0; i < c->sync_ntemps; i++)
+		css_stylesheet_destroy(c->sync_temps[i]);
+	free(c->sync_temps);
+	c->sync_ctx = NULL;
+	c->sync_temps = NULL;
+	c->sync_ntemps = 0;
+}
+
+/* exported function documented in html/css.h */
+void html_css_sync_select_ctx_done(html_content *c, css_select_ctx *ctx,
+		css_stylesheet **temps, unsigned int ntemps)
+{
+	unsigned int i;
+
+	if (ctx == c->select_ctx || ctx == c->sync_ctx)
+		return;
+	css_select_ctx_destroy(ctx);
+	for (i = 0; i < ntemps; i++)
+		css_stylesheet_destroy(temps[i]);
+	free(temps);
 }

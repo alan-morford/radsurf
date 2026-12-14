@@ -1,0 +1,90 @@
+# RadSurf
+
+A fast, light web browser for the **HP TouchPad** (webOS 3.0.5 and webOS Community Edition 3.x), built on the [NetSurf](https://www.netsurf-browser.org/) 3.11 engine with a modern JavaScript engine ([QuickJS-ng](https://github.com/quickjs-ng/quickjs)).
+
+**Status: 0.1.0 alpha.** It is usable for everyday browsing and stable in testing, but expect rough edges on some sites. Please report pages that break: use **Report** in the app menu, or open an issue here.
+
+## Why
+
+The TouchPad's built-in browser is from 2011 and can no longer open much of the web. The newer WebKit-based browsers for webOS are heavy on its 1 GB of RAM. RadSurf aims to be:
+
+- **compatible**: modern JavaScript (ES2023, modules, `fetch`, Web Components, IntersectionObserver...) and modern CSS (custom properties, flexbox, grid, `@layer`, `@supports`, `aspect-ratio`, `object-fit`...);
+- **fast**: in a 40-site comparison against the Atlas browser (WPE WebKit) on the same TouchPad, RadSurf finished loading first on 32 sites;
+- **light**: peak memory around 110–210 MB across 40 sites, against 220–490 MB for one page in Atlas;
+- **stable**: no crashes across the full test runs.
+
+## Install
+
+1. Download `com.radsurf.browser_0.1.0_all.ipk` from [Releases](https://github.com/alan-morford/radsurf/releases).
+2. Install it with Preware, WebOS Quick Install, or from a shell on the device:
+
+       luna-send -n 1 palm://com.palm.appinstaller/installNoVerify '{"subscribe":true,"target":"/media/internal/com.radsurf.browser_0.1.0_all.ipk"}'
+
+RadSurf installs as its own app. It does not replace the stock browser or earlier NetSurf test builds.
+
+## Using it
+
+- **Gestures:** tap, drag to scroll (flick for momentum), pinch to zoom, tap and hold to select text. Tap and hold a link to open it in a new card, share it or copy it. Tap and hold an image to save it to Photos or set it as wallpaper.
+- **Toolbar** (styled after the stock browser): back and forward, then the address bar with a lock on HTTPS pages, a reload/stop button and a loading bar. Then Share (bookmark, email the link, add to launcher), New Card, and Bookmarks/History/Downloads.
+- **App menu** (tap *RadSurf* at the top left):
+  - **Reader View** shows the page's article text without the clutter.
+  - **Disable JavaScript on This Site** turns scripts off for just that site.
+  - **Preferences**: search engine, JavaScript, images, ad blocking, Do Not Track, mobile sites, text size, and clearing history, cookies and cache.
+  - **Report** emails the address of a page that does not work well.
+  - **Help**.
+- **Files:** settings, cookies and history live in `/media/internal/.netsurf/`. Downloads go to `/media/internal/downloads`.
+
+## Known limitations (alpha)
+
+- Very script-heavy sites (large React/Next.js apps) can keep the CPU busy for many seconds after the page appears. Scrolling stays responsive during that time, but new content fills in slowly.
+- No audio or video playback, and no Flash.
+- Some layouts are still off: for example, column content on nytimes.com and some web fonts.
+- Text input relies on the webOS on-screen keyboard. Hardware keyboards are lightly tested.
+
+## Building
+
+RadSurf is cross-compiled on Linux (or WSL on Windows) for ARMv7 with the device's own glibc, SDL 1.2 and PDL.
+
+You need:
+- the [Linaro GCC 7.5 arm-linux-gnueabi](https://releases.linaro.org/components/toolchain/binaries/7.5-2019.12/arm-linux-gnueabi/) toolchain, in `~/toolchains/` or set `TC`;
+- the [webOS SDK Redux](https://github.com/webOS-ports) PDK (`webOS-SDK-Redux-0.5.2-Release/pdk` in the repo root, or set `PDK`) and its `palm-package` tool;
+- a TouchPad on USB, with novacom, to pull the device libraries once;
+- host tools: `make`, `gcc`, `perl`, `python3`, `bison`, `flex`, `gperf`, `pkg-config`, host `libpng`, and Python PIL for the icon scripts.
+
+Then:
+
+    scripts/fetch-deps.sh      # third-party source tarballs -> deps/
+    scripts/setup-devroot.sh   # device runtime libraries -> devroot/ (TouchPad attached)
+    scripts/build-deps.sh      # zlib, libpng, libjpeg, OpenSSL 1.1.1, brotli, freetype, libwebp, curl, expat, QuickJS -> stage/
+    scripts/build-nslibs.sh    # NetSurf's libraries -> netsurf-all-3.11/inst-webos/
+    scripts/build-netsurf.sh   # the browser -> netsurf-all-3.11/netsurf/nsfb
+    scripts/stage-hybrid.sh    # the app package -> out/com.radsurf.browser_<version>_all.ipk
+
+Paths and device settings can be overridden in the environment or in `scripts/local.sh` (see `scripts/env.sh` and `scripts/settings.sh`). With more than one webOS device attached, set `NOVACOM_DEVICE` to the TouchPad's nduid (`novacom -l`).
+
+During development, `scripts/quickdeploy.sh [url]` copies a fresh build into the installed app and relaunches it.
+
+## Repository layout
+
+| Path | What |
+|---|---|
+| `netsurf-all-3.11/` | NetSurf 3.11 and its libraries (libcss, libdom, libnsfb...), with RadSurf's changes. The first commit is the unmodified upstream release, so `git diff <first commit> HEAD -- netsurf-all-3.11` shows every change. |
+| `deps/qjs/` | QuickJS-ng 0.10.1, with small changes for NetSurf (same two-commit history). |
+| `webos/hybrid/` | The Enyo 1.0 card app that hosts the engine as a full-card plugin: toolbar menus, preferences, bookmarks/history/downloads panels, help and start page. |
+| `webos/*.py` | Scripts that draw the toolbar icons and panel images (original artwork). |
+| `compat/` | Shims for the device's old glibc. |
+| `scripts/` | Build and packaging. |
+| `tools/` | Device helpers over novacom: run a command, copy files, screenshots, inject input. |
+| `tests/` | JavaScript regression pages (`regress.sh`) and the page-load benchmark (`bench/run.sh`). |
+
+### How it fits together
+
+- **Frontend:** NetSurf's framebuffer frontend runs on libnsfb's SDL surface as a webOS hybrid plugin. The plugin draws straight to the display plane. The Enyo card around it provides the system status bar, app menu and dialogs. Touch handling, the toolbar, pinch zoom, selection, downloads and the scroll-during-script handling are in `netsurf/frontends/framebuffer/` (`gui.c`, `webos*.c`).
+- **JavaScript:** NetSurf's Duktape bindings run on QuickJS-ng through a compatibility layer (`content/handlers/javascript/duktape/duk_qjs.c`). `modern.js` adds the web platform APIs NetSurf lacks, and `ns_web.c` holds the native helpers. Scripts and modules are cached as bytecode.
+- **CSS and layout:** libcss gains custom properties, `@layer`/`@supports`, grid, gap, `aspect-ratio`, `object-fit`, transforms, gradients and shadows. NetSurf's layout gains grid and fuller flexbox, plus re-layout after script DOM changes.
+
+## License
+
+RadSurf is free software under the **GNU General Public License version 2** (see `LICENSE`), like NetSurf. Each component keeps its own license; see `NOTICE`.
+
+RadSurf is an independent project and is not affiliated with or endorsed by the NetSurf developers. Thanks to them for a browser engine small enough to make this possible.

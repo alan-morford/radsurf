@@ -1,0 +1,12 @@
+<!DOCTYPE html><html><body><div id="o"><p id="t">x</p></div><script>
+var d=document.getElementById('o'), t=document.getElementById('t'), r=[];
+r.push('qsaSelf=' + d.querySelectorAll('div').length + ' qsaP=' + d.querySelectorAll('p').length + ' DOMException=' + typeof DOMException);
+function L(where, cap){ return function(e){ r.push(where + (cap?'C':'B') + ':' + e.type + ':' + e.eventPhase + ':' + e.bubbles); }; }
+[['doc',document],['div',d],['tgt',t]].forEach(function(x){ x[1].addEventListener('DOMAttrModified', L(x[0],true), true); x[1].addEventListener('DOMAttrModified', L(x[0],false), false); x[1].addEventListener('click', L(x[0],true), true); x[1].addEventListener('click', L(x[0],false), false);});
+t.setAttribute('data-a','1');
+r.push('--click');
+t.click ? t.click() : t.dispatchEvent(new MouseEvent('click',{bubbles:true}));
+r.push('--custom');
+t.dispatchEvent(new Event('click',{bubbles:true}));
+console.log('EV2 ' + r.join(' | '));
+</script></body></html>

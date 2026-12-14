@@ -1,6 +1,7 @@
 # HTML content handler sources
 
 S_HTML := box_construct.c	\
+	site_js.c		\
 	box_inspect.c		\
 	box_manipulate.c	\
 	box_normalise.c		\
@@ -17,6 +18,7 @@ S_HTML := box_construct.c	\
 	interaction.c		\
 	layout.c		\
 	layout_flex.c		\
+	layout_grid.c		\
 	object.c		\
 	redraw.c		\
 	redraw_border.c		\

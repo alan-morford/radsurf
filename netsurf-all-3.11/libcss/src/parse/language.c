@@ -6,7 +6,10 @@
  */
 
 #include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include <parserutils/utils/stack.h>
 
@@ -14,6 +17,7 @@
 #include "lex/lex.h"
 #include "parse/font_face.h"
 #include "parse/important.h"
+#include "bytecode/opcodes.h"
 #include "parse/language.h"
 #include "parse/mq.h"
 #include "parse/parse.h"
@@ -99,6 +103,9 @@ static css_error parseSelectorList(css_language *c,
 		const parserutils_vector *vector, css_rule *rule);
 
 /* Declaration parsing */
+static css_error parseMaskImage(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx, css_rule *rule,
+		bool shorthand);
 static css_error parseProperty(css_language *c,
 		const css_token *property, const parserutils_vector *vector,
 		int32_t *ctx, css_rule *rule);
@@ -786,6 +793,1216 @@ css_error handleEndBlockContent(css_language *c, const parserutils_vector *vecto
 	return CSS_OK;
 }
 
+/******************************************************************************
+ * CSS custom properties (--name) and var()                                   *
+ *                                                                            *
+ * A light approximation of CSS Variables done at parse time: custom          *
+ * property values are recorded as token lists, and var() references are     *
+ * expanded before the ordinary property parser sees the declaration.        *
+ *                                                                            *
+ * Lookup order: a definition in the same rule, then the document-wide       *
+ * table.  Top-level :root/html/body/ * rules define the table; other rules  *
+ * only add names it does not have yet (so dark-mode and component overrides *
+ * don't clobber the page theme).  No true per-element cascade.              *
+ ******************************************************************************/
+
+#define CSSVAR_MAX 8192
+#define CSSVAR_DEPTH 16
+#define CSSVAR_MAX_TOKENS 4096
+
+typedef struct css_var {
+	lwc_string *name;
+	css_token *toks;
+	int32_t ntoks;
+	bool root;
+	struct css_var *next;
+	struct css_var *hnext;		/* global table hash chain */
+} css_var;
+
+static css_var *cssvar_global;
+/* index of the global table: names are interned, so the string pointer
+ * identifies the name (pages define thousands of custom properties) */
+#define CSSVAR_HASH 2048
+static css_var *cssvar_hash[CSSVAR_HASH];
+
+static inline unsigned cssvar_hash_of(const lwc_string *name)
+{
+	uintptr_t p = (uintptr_t) name;
+	return (unsigned) ((p >> 3) ^ (p >> 14)) & (CSSVAR_HASH - 1);
+}
+
+static css_var *cssvar_find_global(lwc_string *name)
+{
+	css_var *v;
+	for (v = cssvar_hash[cssvar_hash_of(name)]; v != NULL; v = v->hnext)
+		if (v->name == name)
+			return v;
+	return NULL;
+}
+static int cssvar_count;
+static css_var *cssvar_local;		/* definitions in current rule */
+static const css_rule *cssvar_local_rule;
+
+static void cssvar_free_toks(css_token *t, int32_t n)
+{
+	int32_t i;
+	for (i = 0; i < n; i++)
+		if (t[i].idata != NULL)
+			lwc_string_unref(t[i].idata);
+	free(t);
+}
+
+static void cssvar_clear_local(void)
+{
+	while (cssvar_local != NULL) {
+		css_var *v = cssvar_local;
+		cssvar_local = v->next;
+		lwc_string_unref(v->name);
+		cssvar_free_toks(v->toks, v->ntoks);
+		free(v);
+	}
+	cssvar_local_rule = NULL;
+}
+
+static css_var *cssvar_find(css_var *list, lwc_string *name)
+{
+	for (; list != NULL; list = list->next) {
+		bool m = false;
+		if (list->name == name ||
+		    (lwc_string_isequal(list->name, name, &m) ==
+		     lwc_error_ok && m))
+			return list;
+	}
+	return NULL;
+}
+
+static bool cssvar_is_custom(const css_token *t)
+{
+	return t != NULL && t->type == CSS_TOKEN_IDENT && t->idata != NULL &&
+		lwc_string_length(t->idata) > 2 &&
+		lwc_string_data(t->idata)[0] == '-' &&
+		lwc_string_data(t->idata)[1] == '-';
+}
+
+static bool cssvar_is_func(const css_token *t, const char *name)
+{
+	return t != NULL && t->type == CSS_TOKEN_FUNCTION &&
+		t->idata != NULL &&
+		lwc_string_length(t->idata) == strlen(name) &&
+		strncasecmp(lwc_string_data(t->idata), name,
+			    strlen(name)) == 0;
+}
+
+/* Is the rule a top-level :root / html / body / * rule? */
+static bool cssvar_rule_is_root(const css_rule *rule)
+{
+	const css_rule_selector *rs = (const css_rule_selector *) rule;
+	uint32_t i;
+
+	if (rule->type != CSS_RULE_SELECTOR ||
+	    rule->ptype != CSS_RULE_PARENT_STYLESHEET)
+		return false;
+	for (i = 0; i < rule->items; i++) {
+		const css_selector *s = rs->selectors[i];
+		const css_selector_detail *d;
+		const char *el;
+		size_t ell;
+
+		if (s == NULL || s->combinator != NULL)
+			continue;
+		d = &s->data;
+		if (d->type != CSS_SELECTOR_ELEMENT || d->qname.name == NULL)
+			continue;
+		el = lwc_string_data(d->qname.name);
+		ell = lwc_string_length(d->qname.name);
+		if (!((ell == 1 && el[0] == '*') ||
+		      (ell == 4 && strncasecmp(el, "html", 4) == 0) ||
+		      (ell == 4 && strncasecmp(el, "body", 4) == 0)))
+			continue;
+		/* only :root / :host may follow */
+		while (d->next) {
+			d++;
+			if (d->type != CSS_SELECTOR_PSEUDO_CLASS ||
+			    d->qname.name == NULL)
+				break;
+			el = lwc_string_data(d->qname.name);
+			ell = lwc_string_length(d->qname.name);
+			if (!((ell == 4 && strncasecmp(el, "root", 4) == 0) ||
+			      (ell == 4 && strncasecmp(el, "host", 4) == 0)))
+				break;
+		}
+		if (!d->next)
+			return true;
+	}
+	return false;
+}
+
+static bool cssvar_lwc_has(lwc_string *l, const char *word)
+{
+	size_t i, n, wl = strlen(word);
+	const char *d;
+	if (l == NULL)
+		return false;
+	d = lwc_string_data(l);
+	n = lwc_string_length(l);
+	for (i = 0; i + wl <= n; i++)
+		if (strncasecmp(d + i, word, wl) == 0)
+			return true;
+	return false;
+}
+
+/* Selector is for a dark colour scheme (e.g. [data-color-mode=dark],
+ * .dark-theme): skip it, NetSurf shows pages in their light scheme */
+static bool cssvar_rule_is_dark(const css_rule *rule)
+{
+	const css_rule_selector *rs = (const css_rule_selector *) rule;
+	uint32_t i;
+
+	if (rule->type != CSS_RULE_SELECTOR)
+		return false;
+	for (i = 0; i < rule->items; i++) {
+		const css_selector *s;
+		for (s = rs->selectors[i]; s != NULL; s = s->combinator) {
+			const css_selector *ss = s;
+			const css_selector_detail *d = &ss->data;
+			for (;;) {
+				if (cssvar_lwc_has(d->qname.name, "dark") ||
+				    (d->value_type ==
+				     CSS_SELECTOR_DETAIL_VALUE_STRING &&
+				     cssvar_lwc_has(d->value.string, "dark")))
+					return true;
+				if (!d->next)
+					break;
+				d++;
+			}
+		}
+	}
+	return false;
+}
+
+/* Record "--name: tokens" from vector[*ctx ...] */
+static void cssvar_define(const css_rule *rule, const css_token *ident,
+		const parserutils_vector *vector, int32_t *ctx, bool global)
+{
+	const css_token *t;
+	css_token *toks = NULL;
+	int32_t n = 0, cap = 0, end;
+	bool root = cssvar_rule_is_root(rule);
+	css_var *v;
+
+	while ((t = parserutils_vector_iterate(vector, ctx)) != NULL) {
+		if (n == cap) {
+			css_token *nt;
+			cap = cap ? cap * 2 : 16;
+			if (cap > CSSVAR_MAX_TOKENS)
+				break;
+			nt = realloc(toks, cap * sizeof(css_token));
+			if (nt == NULL)
+				break;
+			toks = nt;
+		}
+		toks[n] = *t;
+		toks[n].data.data = NULL;
+		toks[n].data.len = 0;
+		if (toks[n].idata != NULL)
+			lwc_string_ref(toks[n].idata);
+		n++;
+	}
+	/* trim whitespace and "!important" */
+	end = n;
+	while (end > 0 && toks[end - 1].type == CSS_TOKEN_S)
+		end--;
+	if (end >= 2 && toks[end - 1].type == CSS_TOKEN_IDENT &&
+	    tokenIsChar(&toks[end - 2], '!')) {
+		end -= 2;
+		while (end > 0 && toks[end - 1].type == CSS_TOKEN_S)
+			end--;
+	}
+	{
+		int32_t i;
+		for (i = end; i < n; i++)
+			if (toks[i].idata != NULL)
+				lwc_string_unref(toks[i].idata);
+		n = end;
+	}
+
+	/* rule-local copy, for var() later in the same block */
+	if (cssvar_local_rule != rule)
+		cssvar_clear_local();
+	cssvar_local_rule = rule;
+	v = calloc(1, sizeof(*v));
+	if (v != NULL) {
+		int32_t i;
+		v->name = lwc_string_ref(ident->idata);
+		v->toks = malloc((n ? n : 1) * sizeof(css_token));
+		if (v->toks != NULL) {
+			memcpy(v->toks, toks, n * sizeof(css_token));
+			for (i = 0; i < n; i++)
+				if (v->toks[i].idata != NULL)
+					lwc_string_ref(v->toks[i].idata);
+			v->ntoks = n;
+			v->next = cssvar_local;
+			cssvar_local = v;
+		} else {
+			lwc_string_unref(v->name);
+			free(v);
+		}
+	}
+
+	/* document-wide table */
+	if (!global) {
+		cssvar_free_toks(toks, n);
+		return;
+	}
+	if (cssvar_rule_is_dark(rule)) {
+		cssvar_free_toks(toks, n);
+		return;
+	}
+	v = cssvar_find_global(ident->idata);
+	if (v != NULL) {
+		if (root || !v->root) {
+			if (!root && v != NULL) {
+				/* first non-root definition wins */
+				cssvar_free_toks(toks, n);
+				return;
+			}
+			cssvar_free_toks(v->toks, v->ntoks);
+			v->toks = toks;
+			v->ntoks = n;
+			v->root = root;
+			return;
+		}
+		cssvar_free_toks(toks, n);
+		return;
+	}
+	if (cssvar_count >= CSSVAR_MAX) {
+		cssvar_free_toks(toks, n);
+		return;
+	}
+	v = calloc(1, sizeof(*v));
+	if (v == NULL) {
+		cssvar_free_toks(toks, n);
+		return;
+	}
+	v->name = lwc_string_ref(ident->idata);
+	v->toks = toks;
+	v->ntoks = n;
+	v->root = root;
+	v->next = cssvar_global;
+	cssvar_global = v;
+	{
+		unsigned h = cssvar_hash_of(v->name);
+		v->hnext = cssvar_hash[h];
+		cssvar_hash[h] = v;
+	}
+	cssvar_count++;
+}
+
+/* index just past the ')' matching the function/paren opened before i */
+static int32_t cssvar_close(const css_token *const *t, int32_t i, int32_t n)
+{
+	int depth = 1;
+	for (; i < n; i++) {
+		if (t[i]->type == CSS_TOKEN_FUNCTION || tokenIsChar(t[i], '('))
+			depth++;
+		else if (tokenIsChar(t[i], ')') && --depth == 0)
+			return i;
+	}
+	return -1;
+}
+
+static bool cssvar_expand(const css_token *const *t, int32_t n,
+		parserutils_vector *out, int depth, int32_t *budget);
+
+static bool cssvar_is_initial(const css_var *v)
+{
+	return v->ntoks == 1 && v->toks[0].type == CSS_TOKEN_IDENT &&
+		v->toks[0].idata != NULL &&
+		lwc_string_length(v->toks[0].idata) == 7 &&
+		strncasecmp(lwc_string_data(v->toks[0].idata), "initial", 7) == 0;
+}
+
+static void cssvar_truncate(parserutils_vector *out, size_t mark)
+{
+	size_t len = 0;
+	parserutils_vector_get_length(out, &len);
+	while (len-- > mark)
+		parserutils_vector_remove_last(out);
+}
+
+static const css_var *cssvar_active[CSSVAR_DEPTH + 2];
+static int cssvar_nactive;
+
+static bool cssvar_is_active(const css_var *v)
+{
+	int i;
+	for (i = 0; i < cssvar_nactive; i++)
+		if (cssvar_active[i] == v)
+			return true;
+	return false;
+}
+
+static bool cssvar_expand_var(const css_var *v, parserutils_vector *out,
+		int depth, int32_t *budget)
+{
+	const css_token **p;
+	int32_t i;
+	bool ok;
+	if (v->ntoks == 0)
+		return true;
+	if (cssvar_nactive > CSSVAR_DEPTH)
+		return false;
+	p = malloc(v->ntoks * sizeof(*p));
+	if (p == NULL)
+		return false;
+	for (i = 0; i < v->ntoks; i++)
+		p[i] = &v->toks[i];
+	cssvar_active[cssvar_nactive++] = v;
+	ok = cssvar_expand(p, v->ntoks, out, depth + 1, budget);
+	cssvar_nactive--;
+	free(p);
+	return ok;
+}
+
+static bool cssvar_expand(const css_token *const *t, int32_t n,
+		parserutils_vector *out, int depth, int32_t *budget)
+{
+	int32_t i;
+
+	if (depth > CSSVAR_DEPTH)
+		return false;
+	for (i = 0; i < n; i++) {
+		if (cssvar_is_func(t[i], "var")) {
+			int32_t j = i + 1, close, fb = -1;
+			const css_token *name;
+			const css_var *v;
+
+			close = cssvar_close(t, j, n);
+			if (close < 0)
+				return false;
+			while (j < close && t[j]->type == CSS_TOKEN_S)
+				j++;
+			name = j < close ? t[j] : NULL;
+			if (!cssvar_is_custom(name))
+				return false;
+			for (j++; j < close; j++) {
+				if (tokenIsChar(t[j], ',')) {
+					fb = j + 1;
+					break;
+				}
+			}
+			v = cssvar_find(cssvar_local, name->idata);
+			if (v == NULL || cssvar_is_active(v))
+				v = cssvar_find_global(name->idata);
+			/* a reference cycle makes the variable invalid */
+			if (v != NULL && cssvar_is_active(v))
+				v = NULL;
+			{
+				/* a value of just "initial" is the guaranteed-invalid
+				 * value; a value that cannot be substituted is
+				 * invalid too: both fall back, as in browsers (the
+				 * light-dark() polyfill relies on this) */
+				bool ok = false;
+				size_t mark = 0;
+				parserutils_vector_get_length(out, &mark);
+				if (v != NULL && cssvar_is_initial(v)) {
+					ok = false;
+				} else if (v != NULL && v->ntoks > 0) {
+					ok = cssvar_expand_var(v, out, depth, budget);
+					if (!ok)
+						cssvar_truncate(out, mark);
+				} else if (v != NULL) {
+					ok = true;	/* empty value */
+				}
+				if (!ok) {
+					if (fb < 0)
+						return false;	/* no fallback */
+					while (fb < close && t[fb]->type == CSS_TOKEN_S)
+						fb++;
+					if (!cssvar_expand(t + fb, close - fb, out,
+							   depth + 1, budget))
+						return false;
+				}
+			}
+			i = close;
+		} else {
+			if (--(*budget) < 0)
+				return false;
+			if (parserutils_vector_append(out, (void *) t[i]) !=
+			    PARSERUTILS_OK)
+				return false;
+		}
+	}
+	return true;
+}
+
+/* Does the rest of the declaration use var()? */
+static bool cssvar_uses_var(const parserutils_vector *vector, int32_t ctx)
+{
+	const css_token *t;
+	while ((t = parserutils_vector_iterate(vector, &ctx)) != NULL)
+		if (cssvar_is_func(t, "var"))
+			return true;
+	return false;
+}
+
+static css_error parsePropertyCalc(css_language *c, const css_token *ident,
+		const parserutils_vector *vector, int32_t *ctx, css_rule *rule);
+
+/* see select/vars.c: parse "name: toks" in sheet's context */
+css_error css__parse_var_value(css_stylesheet *sheet, lwc_string *name,
+		const css_vtok *toks, int32_t ntoks, css_style **style)
+{
+	css_language c;
+	parserutils_vector *vec = NULL;
+	css_rule *r = NULL;
+	css_token ident;
+	int32_t i, ctx = 0;
+	css_error error;
+
+	*style = NULL;
+	memset(&c, 0, sizeof(c));
+	c.sheet = sheet;
+	c.strings = sheet->propstrings;
+	c.state = HAD_RULE;
+
+	/* an empty var() leaves whitespace at either end: drop it */
+	while (ntoks > 0 && toks[0].type == CSS_TOKEN_S) {
+		toks++;
+		ntoks--;
+	}
+	while (ntoks > 0 && toks[ntoks - 1].type == CSS_TOKEN_S)
+		ntoks--;
+
+	if (parserutils_vector_create(sizeof(css_token), ntoks + 1, &vec) !=
+			PARSERUTILS_OK)
+		return CSS_NOMEM;
+	for (i = 0; i < ntoks; i++) {
+		css_token t;
+		memset(&t, 0, sizeof(t));
+		t.type = toks[i].type;
+		t.idata = toks[i].idata;
+		if (parserutils_vector_append(vec, &t) != PARSERUTILS_OK) {
+			parserutils_vector_destroy(vec);
+			return CSS_NOMEM;
+		}
+	}
+	memset(&ident, 0, sizeof(ident));
+	ident.type = CSS_TOKEN_IDENT;
+	ident.idata = name;
+
+	error = css__stylesheet_rule_create(sheet, CSS_RULE_SELECTOR, &r);
+	if (error == CSS_OK)
+		error = parsePropertyCalc(&c, &ident, vec, &ctx, r);
+	if (error == CSS_OK) {
+		css_rule_selector *rs = (css_rule_selector *) r;
+		*style = rs->style;
+		rs->style = NULL;
+		if (*style == NULL)
+			error = CSS_INVALID;
+	}
+	if (r != NULL)
+		css__stylesheet_rule_destroy(sheet, r);
+	parserutils_vector_destroy(vec);
+	return error;
+}
+
+static void cssvar_blob_free(css_varblob *b)
+{
+	int32_t i;
+	if (b == NULL)
+		return;
+	if (b->name != NULL)
+		lwc_string_unref(b->name);
+	for (i = 0; i < b->ntoks; i++)
+		if (b->toks[i].idata != NULL)
+			lwc_string_unref(b->toks[i].idata);
+	free(b->toks);
+	free(b->longhands);
+	free(b);
+}
+
+/* record a declaration using var() (custom == false) or a custom property
+ * definition as tokens, for the cascade to resolve per element */
+static css_error cssvar_emit(css_language *c, css_rule *rule,
+		const css_token *ident, const parserutils_vector *vector,
+		int32_t ctx, bool custom)
+{
+	const css_token *t;
+	const css_token **pt = NULL;
+	css_vtok *toks = NULL;
+	int32_t n = 0, cap = 0, end, start, i, found;
+	bool important = false;
+	css_varblob *b = NULL;
+	css_style *style = NULL;
+	uint32_t idx, hash;
+	css_error error;
+
+	while ((t = parserutils_vector_iterate(vector, &ctx)) != NULL) {
+		if (n == cap) {
+			const css_token **np;
+			cap = cap ? cap * 2 : 16;
+			if (cap > CSSVAR_MAX_TOKENS * 2) {
+				free(pt);
+				return CSS_INVALID;
+			}
+			np = realloc(pt, cap * sizeof(*pt));
+			if (np == NULL) {
+				free(pt);
+				return CSS_NOMEM;
+			}
+			pt = np;
+		}
+		pt[n++] = t;
+	}
+
+	/* trim whitespace and "!important" */
+	end = n;
+	while (end > 0 && pt[end - 1]->type == CSS_TOKEN_S)
+		end--;
+	if (end >= 2 && pt[end - 1]->type == CSS_TOKEN_IDENT &&
+	    lwc_string_length(pt[end - 1]->idata) == 9 &&
+	    strncasecmp(lwc_string_data(pt[end - 1]->idata),
+			"important", 9) == 0) {
+		int32_t bang = end - 2;
+		while (bang > 0 && pt[bang]->type == CSS_TOKEN_S)
+			bang--;
+		if (tokenIsChar(pt[bang], '!')) {
+			important = true;
+			end = bang;
+			while (end > 0 && pt[end - 1]->type == CSS_TOKEN_S)
+				end--;
+		}
+	}
+	start = 0;
+	while (start < end && pt[start]->type == CSS_TOKEN_S)
+		start++;
+	n = end - start;
+	if (!custom && n == 0) {
+		free(pt);
+		return CSS_INVALID;
+	}
+
+	toks = malloc((n ? n : 1) * sizeof(css_vtok));
+	if (toks == NULL) {
+		free(pt);
+		return CSS_NOMEM;
+	}
+	hash = 2166136261u ^ (uint32_t) (uintptr_t) ident->idata;
+	for (i = 0; i < n; i++) {
+		toks[i].type = pt[start + i]->type;
+		toks[i].idata = pt[start + i]->idata;
+		hash = (hash ^ toks[i].type) * 16777619u;
+		hash = (hash ^ (uint32_t) (uintptr_t) toks[i].idata) *
+				16777619u;
+	}
+	free(pt);
+
+	/* the same declaration seen before in this sheet: share it */
+	found = css__stylesheet_varblob_find(c->sheet, ident->idata, toks, n,
+			hash);
+	if (found >= 0) {
+		free(toks);
+		idx = (uint32_t) found;
+		goto emit;
+	}
+
+	for (i = 0; i < n; i++)
+		if (toks[i].idata != NULL)
+			lwc_string_ref(toks[i].idata);
+	b = calloc(1, sizeof(*b));
+	if (b == NULL) {
+		for (i = 0; i < n; i++)
+			if (toks[i].idata != NULL)
+				lwc_string_unref(toks[i].idata);
+		free(toks);
+		return CSS_NOMEM;
+	}
+	b->sheet = c->sheet;
+	b->name = lwc_string_ref(ident->idata);
+	b->toks = toks;
+	b->ntoks = n;
+	b->hash = hash;
+
+	if (!custom) {
+		/* the longhands it sets: those of "name: initial" */
+		css_vtok init;
+		uint32_t u;
+
+		init.type = CSS_TOKEN_IDENT;
+		init.idata = c->strings[INITIAL];
+		if (css__parse_var_value(c->sheet, ident->idata, &init, 1,
+				&style) != CSS_OK || style == NULL)
+			goto invalid;
+		b->longhands = malloc((style->used ? style->used : 1) *
+				sizeof(uint16_t));
+		if (b->longhands == NULL)
+			goto invalid;
+		for (u = 0; u < style->used; u++) {
+			css_code_t opv = style->bytecode[u];
+			uint16_t op = getOpcode(opv), k;
+			if (getFlagValue(opv) != FLAG_VALUE_INITIAL ||
+			    op == CSS_PROP_X_VARDECL || op == CSS_PROP_X_CUSTOM)
+				goto invalid;
+			for (k = 0; k < b->nlong; k++)
+				if (b->longhands[k] == op)
+					break;
+			if (k == b->nlong)
+				b->longhands[b->nlong++] = op;
+		}
+		css__stylesheet_style_destroy(style);
+		style = NULL;
+		if (b->nlong == 0)
+			goto invalid;
+	}
+
+	error = css__stylesheet_varblob_add(c->sheet, b, &idx);
+	if (error != CSS_OK) {
+		cssvar_blob_free(b);
+		return error;
+	}
+	/* the sheet owns the blob now */
+
+emit:
+	error = css__stylesheet_style_create(c->sheet, &style);
+	if (error != CSS_OK)
+		return error;
+	error = css__stylesheet_style_appendOPV(style, custom ?
+			CSS_PROP_X_CUSTOM : CSS_PROP_X_VARDECL,
+			important ? FLAG_IMPORTANT : 0, 0);
+	if (error == CSS_OK)
+		error = css__stylesheet_style_append(style, idx);
+	if (error == CSS_OK)
+		error = css__stylesheet_rule_append_style(c->sheet, rule,
+				style);
+	else
+		css__stylesheet_style_destroy(style);
+	return error;
+
+invalid:
+	if (style != NULL)
+		css__stylesheet_style_destroy(style);
+	cssvar_blob_free(b);
+	return CSS_INVALID;
+}
+
+static css_error cssvar_parse_property(css_language *c,
+		const css_token *ident, const parserutils_vector *vector,
+		int32_t *ctx, css_rule *rule)
+{
+	parserutils_vector *out = NULL;
+	const css_token **toks = NULL;
+	const css_token *t;
+	int32_t n = 0, cap = 0, nctx = 0, budget = CSSVAR_MAX_TOKENS;
+	css_error error = CSS_INVALID;
+
+	while ((t = parserutils_vector_iterate(vector, ctx)) != NULL) {
+		if (n == cap) {
+			const css_token **nt;
+			cap = cap ? cap * 2 : 32;
+			nt = realloc(toks, cap * sizeof(*toks));
+			if (nt == NULL) {
+				free(toks);
+				return CSS_NOMEM;
+			}
+			toks = nt;
+		}
+		toks[n++] = t;
+	}
+	if (parserutils_vector_create(sizeof(css_token), 32, &out) !=
+	    PARSERUTILS_OK) {
+		free(toks);
+		return CSS_NOMEM;
+	}
+	if (cssvar_expand(toks, n, out, 0, &budget))
+		error = parsePropertyCalc(c, ident, out, &nctx, rule);
+	parserutils_vector_destroy(out);
+	free(toks);
+	return error;
+}
+
+/******************************************************************************
+ * calc(), min(), max(), clamp()                                              *
+ *                                                                            *
+ * The selection engine has no notion of a computed expression, so these are *
+ * folded at parse time into one plain value.  A sum of a single unit (and   *
+ * plain px, converted at 16px/em, 1vw = 10.24px, ...) stays in that unit, so *
+ * calc(1rem + 4px) is exactly 1.25rem.  A sum of several relative units is  *
+ * folded with those nominal ratios -- into % when there is a percentage,    *
+ * taking 1% of the containing block as 10.24px -- which is an               *
+ * approximation, but close for the usual calc(100% - 2em).  min()/max()     *
+ * compare with the same ratios and keep the winning argument whole.         *
+ ******************************************************************************/
+
+enum { CALC_PX, CALC_EM, CALC_REM, CALC_EX, CALC_CH, CALC_PCT, CALC_VW,
+	CALC_VH, CALC_VMIN, CALC_VMAX, CALC_DEG, CALC_S, CALC_NCLS };
+
+static const char *const calc_unit[CALC_NCLS] = { "px", "em", "rem", "ex",
+	"ch", "%", "vw", "vh", "vmin", "vmax", "deg", "s" };
+/* nominal size of each unit in px (deg and s: never mixed with lengths) */
+static const double calc_px[CALC_NCLS] = { 1, 16, 16, 8, 8, 10.24, 10.24,
+	7.68, 7.68, 10.24, 1, 1 };
+
+typedef struct calc_val {
+	double v[CALC_NCLS];
+	bool num;		/* a plain number */
+	double n;
+} calc_val;
+
+typedef struct calc_ctx {
+	const css_token *const *t;
+	int32_t i, n;
+	int depth;
+} calc_ctx;
+
+static bool calc_sum(calc_ctx *x, calc_val *out);
+
+static void calc_skip_ws(calc_ctx *x)
+{
+	while (x->i < x->n && x->t[x->i]->type == CSS_TOKEN_S)
+		x->i++;
+}
+
+static bool calc_unit_class(const char *u, size_t len, int *cls,
+		double *mul)
+{
+	static const struct { const char *u; int cls; double mul; } units[] = {
+		{ "px", CALC_PX, 1 }, { "em", CALC_EM, 1 },
+		{ "rem", CALC_REM, 1 }, { "ex", CALC_EX, 1 },
+		{ "ch", CALC_CH, 1 }, { "vw", CALC_VW, 1 },
+		{ "vh", CALC_VH, 1 }, { "vmin", CALC_VMIN, 1 },
+		{ "vmax", CALC_VMAX, 1 }, { "dvw", CALC_VW, 1 },
+		{ "svw", CALC_VW, 1 }, { "lvw", CALC_VW, 1 },
+		{ "dvh", CALC_VH, 1 }, { "svh", CALC_VH, 1 },
+		{ "lvh", CALC_VH, 1 }, { "pt", CALC_PX, 96.0 / 72 },
+		{ "pc", CALC_PX, 16 }, { "in", CALC_PX, 96 },
+		{ "cm", CALC_PX, 96 / 2.54 }, { "mm", CALC_PX, 96 / 25.4 },
+		{ "q", CALC_PX, 96 / 101.6 }, { "deg", CALC_DEG, 1 },
+		{ "rad", CALC_DEG, 57.29577951308232 },
+		{ "grad", CALC_DEG, 0.9 }, { "turn", CALC_DEG, 360 },
+		{ "s", CALC_S, 1 }, { "ms", CALC_S, 0.001 },
+	};
+	size_t k;
+	for (k = 0; k < sizeof(units) / sizeof(units[0]); k++) {
+		if (strlen(units[k].u) == len &&
+		    strncasecmp(units[k].u, u, len) == 0) {
+			*cls = units[k].cls;
+			*mul = units[k].mul;
+			return true;
+		}
+	}
+	return false;
+}
+
+/* a NUMBER, PERCENTAGE or DIMENSION token */
+static bool calc_token_value(const css_token *t, calc_val *out)
+{
+	const char *d = lwc_string_data(t->idata);
+	size_t len = lwc_string_length(t->idata);
+	char buf[64], *end;
+	double v;
+	int cls;
+	double mul;
+
+	if (len >= sizeof(buf))
+		return false;
+	memcpy(buf, d, len);
+	buf[len] = '\0';
+	v = strtod(buf, &end);
+	if (end == buf)
+		return false;
+	memset(out, 0, sizeof(*out));
+	if (t->type == CSS_TOKEN_NUMBER) {
+		if (*end != '\0')
+			return false;
+		out->num = true;
+		out->n = v;
+	} else if (t->type == CSS_TOKEN_PERCENTAGE) {
+		out->v[CALC_PCT] = v;
+	} else {
+		if (!calc_unit_class(end, strlen(end), &cls, &mul))
+			return false;
+		out->v[cls] = v * mul;
+	}
+	return true;
+}
+
+static double calc_guess_px(const calc_val *a)
+{
+	double px = 0;
+	int k;
+	if (a->num)
+		return a->n;
+	for (k = 0; k < CALC_NCLS; k++)
+		px += a->v[k] * calc_px[k];
+	return px;
+}
+
+static bool calc_compatible(const calc_val *a, const calc_val *b)
+{
+	int k;
+	if (a->num || b->num)
+		return a->num == b->num;
+	for (k = CALC_DEG; k < CALC_NCLS; k++)
+		if ((a->v[k] != 0) != (b->v[k] != 0))
+			return false;
+	return true;
+}
+
+/* min()/max()/clamp(): comma separated sums */
+static bool calc_minmax(calc_ctx *x, int kind, calc_val *out)
+{
+	calc_val arg[3];
+	int na = 0, k;
+
+	for (;;) {
+		if (na == 3 || !calc_sum(x, &arg[na]))
+			return false;
+		na++;
+		calc_skip_ws(x);
+		if (x->i < x->n && tokenIsChar(x->t[x->i], ',')) {
+			x->i++;
+			continue;
+		}
+		break;
+	}
+	if (x->i >= x->n || !tokenIsChar(x->t[x->i], ')'))
+		return false;
+	x->i++;
+	if ((kind == 2 && na != 3) || (kind != 2 && na < 1))
+		return false;
+	for (k = 1; k < na; k++)
+		if (!calc_compatible(&arg[0], &arg[k]))
+			return false;
+
+	if (kind == 2) {	/* clamp(lo, v, hi) = max(lo, min(v, hi)) */
+		const calc_val *v = &arg[1];
+		if (calc_guess_px(&arg[2]) < calc_guess_px(v))
+			v = &arg[2];
+		if (calc_guess_px(&arg[0]) > calc_guess_px(v))
+			v = &arg[0];
+		*out = *v;
+		return true;
+	}
+	*out = arg[0];
+	for (k = 1; k < na; k++) {
+		double a = calc_guess_px(out), b = calc_guess_px(&arg[k]);
+		if (kind == 0 ? b < a : b > a)
+			*out = arg[k];
+	}
+	return true;
+}
+
+static bool calc_lwc_is(const css_token *t, const char *s)
+{
+	return t->idata != NULL && lwc_string_length(t->idata) == strlen(s) &&
+		strncasecmp(lwc_string_data(t->idata), s, strlen(s)) == 0;
+}
+
+static bool calc_term(calc_ctx *x, calc_val *out)
+{
+	const css_token *t;
+
+	calc_skip_ws(x);
+	if (x->i >= x->n || ++x->depth > 32)
+		return false;
+	t = x->t[x->i++];
+
+	if (t->type == CSS_TOKEN_NUMBER || t->type == CSS_TOKEN_PERCENTAGE ||
+	    t->type == CSS_TOKEN_DIMENSION) {
+		x->depth--;
+		return calc_token_value(t, out);
+	}
+	if (t->type == CSS_TOKEN_IDENT) {
+		memset(out, 0, sizeof(*out));
+		out->num = true;
+		x->depth--;
+		if (calc_lwc_is(t, "pi")) {
+			out->n = 3.141592653589793;
+			return true;
+		}
+		if (calc_lwc_is(t, "e")) {
+			out->n = 2.718281828459045;
+			return true;
+		}
+		return false;
+	}
+	if (tokenIsChar(t, '(') || cssvar_is_func(t, "calc") ||
+	    cssvar_is_func(t, "-webkit-calc") || cssvar_is_func(t, "-moz-calc")) {
+		if (!calc_sum(x, out))
+			return false;
+		calc_skip_ws(x);
+		if (x->i >= x->n || !tokenIsChar(x->t[x->i], ')'))
+			return false;
+		x->i++;
+		x->depth--;
+		return true;
+	}
+	if (cssvar_is_func(t, "min") || cssvar_is_func(t, "max") ||
+	    cssvar_is_func(t, "clamp")) {
+		int kind = cssvar_is_func(t, "min") ? 0 :
+			cssvar_is_func(t, "max") ? 1 : 2;
+		x->depth--;
+		return calc_minmax(x, kind, out);
+	}
+	return false;
+}
+
+static bool calc_product(calc_ctx *x, calc_val *out)
+{
+	calc_val b;
+	int k;
+
+	if (!calc_term(x, out))
+		return false;
+	for (;;) {
+		int32_t save = x->i;
+		bool mul;
+		calc_skip_ws(x);
+		if (x->i < x->n && tokenIsChar(x->t[x->i], '*'))
+			mul = true;
+		else if (x->i < x->n && tokenIsChar(x->t[x->i], '/'))
+			mul = false;
+		else {
+			x->i = save;
+			return true;
+		}
+		x->i++;
+		if (!calc_term(x, &b))
+			return false;
+		if (mul) {
+			if (out->num) {
+				double n = out->n;
+				*out = b;
+				if (b.num) {
+					out->n *= n;
+				} else {
+					for (k = 0; k < CALC_NCLS; k++)
+						out->v[k] *= n;
+				}
+			} else if (b.num) {
+				for (k = 0; k < CALC_NCLS; k++)
+					out->v[k] *= b.n;
+			} else {
+				return false;	/* length * length */
+			}
+		} else {
+			if (!b.num || b.n == 0)
+				return false;
+			if (out->num)
+				out->n /= b.n;
+			else
+				for (k = 0; k < CALC_NCLS; k++)
+					out->v[k] /= b.n;
+		}
+	}
+}
+
+static bool calc_sum(calc_ctx *x, calc_val *out)
+{
+	calc_val b;
+	int k;
+
+	if (!calc_product(x, out))
+		return false;
+	for (;;) {
+		int32_t save = x->i;
+		double sign;
+		const css_token *t;
+		calc_skip_ws(x);
+		if (x->i >= x->n)
+			return true;
+		t = x->t[x->i];
+		if (tokenIsChar(t, '+')) {
+			sign = 1;
+			x->i++;
+		} else if (tokenIsChar(t, '-')) {
+			sign = -1;
+			x->i++;
+		} else if ((t->type == CSS_TOKEN_DIMENSION ||
+			    t->type == CSS_TOKEN_NUMBER ||
+			    t->type == CSS_TOKEN_PERCENTAGE) &&
+			   (lwc_string_data(t->idata)[0] == '-' ||
+			    lwc_string_data(t->idata)[0] == '+')) {
+			sign = 1;	/* "1rem -4px": lenient */
+		} else {
+			x->i = save;
+			return true;
+		}
+		if (!calc_product(x, &b))
+			return false;
+		if (out->num != b.num) {
+			/* 0 + length is common in generated CSS */
+			if (out->num && out->n == 0) {
+				*out = b;
+				if (sign < 0)
+					for (k = 0; k < CALC_NCLS; k++)
+						out->v[k] = -out->v[k];
+				continue;
+			}
+			if (b.num && b.n == 0)
+				continue;
+			return false;
+		}
+		if (out->num)
+			out->n += sign * b.n;
+		else
+			for (k = 0; k < CALC_NCLS; k++)
+				out->v[k] += sign * b.v[k];
+	}
+}
+
+/* one token for an evaluated expression; *tok's idata is a new reference */
+static bool calc_make_token(const calc_val *a, css_token *tok)
+{
+	char buf[64];
+	int k, used = 0, only = -1;
+	double v;
+
+	memset(tok, 0, sizeof(*tok));
+	if (a->num) {
+		tok->type = CSS_TOKEN_NUMBER;
+		snprintf(buf, sizeof(buf), "%.4f", a->n);
+	} else {
+		calc_val r = *a;
+		for (k = 0; k < CALC_NCLS; k++)
+			if (r.v[k] != 0 && k != CALC_PX) {
+				used++;
+				only = k;
+			}
+		if (used == 0) {
+			only = r.v[CALC_DEG] != 0 ? CALC_DEG : CALC_PX;
+			v = r.v[CALC_PX];
+		} else if (used == 1) {
+			/* fold px into the single relative unit */
+			v = r.v[only] + r.v[CALC_PX] / calc_px[only];
+		} else {
+			if (r.v[CALC_DEG] != 0 || r.v[CALC_S] != 0)
+				return false;
+			only = r.v[CALC_PCT] != 0 ? CALC_PCT : CALC_PX;
+			v = calc_guess_px(&r) / calc_px[only];
+		}
+		tok->type = only == CALC_PCT ? CSS_TOKEN_PERCENTAGE :
+			CSS_TOKEN_DIMENSION;
+		snprintf(buf, sizeof(buf), "%.4f%s", v,
+			 only == CALC_PCT ? "" : calc_unit[only]);
+	}
+	/* trim "12.5000px" to "12.5px" */
+	{
+		char *dot = strchr(buf, '.'), *p, *u;
+		if (dot != NULL) {
+			for (u = dot + 1; *u >= '0' && *u <= '9'; u++)
+				;
+			p = u;
+			while (p > dot + 1 && p[-1] == '0')
+				p--;
+			if (p == dot + 1)
+				p = dot;
+			memmove(p, u, strlen(u) + 1);
+		}
+		if (strncmp(buf, "-0", 3) == 0 || (strncmp(buf, "-0", 2) == 0 &&
+				!(buf[2] >= '0' && buf[2] <= '9') &&
+				buf[2] != '.'))
+			memmove(buf, buf + 1, strlen(buf));
+	}
+	return lwc_intern_string(buf, strlen(buf), &tok->idata) ==
+		lwc_error_ok;
+}
+
+static bool calc_is_start(const css_token *t)
+{
+	return cssvar_is_func(t, "calc") || cssvar_is_func(t, "-webkit-calc") ||
+		cssvar_is_func(t, "-moz-calc") || cssvar_is_func(t, "min") ||
+		cssvar_is_func(t, "max") || cssvar_is_func(t, "clamp");
+}
+
+static bool calc_uses_calc(const parserutils_vector *vector, int32_t ctx)
+{
+	const css_token *t;
+	while ((t = parserutils_vector_iterate(vector, &ctx)) != NULL)
+		if (calc_is_start(t))
+			return true;
+	return false;
+}
+
+/* parseProperty, with every calc()/min()/max()/clamp() folded first */
+static css_error parsePropertyCalc(css_language *c, const css_token *ident,
+		const parserutils_vector *vector, int32_t *ctx, css_rule *rule)
+{
+	parserutils_vector *out = NULL;
+	const css_token **toks = NULL;
+	const css_token *t;
+	lwc_string **made = NULL;
+	int32_t n = 0, cap = 0, i, nmade = 0, nctx = 0;
+	css_error error = CSS_INVALID;
+
+	if (!calc_uses_calc(vector, *ctx))
+		return parseProperty(c, ident, vector, ctx, rule);
+
+	while ((t = parserutils_vector_iterate(vector, ctx)) != NULL) {
+		if (n == cap) {
+			const css_token **nt;
+			cap = cap ? cap * 2 : 32;
+			nt = realloc(toks, cap * sizeof(*toks));
+			if (nt == NULL) {
+				free(toks);
+				return CSS_NOMEM;
+			}
+			toks = nt;
+		}
+		toks[n++] = t;
+	}
+	made = malloc((n ? n : 1) * sizeof(*made));
+	if (made == NULL ||
+	    parserutils_vector_create(sizeof(css_token), 32, &out) !=
+	    PARSERUTILS_OK) {
+		free(made);
+		free(toks);
+		return CSS_NOMEM;
+	}
+	for (i = 0; i < n; i++) {
+		if (calc_is_start(toks[i])) {
+			calc_ctx x = { toks, i, n, 0 };
+			calc_val v;
+			css_token tok;
+			bool ok;
+
+			if (cssvar_is_func(toks[i], "min") ||
+			    cssvar_is_func(toks[i], "max") ||
+			    cssvar_is_func(toks[i], "clamp")) {
+				ok = calc_term(&x, &v);
+			} else {
+				x.i = i + 1;
+				ok = calc_sum(&x, &v);
+				calc_skip_ws(&x);
+				ok = ok && x.i < n &&
+					tokenIsChar(toks[x.i], ')');
+				x.i++;
+			}
+			if (!ok || !calc_make_token(&v, &tok))
+				goto done;
+			tok.line = toks[i]->line;
+			tok.col = toks[i]->col;
+			made[nmade++] = tok.idata;
+			if (parserutils_vector_append(out, &tok) !=
+			    PARSERUTILS_OK)
+				goto done;
+			i = x.i - 1;
+		} else if (parserutils_vector_append(out, (void *) toks[i]) !=
+			   PARSERUTILS_OK) {
+			goto done;
+		}
+	}
+	error = parseProperty(c, ident, out, &nctx, rule);
+done:
+	parserutils_vector_destroy(out);
+	for (i = 0; i < nmade; i++)
+		lwc_string_unref(made[i]);
+	free(made);
+	free(toks);
+	return error;
+}
+
 css_error handleDeclaration(css_language *c, const parserutils_vector *vector)
 {
 	css_error error;
@@ -829,12 +2046,31 @@ css_error handleDeclaration(css_language *c, const parserutils_vector *vector)
 
 	consumeWhitespace(vector, &ctx);
 
+	if (rule->type == CSS_RULE_SELECTOR && cssvar_is_custom(ident)) {
+		int32_t vctx = ctx;
+		/* rule-local copy, for the parse-time fallback below */
+		cssvar_define(rule, ident, vector, &ctx, false);
+		return cssvar_emit(c, rule, ident, vector, vctx, true);
+	}
+
 	if (rule->type == CSS_RULE_FONT_FACE) {
 		css_rule_font_face * ff_rule = (css_rule_font_face *) rule;
 		error = css__parse_font_descriptor(
 				c, ident, vector, &ctx, ff_rule);
+	} else if (cssvar_uses_var(vector, ctx)) {
+		/* resolved per element when cascading */
+		if (rule->type == CSS_RULE_SELECTOR) {
+			error = cssvar_emit(c, rule, ident, vector, ctx, false);
+			if (error != CSS_INVALID)
+				return error;
+		}
+		/* a property whose var()s the cascade can't take (or not in
+		 * a style rule): expand them from the parse-time table */
+		if (cssvar_local_rule != rule)
+			cssvar_clear_local();
+		error = cssvar_parse_property(c, ident, vector, &ctx, rule);
 	} else {
-		error = parseProperty(c, ident, vector, &ctx, rule);
+		error = parsePropertyCalc(c, ident, vector, &ctx, rule);
 	}
 	if (error != CSS_OK)
 		return error;
@@ -1312,6 +2548,7 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 		{ DISABLED, CSS_SELECTOR_PSEUDO_CLASS },
 		{ CHECKED, CSS_SELECTOR_PSEUDO_CLASS },
 		{ NOT, CSS_SELECTOR_PSEUDO_CLASS },
+		{ SCOPE, CSS_SELECTOR_PSEUDO_CLASS },
 
 		{ FIRST_LINE, CSS_SELECTOR_PSEUDO_ELEMENT },
 		{ FIRST_LETTER, CSS_SELECTOR_PSEUDO_ELEMENT },
@@ -1354,6 +2591,34 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 	qname.ns = NULL;
 	qname.name = token->idata;
 
+	/* :host, :host(), :host-context(): shadow-tree selectors that match
+	 * nothing in a document.  Accepted (as :left, a page selector no
+	 * element matches) so a list like ":root, :host" keeps its rule. */
+	if (!require_element && !in_not &&
+	    ((lwc_string_length(token->idata) == 4 &&
+	      strncasecmp(lwc_string_data(token->idata), "host", 4) == 0) ||
+	     (lwc_string_length(token->idata) == 12 &&
+	      strncasecmp(lwc_string_data(token->idata), "host-context",
+			12) == 0))) {
+		if (token->type == CSS_TOKEN_FUNCTION) {
+			int depth = 1;
+			while (depth > 0) {
+				token = parserutils_vector_iterate(vector, ctx);
+				if (token == NULL)
+					return CSS_INVALID;
+				if (token->type == CSS_TOKEN_FUNCTION ||
+						tokenIsChar(token, '('))
+					depth++;
+				else if (tokenIsChar(token, ')'))
+					depth--;
+			}
+		}
+		qname.name = c->strings[LEFT];
+		return css__stylesheet_selector_detail_init(c->sheet,
+				CSS_SELECTOR_PSEUDO_CLASS, &qname, detail_value,
+				value_type, false, specific);
+	}
+
 	/* Search lut for selector type */
 	for (lut_idx = 0; lut_idx < N_ELEMENTS(pseudo_lut); lut_idx++) {
 		if ((lwc_string_caseless_isequal(qname.name,
@@ -1367,6 +2632,10 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 	/* Not found: invalid */
 	if (lut_idx == N_ELEMENTS(pseudo_lut))
 		return CSS_INVALID;
+
+	/* outside a scoped context (all of ours), :scope is :root */
+	if (pseudo_lut[lut_idx].index == SCOPE)
+		qname.name = c->strings[ROOT];
 
 	/* Required a pseudo element, but didn't find one: invalid */
 	if (require_element && type != CSS_SELECTOR_PSEUDO_ELEMENT)
@@ -1842,6 +3111,855 @@ css_error parseSelectorList(css_language *c, const parserutils_vector *vector,
  * Property parsing functions						      *
  ******************************************************************************/
 
+/* see parseProperty(): a mask image becomes the background image, its URL
+ * tagged "#ns-mask"; the renderer then paints the image's shape in the
+ * background colour, which is what a mask over a solid colour shows. */
+static css_error parseMaskImage(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx, css_rule *rule,
+		bool shorthand)
+{
+	css_style *style = NULL;
+	const css_token *token;
+	css_token tagged;
+	parserutils_vector *one = NULL;
+	int32_t orig = *ctx, octx = 0;
+	css_error error;
+	uint8_t flags = 0;
+	const char *u;
+	size_t ul;
+	char *buf;
+
+	token = parserutils_vector_peek(vector, *ctx);
+	if (token == NULL || token->type != CSS_TOKEN_URI)
+		return CSS_INVALID;	/* none, gradients: no mask at all */
+	parserutils_vector_iterate(vector, ctx);
+
+	u = lwc_string_data(token->idata);
+	ul = lwc_string_length(token->idata);
+	if (memchr(u, '#', ul) != NULL || ul > 1024 * 1024) {
+		*ctx = orig;
+		return CSS_INVALID;	/* sprite fragment: can't tag it */
+	}
+	buf = malloc(ul + 9);
+	if (buf == NULL)
+		return CSS_NOMEM;
+	memcpy(buf, u, ul);
+	memcpy(buf + ul, "#ns-mask", 8);
+	tagged = *token;
+	tagged.data.data = NULL;
+	tagged.data.len = 0;
+	if (lwc_intern_string(buf, ul + 8, &tagged.idata) != lwc_error_ok) {
+		free(buf);
+		return CSS_NOMEM;
+	}
+	free(buf);
+
+	if (shorthand) {
+		/* mask: url() <position> / <size> <repeat> ...: rest ignored */
+		while (parserutils_vector_peek(vector, *ctx) != NULL)
+			parserutils_vector_iterate(vector, ctx);
+	} else {
+		error = css__parse_important(c, vector, ctx, &flags);
+		if (error != CSS_OK)
+			goto fail;
+		consumeWhitespace(vector, ctx);
+		if (parserutils_vector_peek(vector, *ctx) != NULL) {
+			error = CSS_INVALID;	/* several layers */
+			goto fail;
+		}
+	}
+
+	error = CSS_NOMEM;
+	if (parserutils_vector_create(sizeof(css_token), 2, &one) !=
+			PARSERUTILS_OK ||
+	    parserutils_vector_append(one, &tagged) != PARSERUTILS_OK)
+		goto fail;
+	error = css__stylesheet_style_create(c->sheet, &style);
+	if (error != CSS_OK)
+		goto fail;
+	error = property_handlers[BACKGROUND_IMAGE - FIRST_PROP](c, one,
+			&octx, style);
+	if (error != CSS_OK)
+		goto fail;
+	error = css__stylesheet_style_appendOPV(style,
+			CSS_PROP_BACKGROUND_REPEAT, 0, BACKGROUND_REPEAT_NO_REPEAT);
+	if (error != CSS_OK)
+		goto fail;
+	if (flags != 0)
+		css__make_style_important(style);
+	error = css__stylesheet_rule_append_style(c->sheet, rule, style);
+	if (error != CSS_OK)
+		goto fail;
+	parserutils_vector_destroy(one);
+	lwc_string_unref(tagged.idata);
+	return CSS_OK;
+
+fail:
+	if (style != NULL)
+		css__stylesheet_style_destroy(style);
+	if (one != NULL)
+		parserutils_vector_destroy(one);
+	lwc_string_unref(tagged.idata);
+	*ctx = orig;
+	return error;
+}
+
+
+/******************************************************************************
+ * Logical properties (padding-inline, margin-block, inset, inline-size, ...) *
+ *                                                                            *
+ * Mapped to the physical ones for horizontal, left-to-right text: a        *
+ * longhand is parsed under its physical name; a shorthand's one or two (or *
+ * for inset, one to four) values are handed to each physical longhand.     *
+ ******************************************************************************/
+
+struct logical_map {
+	const char *name;
+	const char *phys[4];	/* start/end, or top right bottom left */
+	int kind;		/* 0: longhand, 1: pair, 2: same value to both,
+				 * 3: four sides */
+};
+
+static const struct logical_map logical_props[] = {
+	{ "padding-inline-start", { "padding-left" }, 0 },
+	{ "padding-inline-end", { "padding-right" }, 0 },
+	{ "padding-block-start", { "padding-top" }, 0 },
+	{ "padding-block-end", { "padding-bottom" }, 0 },
+	{ "margin-inline-start", { "margin-left" }, 0 },
+	{ "margin-inline-end", { "margin-right" }, 0 },
+	{ "margin-block-start", { "margin-top" }, 0 },
+	{ "margin-block-end", { "margin-bottom" }, 0 },
+	{ "inset-inline-start", { "left" }, 0 },
+	{ "inset-inline-end", { "right" }, 0 },
+	{ "inset-block-start", { "top" }, 0 },
+	{ "inset-block-end", { "bottom" }, 0 },
+	{ "inline-size", { "width" }, 0 },
+	{ "block-size", { "height" }, 0 },
+	{ "min-inline-size", { "min-width" }, 0 },
+	{ "max-inline-size", { "max-width" }, 0 },
+	{ "min-block-size", { "min-height" }, 0 },
+	{ "max-block-size", { "max-height" }, 0 },
+	{ "overflow-inline", { "overflow-x" }, 0 },
+	{ "overflow-block", { "overflow-y" }, 0 },
+	{ "border-inline-start", { "border-left" }, 0 },
+	{ "border-inline-end", { "border-right" }, 0 },
+	{ "border-block-start", { "border-top" }, 0 },
+	{ "border-block-end", { "border-bottom" }, 0 },
+	{ "border-inline-start-width", { "border-left-width" }, 0 },
+	{ "border-inline-end-width", { "border-right-width" }, 0 },
+	{ "border-block-start-width", { "border-top-width" }, 0 },
+	{ "border-block-end-width", { "border-bottom-width" }, 0 },
+	{ "border-inline-start-style", { "border-left-style" }, 0 },
+	{ "border-inline-end-style", { "border-right-style" }, 0 },
+	{ "border-block-start-style", { "border-top-style" }, 0 },
+	{ "border-block-end-style", { "border-bottom-style" }, 0 },
+	{ "border-inline-start-color", { "border-left-color" }, 0 },
+	{ "border-inline-end-color", { "border-right-color" }, 0 },
+	{ "border-block-start-color", { "border-top-color" }, 0 },
+	{ "border-block-end-color", { "border-bottom-color" }, 0 },
+	{ "border-start-start-radius", { "border-top-left-radius" }, 0 },
+	{ "border-start-end-radius", { "border-top-right-radius" }, 0 },
+	{ "border-end-start-radius", { "border-bottom-left-radius" }, 0 },
+	{ "border-end-end-radius", { "border-bottom-right-radius" }, 0 },
+	{ "padding-inline", { "padding-left", "padding-right" }, 1 },
+	{ "padding-block", { "padding-top", "padding-bottom" }, 1 },
+	{ "margin-inline", { "margin-left", "margin-right" }, 1 },
+	{ "margin-block", { "margin-top", "margin-bottom" }, 1 },
+	{ "inset-inline", { "left", "right" }, 1 },
+	{ "inset-block", { "top", "bottom" }, 1 },
+	{ "border-inline-width", { "border-left-width",
+			"border-right-width" }, 1 },
+	{ "border-block-width", { "border-top-width",
+			"border-bottom-width" }, 1 },
+	{ "border-inline-style", { "border-left-style",
+			"border-right-style" }, 1 },
+	{ "border-block-style", { "border-top-style",
+			"border-bottom-style" }, 1 },
+	{ "border-inline-color", { "border-left-color",
+			"border-right-color" }, 1 },
+	{ "border-block-color", { "border-top-color",
+			"border-bottom-color" }, 1 },
+	{ "border-inline", { "border-left", "border-right" }, 2 },
+	{ "border-block", { "border-top", "border-bottom" }, 2 },
+	{ "inset", { "top", "right", "bottom", "left" }, 3 },
+};
+
+/* parse tokens [from, to) (plus "!important" when important) as name */
+static css_error logical_one(css_language *c, const char *name,
+		const css_token *const *toks, int32_t from, int32_t to,
+		bool important, css_rule *rule)
+{
+	parserutils_vector *v = NULL;
+	css_token prop, bang, imp;
+	css_error error = CSS_NOMEM;
+	int32_t i, vctx = 0;
+
+	memset(&prop, 0, sizeof prop);
+	prop.type = CSS_TOKEN_IDENT;
+	if (lwc_intern_string(name, strlen(name), &prop.idata) !=
+			lwc_error_ok)
+		return CSS_NOMEM;
+	if (parserutils_vector_create(sizeof(css_token), 8, &v) !=
+			PARSERUTILS_OK)
+		goto out;
+	for (i = from; i < to; i++)
+		if (parserutils_vector_append(v, (void *) toks[i]) !=
+				PARSERUTILS_OK)
+			goto out;
+	if (important) {
+		memset(&bang, 0, sizeof bang);
+		bang.type = CSS_TOKEN_CHAR;
+		bang.data.data = (uint8_t *) "!";
+		bang.data.len = 1;
+		if (lwc_intern_string("!", 1, &bang.idata) != lwc_error_ok)
+			goto out;
+		memset(&imp, 0, sizeof imp);
+		imp.type = CSS_TOKEN_IDENT;
+		imp.data.data = (uint8_t *) "important";
+		imp.data.len = 9;
+		if (lwc_intern_string("important", 9, &imp.idata) !=
+				lwc_error_ok) {
+			lwc_string_unref(bang.idata);
+			goto out;
+		}
+		if (parserutils_vector_append(v, &bang) == PARSERUTILS_OK &&
+		    parserutils_vector_append(v, &imp) == PARSERUTILS_OK)
+			error = parseProperty(c, &prop, v, &vctx, rule);
+		lwc_string_unref(bang.idata);
+		lwc_string_unref(imp.idata);
+		goto out;
+	}
+	error = parseProperty(c, &prop, v, &vctx, rule);
+out:
+	if (v != NULL)
+		parserutils_vector_destroy(v);
+	lwc_string_unref(prop.idata);
+	return error;
+}
+
+#define LOGICAL_MAX_TOKENS 64
+
+/* CSS_INVALID with *handled false: not a logical property */
+static css_error parseLogical(css_language *c, const css_token *property,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_rule *rule, bool *handled)
+{
+	const char *pn = lwc_string_data(property->idata);
+	size_t pl = lwc_string_length(property->idata);
+	const struct logical_map *m = NULL;
+	const css_token *toks[LOGICAL_MAX_TOKENS];
+	int32_t n = 0, ncomp = 0, start[4], end[4], depth = 0, i, orig = *ctx;
+	bool important = false, inws = true;
+	const css_token *t;
+	css_error error = CSS_OK;
+	size_t k;
+
+	*handled = false;
+	if (pl < 5 || !(pn[0] == 'p' || pn[0] == 'P' || pn[0] == 'm' ||
+			pn[0] == 'M' || pn[0] == 'i' || pn[0] == 'I' ||
+			pn[0] == 'b' || pn[0] == 'B' || pn[0] == 'o' ||
+			pn[0] == 'O' || pn[0] == 'a' || pn[0] == 'A'))
+		return CSS_INVALID;
+	for (k = 0; k < sizeof(logical_props) / sizeof(logical_props[0]);
+			k++) {
+		if (strlen(logical_props[k].name) == pl &&
+		    strncasecmp(logical_props[k].name, pn, pl) == 0) {
+			m = &logical_props[k];
+			break;
+		}
+	}
+	if (m == NULL)
+		return CSS_INVALID;
+	*handled = true;
+
+	if (m->kind == 0) {
+		css_token phys = *property;
+		if (lwc_intern_string(m->phys[0], strlen(m->phys[0]),
+				&phys.idata) != lwc_error_ok)
+			return CSS_NOMEM;
+		error = parseProperty(c, &phys, vector, ctx, rule);
+		lwc_string_unref(phys.idata);
+		return error;
+	}
+
+	/* the value's tokens, its top-level components, and !important */
+	while ((t = parserutils_vector_iterate(vector, ctx)) != NULL) {
+		if (depth == 0 && tokenIsChar(t, '!')) {
+			const css_token *u;
+			consumeWhitespace(vector, ctx);
+			u = parserutils_vector_iterate(vector, ctx);
+			if (u == NULL || u->type != CSS_TOKEN_IDENT ||
+			    strcasecmp(lwc_string_data(u->idata),
+					"important") != 0)
+				goto invalid;
+			consumeWhitespace(vector, ctx);
+			if (parserutils_vector_peek(vector, *ctx) != NULL)
+				goto invalid;
+			important = true;
+			break;
+		}
+		if (n == LOGICAL_MAX_TOKENS)
+			goto invalid;
+		if (t->type == CSS_TOKEN_S) {
+			if (depth == 0) {
+				if (!inws && ncomp > 0)
+					end[ncomp - 1] = n;
+				inws = true;
+				continue;
+			}
+		} else if (depth == 0 && inws) {
+			if (ncomp == 4)
+				goto invalid;
+			start[ncomp] = n;
+			end[ncomp] = -1;
+			ncomp++;
+			inws = false;
+		}
+		if (t->type == CSS_TOKEN_FUNCTION || tokenIsChar(t, '(') ||
+				tokenIsChar(t, '['))
+			depth++;
+		else if ((tokenIsChar(t, ')') || tokenIsChar(t, ']')) &&
+				depth > 0)
+			depth--;
+		toks[n++] = t;
+	}
+	if (ncomp > 0 && end[ncomp - 1] < 0)
+		end[ncomp - 1] = n;
+	if (ncomp == 0)
+		goto invalid;
+
+	if (m->kind == 2) {
+		/* border-inline: the whole value to both sides */
+		for (i = 0; i < 2 && error == CSS_OK; i++)
+			error = logical_one(c, m->phys[i], toks, 0, n,
+					important, rule);
+		return error;
+	}
+	if (m->kind == 1) {
+		if (ncomp > 2)
+			goto invalid;
+		for (i = 0; i < 2 && error == CSS_OK; i++) {
+			int ci = ncomp == 2 ? i : 0;
+			error = logical_one(c, m->phys[i], toks, start[ci],
+					end[ci], important, rule);
+		}
+		return error;
+	}
+	/* inset: top right bottom left, as margin */
+	for (i = 0; i < 4 && error == CSS_OK; i++) {
+		static const int pick[4][4] = { { 0, 0, 0, 0 },
+			{ 0, 1, 0, 1 }, { 0, 1, 2, 1 }, { 0, 1, 2, 3 } };
+		int ci = pick[ncomp - 1][i];
+		error = logical_one(c, m->phys[i], toks, start[ci], end[ci],
+				important, rule);
+	}
+	return error;
+
+invalid:
+	*ctx = orig;
+	return CSS_INVALID;
+}
+
+/* is this FUNCTION token a CSS gradient (any vendor or repeating form)? */
+static bool token_is_gradient(const css_token *t)
+{
+	const char *d;
+	size_t l;
+	if (t == NULL || t->type != CSS_TOKEN_FUNCTION || t->idata == NULL)
+		return false;
+	d = lwc_string_data(t->idata);
+	l = lwc_string_length(t->idata);
+	return (l >= 8 && strncasecmp(d + l - 8, "gradient", 8) == 0);
+}
+
+/* index of the ')' closing the function whose FUNCTION token is at f */
+static int32_t function_end(const parserutils_vector *vector, int32_t f)
+{
+	int32_t i = f + 1;
+	int depth = 1;
+	const css_token *t;
+	while ((t = parserutils_vector_peek(vector, i)) != NULL) {
+		if (t->type == CSS_TOKEN_FUNCTION)
+			depth++;
+		else if (t->type == CSS_TOKEN_CHAR &&
+				lwc_string_length(t->idata) == 1 &&
+				lwc_string_data(t->idata)[0] == ')' &&
+				--depth == 0)
+			return i;
+		i++;
+	}
+	return i;
+}
+
+
+/* is this FUNCTION token a linear gradient we can draw (not repeating)? */
+static bool token_is_linear_gradient(const css_token *t)
+{
+	const char *d;
+	size_t l;
+	if (!token_is_gradient(t))
+		return false;
+	d = lwc_string_data(t->idata);
+	l = lwc_string_length(t->idata);
+	if (l < 15 || strncasecmp(d + l - 15, "linear-gradient", 15) != 0)
+		return false;
+	if (l >= 25 && strncasecmp(d + l - 25, "repeating-", 10) == 0)
+		return false;
+	return true;
+}
+
+static bool tok_ident_is(const css_token *t, const char *w)
+{
+	size_t l = strlen(w);
+	return t != NULL && t->type == CSS_TOKEN_IDENT &&
+		lwc_string_length(t->idata) == l &&
+		strncasecmp(lwc_string_data(t->idata), w, l) == 0;
+}
+
+/* side keyword: 1 top, 2 right, 4 bottom, 8 left, 0 none */
+static int tok_side(const css_token *t)
+{
+	if (tok_ident_is(t, "top")) return 1;
+	if (tok_ident_is(t, "right")) return 2;
+	if (tok_ident_is(t, "bottom")) return 4;
+	if (tok_ident_is(t, "left")) return 8;
+	return 0;
+}
+
+/* direction text for "to <sides>" (bit set): degrees, or a corner c1-c4 */
+static void side_dir(int sides, char *buf, size_t len)
+{
+	switch (sides) {
+	case 1: snprintf(buf, len, "0"); break;
+	case 2: snprintf(buf, len, "90"); break;
+	case 4: snprintf(buf, len, "180"); break;
+	case 8: snprintf(buf, len, "270"); break;
+	case 1 | 2: snprintf(buf, len, "c1"); break;
+	case 4 | 2: snprintf(buf, len, "c2"); break;
+	case 4 | 8: snprintf(buf, len, "c3"); break;
+	case 1 | 8: snprintf(buf, len, "c4"); break;
+	default: snprintf(buf, len, "180"); break;
+	}
+}
+
+static int opposite_sides(int s)
+{
+	int o = 0;
+	if (s & 1) o |= 4;
+	if (s & 4) o |= 1;
+	if (s & 2) o |= 8;
+	if (s & 8) o |= 2;
+	return o;
+}
+
+/**
+ * Compact text of a linear gradient (FUNCTION token at f, ')' at e):
+ * "<flag><dir>;<aarrggbb>@<pos>;..." where dir is degrees (CSS angle,
+ * 0 = to top, clockwise) or c1..c4 (to top right, bottom right, bottom
+ * left, top left) and pos is <n>% or <n>p (px) or ? (auto).
+ */
+static bool gradient_compact(css_language *c,
+		const parserutils_vector *vector, int32_t f, int32_t e,
+		char flag, lwc_string **out)
+{
+	const css_token *t = parserutils_vector_peek(vector, f);
+	bool legacy = lwc_string_data(t->idata)[0] == '-';
+	char buf[1024], dir[16];
+	size_t n = 0;
+	int32_t pos = f + 1;
+	int stops = 0;
+
+#define SKIPWS() while (pos < e && ((const css_token *) \
+		parserutils_vector_peek(vector, pos))->type == CSS_TOKEN_S) pos++
+	snprintf(dir, sizeof(dir), "180");
+	SKIPWS();
+	t = parserutils_vector_peek(vector, pos);
+	if (t != NULL && t->type == CSS_TOKEN_DIMENSION) {
+		css_fixed v = 0;
+		uint32_t unit = 0;
+		int32_t p2 = pos;
+		if (css__parse_unit_specifier(c, vector, &p2, UNIT_DEG, &v,
+				&unit) == CSS_OK && (unit & UNIT_ANGLE)) {
+			float a = FIXTOFLT(v);
+			if (unit == UNIT_GRAD) a *= 0.9f;
+			else if (unit == UNIT_RAD) a *= 57.29578f;
+			else if (unit == UNIT_TURN) a *= 360.f;
+			if (legacy)
+				a = 90.f - a;
+			snprintf(dir, sizeof(dir), "%g", a);
+			pos = p2;
+			SKIPWS();
+			t = parserutils_vector_peek(vector, pos);
+			if (t == NULL || !tokenIsChar(t, ','))
+				return false;
+			pos++;
+		}
+	} else if (tok_ident_is(t, "to") || tok_side(t)) {
+		int sides = 0;
+		bool to = tok_ident_is(t, "to");
+		if (to)
+			pos++;
+		while (pos < e) {
+			int sd;
+			SKIPWS();
+			sd = tok_side(parserutils_vector_peek(vector, pos));
+			if (sd == 0)
+				break;
+			sides |= sd;
+			pos++;
+		}
+		if (sides == 0)
+			return false;
+		if (!to)
+			sides = opposite_sides(sides);	/* legacy: start side */
+		side_dir(sides, dir, sizeof(dir));
+		SKIPWS();
+		t = parserutils_vector_peek(vector, pos);
+		if (t == NULL || !tokenIsChar(t, ','))
+			return false;
+		pos++;
+	}
+	n = snprintf(buf, sizeof(buf), "%c%s", flag, dir);
+
+	while (pos < e) {
+		uint16_t value = 0;
+		uint32_t col = 0;
+		int32_t p2;
+		int np = 0;
+
+		SKIPWS();
+		if (pos >= e)
+			break;
+		t = parserutils_vector_peek(vector, pos);
+		if (tokenIsChar(t, ',')) {
+			pos++;
+			continue;
+		}
+		if (t->type == CSS_TOKEN_PERCENTAGE ||
+				t->type == CSS_TOKEN_DIMENSION ||
+				t->type == CSS_TOKEN_NUMBER) {
+			pos++;	/* a colour hint: ignored */
+			continue;
+		}
+		p2 = pos;
+		if (css__parse_colour_specifier(c, vector, &p2, &value,
+				&col) != CSS_OK || p2 <= pos || p2 > e)
+			return false;
+		if (value == COLOR_TRANSPARENT)
+			col = 0;
+		else if (value == COLOR_CURRENT_COLOR)
+			col = 0xff000000;
+		pos = p2;
+		while (pos < e && np < 2) {
+			char ps[24];
+			SKIPWS();
+			t = parserutils_vector_peek(vector, pos);
+			if (t == NULL || pos >= e)
+				break;
+			if (t->type == CSS_TOKEN_PERCENTAGE ||
+					t->type == CSS_TOKEN_DIMENSION ||
+					t->type == CSS_TOKEN_NUMBER) {
+				css_fixed v = 0;
+				uint32_t unit = 0;
+				int32_t p3 = pos;
+				if (t->type == CSS_TOKEN_NUMBER) {
+					size_t consumed = 0;
+					v = css__number_from_lwc_string(
+						t->idata, false, &consumed);
+					unit = UNIT_PX;
+					p3 = pos + 1;
+				} else if (css__parse_unit_specifier(c, vector,
+						&p3, UNIT_PX, &v, &unit) !=
+						CSS_OK) {
+					return false;
+				}
+				if (unit == UNIT_PCT)
+					snprintf(ps, sizeof(ps), "%g%%",
+							FIXTOFLT(v));
+				else if (unit == UNIT_PX)
+					snprintf(ps, sizeof(ps), "%gp",
+							FIXTOFLT(v));
+				else if (unit & UNIT_LENGTH)
+					snprintf(ps, sizeof(ps), "%gp",
+							FIXTOFLT(v) * 16);
+				else
+					return false;
+				pos = p3;
+				if (n + 40 >= sizeof(buf))
+					return false;
+				n += snprintf(buf + n, sizeof(buf) - n,
+						";%08x@%s", col, ps);
+				np++;
+				stops++;
+			} else {
+				break;
+			}
+		}
+		if (np == 0) {
+			if (n + 40 >= sizeof(buf))
+				return false;
+			n += snprintf(buf + n, sizeof(buf) - n, ";%08x@?", col);
+			stops++;
+		}
+	}
+#undef SKIPWS
+	if (stops < 2)
+		return false;
+	return lwc_intern_string(buf, n, out) == lwc_error_ok;
+}
+
+/* append -ns-gradient: the text, or none (text NULL) */
+static css_error append_gradient(css_language *c, css_style *style,
+		lwc_string *text)
+{
+	uint32_t sn;
+	css_error error;
+
+	if (text == NULL)
+		return css__stylesheet_style_appendOPV(style,
+				CSS_PROP_NS_GRADIENT, 0, GRID_RAW_NONE);
+	error = css__stylesheet_string_add(c->sheet, lwc_string_ref(text),
+			&sn);
+	if (error != CSS_OK)
+		return error;
+	error = css__stylesheet_style_appendOPV(style, CSS_PROP_NS_GRADIENT,
+			0, GRID_RAW_SET);
+	if (error != CSS_OK)
+		return error;
+	return css__stylesheet_style_append(style, sn);
+}
+
+/* a gradient drawn as one colour: the average of its stops (each
+ * weighted by its alpha), as a #rrggbbaa HASH token. Gradients are not
+ * drawn here; the average gives buttons, bars and overlays about the
+ * right colour instead of none. */
+static bool gradient_colour_token(css_language *c,
+		const parserutils_vector *vector, int32_t f, int32_t e,
+		css_token *out)
+{
+	int32_t pos = f + 1;
+	uint32_t sr = 0, sg = 0, sb = 0, sa = 0, n = 0;
+	char buf[9];
+	static const char hex[] = "0123456789abcdef";
+	uint32_t r, g, b, a;
+
+	while (pos < e) {
+		const css_token *t = parserutils_vector_peek(vector, pos);
+		uint16_t value = 0;
+		uint32_t col = 0;
+		int32_t p2 = pos;
+		if (t->type == CSS_TOKEN_IDENT || t->type == CSS_TOKEN_HASH ||
+		    (t->type == CSS_TOKEN_FUNCTION && !token_is_gradient(t))) {
+			if (css__parse_colour_specifier(c, vector, &p2, &value,
+					&col) == CSS_OK && p2 > pos) {
+				if (value != COLOR_CURRENT_COLOR) {
+					uint32_t ca = col >> 24;
+					sr += ((col >> 16) & 0xff) * ca;
+					sg += ((col >> 8) & 0xff) * ca;
+					sb += (col & 0xff) * ca;
+					sa += ca;
+					n++;
+				}
+				pos = p2;
+				continue;
+			}
+		}
+		pos++;
+	}
+	if (n == 0)
+		return false;
+	if (sa > 0) {
+		r = sr / sa; g = sg / sa; b = sb / sa;
+	} else {
+		r = g = b = 0;
+	}
+	a = sa / n;
+	buf[0] = hex[r >> 4]; buf[1] = hex[r & 15];
+	buf[2] = hex[g >> 4]; buf[3] = hex[g & 15];
+	buf[4] = hex[b >> 4]; buf[5] = hex[b & 15];
+	buf[6] = hex[a >> 4]; buf[7] = hex[a & 15];
+	buf[8] = '\0';
+	memset(out, 0, sizeof(*out));
+	out->type = CSS_TOKEN_HASH;
+	if (lwc_intern_string(buf, 8, &out->idata) != lwc_error_ok)
+		return false;
+	out->data.data = (uint8_t *) lwc_string_data(out->idata);
+	out->data.len = 8;
+	return true;
+}
+
+/* background / background-image: only one layer is drawn here, and no
+ * gradient. With several comma-separated layers keep the first with a
+ * url() (the photo under a gradient overlay, say), else the last (the
+ * only one that may hold the colour), plus a trailing !important; a
+ * gradient becomes its average colour. NULL when nothing needs changing.
+ * Tokens are copied shallowly (the original vector owns their strings);
+ * strings made here go in *made (at most 8), for the caller to unref. */
+static parserutils_vector *pick_background_layer(css_language *c,
+		const parserutils_vector *vector, int32_t start,
+		lwc_string **made, int *nmade, bool *colour_only,
+		lwc_string **grad, bool image_only)
+{
+	int32_t i = start, ls[64], le[64], bang = -1;
+	int n = 0, depth = 0, pick = -1, k, grads = 0, other = 0;
+	const css_token *t;
+	parserutils_vector *out = NULL;
+
+	*nmade = 0;
+	*colour_only = false;
+	*grad = NULL;
+	ls[0] = start;
+	while ((t = parserutils_vector_peek(vector, i)) != NULL) {
+		if (t->type == CSS_TOKEN_FUNCTION) {
+			if (depth == 0 && token_is_gradient(t))
+				grads++;
+			depth++;
+		} else if (t->type == CSS_TOKEN_CHAR &&
+				lwc_string_length(t->idata) == 1) {
+			char ch = lwc_string_data(t->idata)[0];
+			if (ch == ')' && depth > 0)
+				depth--;
+			else if (ch == '!' && depth == 0 && bang < 0)
+				bang = i;
+			else if (ch == ',' && depth == 0) {
+				if (n >= 62)
+					return NULL;
+				le[n++] = i;
+				ls[n] = i + 1;
+			}
+		}
+		i++;
+	}
+	if (n == 0 && grads == 0)
+		return NULL;
+	le[n++] = (bang >= 0) ? bang : i;
+
+	for (k = 0; k < n && pick < 0; k++) {
+		int32_t j;
+		int d = 0;
+		for (j = ls[k]; j < le[k]; j++) {
+			t = parserutils_vector_peek(vector, j);
+			if (t->type == CSS_TOKEN_FUNCTION)
+				d++;
+			else if (t->type == CSS_TOKEN_CHAR &&
+					lwc_string_length(t->idata) == 1 &&
+					lwc_string_data(t->idata)[0] == ')' &&
+					d > 0)
+				d--;
+			else if (t->type == CSS_TOKEN_URI && d == 0) {
+				pick = k;
+				break;
+			}
+		}
+	}
+	if (pick < 0)
+		pick = n - 1;
+
+	/* a drawable linear gradient: in the picked layer ('A': alone, it
+	 * also gives the colour; 'O': over the layer's colour), else the
+	 * nearest layer above ('O', over the image) or below ('U') */
+	{
+		int order[64], no = 0, q;
+		bool alone = true;
+		int32_t gf = -1;
+		order[no++] = pick;
+		for (k = pick - 1; k >= 0; k--)
+			order[no++] = k;
+		for (k = pick + 1; k < n; k++)
+			order[no++] = k;
+		for (q = 0; q < no && gf < 0; q++) {
+			int32_t j;
+			int d = 0;
+			alone = true;
+			for (j = ls[order[q]]; j < le[order[q]]; j++) {
+				t = parserutils_vector_peek(vector, j);
+				if (d == 0 && token_is_linear_gradient(t) &&
+						gf < 0) {
+					gf = j;
+					j = function_end(vector, j);
+					continue;
+				}
+				if (t->type == CSS_TOKEN_FUNCTION)
+					d++;
+				else if (t->type == CSS_TOKEN_CHAR &&
+					lwc_string_length(t->idata) == 1 &&
+					lwc_string_data(t->idata)[0] == ')' &&
+					d > 0)
+					d--;
+				if (t->type != CSS_TOKEN_S)
+					alone = false;
+			}
+			if (gf >= 0) {
+				char flag = order[q] == pick ?
+					(alone ? (image_only ? 'U' : 'A') :
+					 'O') :
+					(order[q] < pick ? 'O' : 'U');
+				if (!gradient_compact(c, vector, gf,
+						function_end(vector, gf),
+						flag, grad))
+					*grad = NULL;
+			}
+		}
+	}
+
+	/* the parsers expect no leading whitespace */
+	while (ls[pick] < le[pick] &&
+	       ((const css_token *) parserutils_vector_peek(vector,
+			ls[pick]))->type == CSS_TOKEN_S)
+		ls[pick]++;
+
+	if (parserutils_vector_create(sizeof(css_token), 16, &out) !=
+			PARSERUTILS_OK)
+		return NULL;
+	grads = 0;
+	for (k = ls[pick]; k < le[pick]; k++) {
+		t = parserutils_vector_peek(vector, k);
+		if (token_is_gradient(t) && *grad != NULL &&
+				lwc_string_data(*grad)[0] == 'O' &&
+				token_is_linear_gradient(t)) {
+			/* drawn over the layer's colour: drop it here */
+			k = function_end(vector, k);
+			continue;
+		}
+		if (token_is_gradient(t)) {
+			css_token ct;
+			int32_t e = function_end(vector, k);
+			if (*nmade < 8 && gradient_colour_token(c, vector, k,
+					e, &ct)) {
+				made[(*nmade)++] = ct.idata;
+				if (parserutils_vector_append(out, &ct) !=
+						PARSERUTILS_OK)
+					goto fail;
+				grads++;
+			}
+			k = e;
+			continue;
+		}
+		if (t->type != CSS_TOKEN_S)
+			other++;
+		if (parserutils_vector_append(out, (void *) t) !=
+				PARSERUTILS_OK)
+			goto fail;
+	}
+	*colour_only = (grads == 1 && other == 0);
+	if (bang >= 0) {
+		for (k = bang; k < i; k++) {
+			t = parserutils_vector_peek(vector, k);
+			if (parserutils_vector_append(out, (void *) t) !=
+					PARSERUTILS_OK)
+				goto fail;
+		}
+	}
+	return out;
+fail:
+	parserutils_vector_destroy(out);
+	if (*grad != NULL) {
+		lwc_string_unref(*grad);
+		*grad = NULL;
+	}
+	return NULL;
+}
+
 css_error parseProperty(css_language *c, const css_token *property,
 		const parserutils_vector *vector, int32_t *ctx, css_rule *rule)
 {
@@ -1852,6 +3970,32 @@ css_error parseProperty(css_language *c, const css_token *property,
 	css_style *style = NULL;
 	const css_token *token;
 
+	/* mask-image: url(icon) -- the common way to draw a single-colour
+	 * icon: a solid background cut to the image's shape. */
+	{
+		static const char *const masks[] = { "mask-image",
+				"-webkit-mask-image", "mask", "-webkit-mask" };
+		const char *pn = lwc_string_data(property->idata);
+		size_t pl = lwc_string_length(property->idata);
+		size_t m;
+
+		for (m = 0; m < sizeof(masks) / sizeof(masks[0]); m++) {
+			if (pl == strlen(masks[m]) &&
+			    strncasecmp(pn, masks[m], pl) == 0)
+				break;
+		}
+		if (m < sizeof(masks) / sizeof(masks[0]))
+			return parseMaskImage(c, vector, ctx, rule, m >= 2);
+	}
+
+	{
+		bool handled;
+		css_error le = parseLogical(c, property, vector, ctx, rule,
+				&handled);
+		if (handled)
+			return le;
+	}
+
 	/* Find property index */
 	/** \todo improve on this linear search */
 	for (i = FIRST_PROP; i <= LAST_PROP; i++) {
@@ -1861,8 +4005,19 @@ css_error parseProperty(css_language *c, const css_token *property,
 				&match) == lwc_error_ok && match)
 			break;
 	}
-	if (i == LAST_PROP + 1)
-		return CSS_INVALID;
+	if (i == LAST_PROP + 1) {
+		/* the grid-gap family: old names of gap, row-gap, column-gap */
+		const char *pn = lwc_string_data(property->idata);
+		size_t pl = lwc_string_length(property->idata);
+		if (pl == 8 && strncasecmp(pn, "grid-gap", 8) == 0)
+			i = GAP;
+		else if (pl == 12 && strncasecmp(pn, "grid-row-gap", 12) == 0)
+			i = ROW_GAP;
+		else if (pl == 15 && strncasecmp(pn, "grid-column-gap", 15) == 0)
+			i = COLUMN_GAP;
+		else
+			return CSS_INVALID;
+	}
 
 	/* Get handler */
 	handler = property_handlers[i - FIRST_PROP];
@@ -1875,8 +4030,76 @@ css_error parseProperty(css_language *c, const css_token *property,
 
 	assert (style != NULL);
 
+	/* several background layers: parse one of them */
+	if (i == BACKGROUND ||
+	    i == BACKGROUND_IMAGE) {
+		lwc_string *made[8];
+		lwc_string *grad = NULL;
+		int nmade = 0, m;
+		bool colour_only = false;
+		parserutils_vector *layer = pick_background_layer(c, vector,
+				*ctx, made, &nmade, &colour_only, &grad,
+				i == BACKGROUND_IMAGE);
+		if (layer != NULL) {
+			int32_t lctx = 0;
+			if (i == BACKGROUND_IMAGE && colour_only &&
+					grad != NULL) {
+				/* drawn as a gradient: no image */
+				error = css__stylesheet_style_appendOPV(style,
+						CSS_PROP_BACKGROUND_IMAGE, 0,
+						BACKGROUND_IMAGE_NONE);
+				lctx = 1;	/* past the colour token */
+			} else {
+				/* background-image: <gradient> is drawn as
+				 * a colour */
+				if (i == BACKGROUND_IMAGE && colour_only)
+					handler = property_handlers[
+						BACKGROUND_COLOR - FIRST_PROP];
+				error = handler(c, layer, &lctx, style);
+			}
+			if (error == CSS_OK)
+				error = append_gradient(c, style, grad);
+			if (grad != NULL)
+				lwc_string_unref(grad);
+			if (error == CSS_OK)
+				error = css__parse_important(c, layer, &lctx,
+						&flags);
+			if (error == CSS_OK) {
+				consumeWhitespace(layer, &lctx);
+				if (parserutils_vector_peek(layer, lctx) !=
+						NULL)
+					error = CSS_INVALID;
+			}
+			parserutils_vector_destroy(layer);
+			for (m = 0; m < nmade; m++)
+				lwc_string_unref(made[m]);
+			if (error != CSS_OK) {
+				css__stylesheet_style_destroy(style);
+				return error;
+			}
+			/* the whole declaration is used */
+			while (parserutils_vector_iterate(vector, ctx) != NULL)
+				;
+			goto append;
+		}
+	}
+
 	/* Call the handler */
-	error = handler(c, vector, ctx, style);
+	{
+		/* a CSS-wide keyword (initial, inherit, ...) applies to the
+		 * gradient longhand too, as that keyword (var() relies on
+		 * "background: initial" naming its longhands that way) */
+		const css_token *ft = parserutils_vector_peek(vector, *ctx);
+		enum flag_value fv = ft != NULL ? get_css_flag_value(c, ft) :
+				FLAG_VALUE__NONE;
+		error = handler(c, vector, ctx, style);
+		if (error == CSS_OK &&
+				(i == BACKGROUND || i == BACKGROUND_IMAGE))
+			error = fv != FLAG_VALUE__NONE ?
+				css_stylesheet_style_flag_value(style, fv,
+					CSS_PROP_NS_GRADIENT) :
+				append_gradient(c, style, NULL);
+	}
 	if (error != CSS_OK) {
 		css__stylesheet_style_destroy(style);
 		return error;
@@ -1897,6 +4120,8 @@ css_error parseProperty(css_language *c, const css_token *property,
                 css__stylesheet_style_destroy(style);
 		return CSS_INVALID;
 	}
+
+append:
 
 	/* If it's important, then mark the style appropriately */
 	if (flags != 0)

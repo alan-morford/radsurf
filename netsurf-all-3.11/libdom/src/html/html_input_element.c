@@ -67,6 +67,8 @@ dom_exception _dom_html_input_element_initialise(
 	ele->default_value_set = false;
 	ele->checked = false;
 	ele->checked_set = false;
+	ele->value = NULL;
+	ele->value_set = false;
 
 	return _dom_html_element_initialise(params, &ele->base);
 }
@@ -81,6 +83,10 @@ void _dom_html_input_element_finalise(struct dom_html_input_element *ele)
 	if (ele->default_value != NULL) {
 		dom_string_unref(ele->default_value);
 		ele->default_value = NULL;
+	}
+	if (ele->value != NULL) {
+		dom_string_unref(ele->value);
+		ele->value = NULL;
 	}
 
 	_dom_html_element_finalise(&ele->base);
@@ -185,8 +191,11 @@ dom_exception dom_html_input_element_get_checked(dom_html_input_element *ele,
 dom_exception dom_html_input_element_set_checked(dom_html_input_element *ele,
 		bool checked)
 {
-	return dom_html_element_set_bool_property(&ele->base, "checked",
-			SLEN("checked"), checked);
+	/* checkedness is its own state: once set it no longer follows
+	 * the checked attribute (which is defaultChecked) */
+	ele->checked = checked;
+	ele->checked_set = true;
+	return DOM_NO_ERR;
 }
 
 /**
@@ -346,6 +355,8 @@ dom_exception _dom_html_input_element_copy_internal(
 	new->default_value_set = old->default_value_set;
 	new->checked = old->checked;
 	new->checked_set = old->checked_set;
+	new->value = old->value == NULL ? NULL : dom_string_ref(old->value);
+	new->value_set = old->value_set;
 
 	return DOM_NO_ERR;
 }
@@ -396,9 +407,34 @@ SIMPLE_GET_SET(align);
 SIMPLE_GET_SET(alt);
 SIMPLE_GET_SET(name);
 SIMPLE_GET_SET(src);
-SIMPLE_GET(type);
+SIMPLE_GET_SET(type);
 SIMPLE_GET_SET(use_map);
-SIMPLE_GET_SET(value);
+
+/* The value is its own state once set: the value attribute is only the
+ * default value (defaultValue) */
+dom_exception dom_html_input_element_get_value(
+		dom_html_input_element *element, dom_string **value)
+{
+	if (element->value_set) {
+		*value = element->value == NULL ? NULL :
+				dom_string_ref(element->value);
+		return DOM_NO_ERR;
+	}
+	return dom_element_get_attribute(element,
+			((struct dom_html_document *)
+			 ((struct dom_node_internal *)element)->owner)->
+			memoised[hds_value], value);
+}
+
+dom_exception dom_html_input_element_set_value(
+		dom_html_input_element *element, dom_string *value)
+{
+	if (element->value != NULL)
+		dom_string_unref(element->value);
+	element->value = value == NULL ? NULL : dom_string_ref(value);
+	element->value_set = true;
+	return DOM_NO_ERR;
+}
 
 dom_exception dom_html_input_element_get_size(
 	dom_html_input_element *input, dom_ulong *size)

@@ -1459,6 +1459,9 @@ interface History {
   void assign(DOMString url);
   void replace(DOMString url);
   void reload();
+  void nsSetURL(DOMString url, boolean navigate);
+  boolean nsHistory(long delta);
+  void nsHistState(long back, long fwd);
 
   [SameObject] readonly attribute DOMString[] ancestorOrigins;
 };

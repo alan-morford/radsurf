@@ -58,6 +58,14 @@ nserror browser_window_invalidate_iframe(struct browser_window *bw);
  */
 nserror browser_window_destroy_iframes(struct browser_window *bw);
 
+#ifdef __webos__
+struct box;
+/** number of iframe windows of bw */
+int browser_window_webos_iframe_count(struct browser_window *bw);
+/** point iframe window i of bw at a box of a rebuilt layout */
+void browser_window_webos_rebind_iframe(struct browser_window *bw, int i, struct box *box);
+#endif
+
 /**
  * Create and open a frameset for a browser window.
  *

@@ -1,0 +1,7 @@
+#!/bin/bash
+NSROOT=${NSROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}; case "$NSROOT" in */tests) NSROOT=${NSROOT%/tests};; esac; . "$NSROOT/scripts/settings.sh"
+# devinstall <ipk> : push and install an IPK through the on-device appinstaller
+set -e
+B=$(basename "$1")
+"$NSROOT/tools/devput" "$1" "/media/internal/.ipk-$B"
+"$NSROOT/tools/dev" "luna-send -n 6 palm://com.palm.appinstaller/installNoVerify '{\"subscribe\":true,\"target\":\"/media/internal/.ipk-$B\"}' </dev/null 2>&1 | grep -o '\"status\": *\"[^\"]*\"\|errorText.*' ; rm -f /media/internal/.ipk-$B"

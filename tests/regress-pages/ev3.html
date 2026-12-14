@@ -1,0 +1,11 @@
+<!DOCTYPE html><html><body><div id="o"><p id="t">x</p></div><script>
+var d=document.getElementById('o'), t=document.getElementById('t'), r=[];
+document.addEventListener('foo', function(e){ r.push('docC' + e.eventPhase); }, true);
+d.addEventListener('foo', function(e){ r.push('divC' + e.eventPhase); }, {capture:true});
+t.addEventListener('foo', function(e){ r.push('tgtC' + e.eventPhase); }, true);
+t.dispatchEvent(new Event('foo', {bubbles:true}));
+r.push('|');
+document.addEventListener('foo', function(e){ r.push('docB' + e.eventPhase); });
+t.dispatchEvent(new Event('foo', {bubbles:true}));
+console.log('EV3 ' + r.join(' '));
+</script></body></html>

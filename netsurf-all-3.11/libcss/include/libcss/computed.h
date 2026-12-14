@@ -283,6 +283,9 @@ uint8_t css_computed_width(
 		const css_computed_style *style,
 		css_fixed *length, css_unit *unit);
 
+/* width: fit-content (or max-content); css_computed_width says auto */
+bool css_computed_width_fit_content(const css_computed_style *style);
+
 uint8_t css_computed_empty_cells(
 		const css_computed_style *style);
 
@@ -299,6 +302,10 @@ uint8_t css_computed_min_height(
 		const css_computed_style *style,
 		css_fixed *length, css_unit *unit);
 
+/** whether min-width is auto as specified (css_computed_min_width gives 0
+ * for it on boxes that are not flex containers) */
+bool css_computed_min_width_is_auto(const css_computed_style *style);
+bool css_computed_min_height_is_auto(const css_computed_style *style);
 uint8_t css_computed_min_width(
 		const css_computed_style *style,
 		css_fixed *length, css_unit *unit);
@@ -338,9 +345,55 @@ uint8_t css_computed_opacity(
 		const css_computed_style *style,
 		css_fixed *opacity);
 
+/** transform's translation: CSS_NS_TRANSLATE_SET, length (px or %) */
+uint8_t css_computed_ns_translate_x(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+/** border-radius corners (horizontal radius) and background-size
+ * (auto, cover, contain = -1, -2, -3 px): CSS_NS_TRANSLATE_SET, length */
+uint8_t css_computed_ns_radius_tl(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+uint8_t css_computed_ns_radius_tr(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+uint8_t css_computed_ns_radius_br(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+uint8_t css_computed_ns_radius_bl(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+uint8_t css_computed_ns_bg_size_w(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+uint8_t css_computed_ns_bg_size_h(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+/** transform rotation (degrees, 0 <= r < 360: CSS_NS_TRANSLATE_SET) and
+ * transform-origin (length or %) */
+uint8_t css_computed_ns_rotate(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+uint8_t css_computed_ns_torigin_x(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+uint8_t css_computed_ns_torigin_y(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+uint8_t css_computed_ns_translate_y(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+
+uint8_t css_computed_fill(const css_computed_style *style,
+		css_color *color);
+/**
+ * Report the custom properties (--name) a computed style has, nearest
+ * definition first, each name once; value is the text of its tokens.
+ */
+typedef void (*css_custom_property_cb)(void *pw, const char *name,
+		size_t name_len, const char *value, size_t value_len);
+css_error css_computed_custom_properties(const css_computed_style *style,
+		css_custom_property_cb cb, void *pw);
+
+uint8_t css_computed_stroke(const css_computed_style *style,
+		css_color *color);
+
 uint8_t css_computed_fill_opacity(
 		const css_computed_style *style,
 		css_fixed *fill_opacity);
+
+uint8_t css_computed_aspect_ratio(
+		const css_computed_style *style,
+		css_fixed *ratio);
 
 uint8_t css_computed_stroke_opacity(
 		const css_computed_style *style,
@@ -378,6 +431,10 @@ uint8_t css_computed_column_fill(
 		const css_computed_style *style);
 
 uint8_t css_computed_column_gap(
+		const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+
+uint8_t css_computed_row_gap(
 		const css_computed_style *style,
 		css_fixed *length, css_unit *unit);
 
@@ -494,6 +551,40 @@ uint8_t css_computed_flex_shrink(
 		css_fixed *number);
 
 uint8_t css_computed_flex_wrap(
+		const css_computed_style *style);
+
+uint8_t css_computed_grid_template_columns(
+		const css_computed_style *style, lwc_string **text);
+uint8_t css_computed_grid_template_rows(
+		const css_computed_style *style, lwc_string **text);
+uint8_t css_computed_grid_template_areas(
+		const css_computed_style *style, lwc_string **text);
+uint8_t css_computed_grid_auto_columns(
+		const css_computed_style *style, lwc_string **text);
+uint8_t css_computed_grid_auto_rows(
+		const css_computed_style *style, lwc_string **text);
+/** linear-gradient background in compact form, or NULL:
+ * "<flag><angle>;<aarrggbb>@<pos>;..." (see libcss language.c) */
+uint8_t css_computed_ns_gradient(const css_computed_style *style,
+		lwc_string **text);
+/** first outer box-shadow "x y blur spread aarrggbb" (px), or NULL */
+uint8_t css_computed_ns_shadow(const css_computed_style *style,
+		lwc_string **text);
+uint8_t css_computed_grid_auto_flow(
+		const css_computed_style *style, lwc_string **text);
+uint8_t css_computed_grid_column_start(
+		const css_computed_style *style, lwc_string **text);
+uint8_t css_computed_grid_column_end(
+		const css_computed_style *style, lwc_string **text);
+uint8_t css_computed_grid_row_start(
+		const css_computed_style *style, lwc_string **text);
+uint8_t css_computed_grid_row_end(
+		const css_computed_style *style, lwc_string **text);
+uint8_t css_computed_justify_items(
+		const css_computed_style *style, lwc_string **text);
+uint8_t css_computed_justify_self(
+		const css_computed_style *style, lwc_string **text);
+uint8_t css_computed_object_fit(
 		const css_computed_style *style);
 
 uint8_t css_computed_justify_content(

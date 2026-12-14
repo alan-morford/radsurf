@@ -550,10 +550,10 @@ void box_coords(struct box *box, int *x, int *y)
 	*x = box->x;
 	*y = box->y;
 	while (box->parent) {
-		if (box_is_float(box)) {
-			assert(box->float_container);
+		if (box_is_float(box) && box->float_container != NULL) {
 			box = box->float_container;
 		} else {
+			/* includes floats layout has not placed (yet) */
 			box = box->parent;
 		}
 		*x += box->x - scrollbar_get_offset(box->scroll_x);

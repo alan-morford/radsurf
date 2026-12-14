@@ -105,6 +105,21 @@ FB_IMAGE_scrolld := icons/scrolld.png
 
 FB_IMAGE_osk_image := icons/osk.png
 
+# webOS chrome: pressed states and the secure lock
+FB_IMAGE_left_arrow_p := icons/back_p.png
+FB_IMAGE_right_arrow_p := icons/forward_p.png
+FB_IMAGE_reload_p := icons/reload_p.png
+FB_IMAGE_stop_image_p := icons/stop_p.png
+FB_IMAGE_history_image_p := icons/history_p.png
+FB_IMAGE_osk_image_p := icons/osk_p.png
+FB_IMAGE_lock_image := icons/lock.png
+FB_IMAGE_share_image := icons/share.png
+FB_IMAGE_share_image_p := icons/share_p.png
+FB_IMAGE_newcard_image := icons/newcard.png
+FB_IMAGE_newcard_image_p := icons/newcard_p.png
+FB_IMAGE_bookmarks_image := icons/bookmarks.png
+FB_IMAGE_bookmarks_image_p := icons/bookmarks_p.png
+
 FB_IMAGE_pointer_image := pointers/default.png
 FB_IMAGE_hand_image := pointers/point.png
 FB_IMAGE_caret_image := pointers/caret.png
@@ -172,7 +187,7 @@ $(eval $(foreach V,$(filter FB_FONT_$(NETSURF_FB_FONTLIB)_%,$(.VARIABLES)),$(cal
 # ----------------------------------------------------------------------------
 
 # S_FRONTEND are sources purely for the framebuffer build
-S_FRONTEND := gui.c framebuffer.c schedule.c bitmap.c fetch.c	\
+S_FRONTEND := gui.c framebuffer.c schedule.c bitmap.c fetch.c webos.c nsmalloc.c webos_chrome.c webos_reader.c webos_download.c	\
 	findfile.c corewindow.c local_history.c clipboard.c
 
 # toolkit sources

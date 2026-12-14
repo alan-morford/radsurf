@@ -1,0 +1,11 @@
+{
+  "id": "com.radsurf.browser",
+  "version": "0.1.0",
+  "vendor": "RadSurf (based on NetSurf)",
+  "type": "web",
+  "main": "index.html",
+  "title": "RadSurf",
+  "icon": "icon.png",
+  "uiRevision": 2,
+  "plug-ins": true
+}

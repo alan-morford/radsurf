@@ -1318,6 +1318,62 @@ default_mouse_action(html_content *html,
 }
 
 
+#ifdef __webos__
+/**
+ * Select the word of text under (x, y): a touch long press, which the
+ * front end sends as a lone BROWSER_MOUSE_DOUBLE_CLICK.
+ */
+static bool
+html_select_word(html_content *html, int x, struct mouse_action_state *mas)
+{
+	struct box *tb = mas->text.box;
+	plot_font_style_t fstyle;
+	union html_selection_owner sel_owner;
+	union html_focus_owner fo;
+	size_t idx, s, e;
+	int pixel_offset;
+
+#define WORD_CHAR(c) (((unsigned char)(c) >= 0x80) || \
+		      ((c) >= '0' && (c) <= '9') || \
+		      ((c) >= 'a' && (c) <= 'z') || \
+		      ((c) >= 'A' && (c) <= 'Z') || \
+		      (c) == '_' || (c) == '\'')
+
+	if (tb == NULL || tb->text == NULL || tb->length == 0)
+		return false;
+
+	font_plot_style_from_css(&html->unit_len_ctx, tb->style, &fstyle);
+	guit->layout->position(&fstyle, tb->text, tb->length,
+			       x - mas->text.box_x, &idx, &pixel_offset);
+	if (idx >= tb->length)
+		idx = tb->length - 1;
+
+	s = e = idx;
+	if (WORD_CHAR(tb->text[idx])) {
+		while (s > 0 && WORD_CHAR(tb->text[s - 1]))
+			s--;
+		while (e < tb->length && WORD_CHAR(tb->text[e]))
+			e++;
+	} else {
+		/* not on a word: select the single character */
+		e = idx + 1;
+		while (e < tb->length &&
+		       ((unsigned char)tb->text[e] & 0xC0) == 0x80)
+			e++;
+	}
+#undef WORD_CHAR
+
+	fo.self = true;
+	html_set_focus(html, HTML_FOCUS_SELF, fo, true, 0, 0, 0, NULL);
+	selection_clear(html->sel, true);
+	selection_set_position(html->sel,
+			       tb->byte_offset + s, tb->byte_offset + e);
+	sel_owner.none = false;
+	html_set_selection(html, HTML_SELECTION_SELF, sel_owner, true);
+	return true;
+}
+#endif
+
 /**
  * handle non dragging mouse actions
  */
@@ -1343,6 +1399,16 @@ mouse_action_drag_none(html_content *html,
 	if (res != NSERROR_OK) {
 		return res;
 	}
+
+#ifdef __webos__
+	if (mouse == BROWSER_MOUSE_DOUBLE_CLICK &&
+	    mas.gadget.control == NULL &&
+	    mas.iframe == NULL &&
+	    mas.text.box != NULL) {
+		html_select_word(html, x, &mas);
+		return NSERROR_OK;
+	}
+#endif
 
 	if (mas.scroll.bar) {
 		mas.result.status = scrollbar_mouse_status_to_message(

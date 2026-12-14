@@ -1,0 +1,25 @@
+<!DOCTYPE html><html><body><h1 id="o">net</h1><script>
+var B='https://httpbin.org', out=[];
+function log(s){ out.push(s); console.log('NET ' + s); }
+(async function(){
+  try {
+    var r = await fetch(B + '/headers', { headers: { 'X-Test-Thing': 'abc123', 'Accept': 'application/json' } });
+    var j = await r.json(); log('custom header: ' + r.status + ' ' + j.headers['X-Test-Thing'] + ' accept=' + j.headers['Accept']);
+    r = await fetch(B + '/post', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ a: 1, b: 'two' }) });
+    j = await r.json(); log('json post: ' + r.status + ' json=' + JSON.stringify(j.json) + ' ctype=' + j.headers['Content-Type']);
+    r = await fetch(B + '/put', { method: 'PUT', body: 'hello' }); j = await r.json(); log('put: ' + r.status + ' data=' + j.data + ' ctype=' + j.headers['Content-Type']);
+    r = await fetch(B + '/patch', { method: 'PATCH', body: new URLSearchParams({ x: '1 2' }) }); j = await r.json(); log('patch: ' + r.status + ' form=' + JSON.stringify(j.form));
+    r = await fetch(B + '/delete', { method: 'DELETE' }); log('delete: ' + r.status + ' ok=' + r.ok);
+    r = await fetch(B + '/status/404'); log('404: status=' + r.status + ' ok=' + r.ok + ' text=' + r.statusText);
+    r = await fetch(B + '/status/418'); log('418: status=' + r.status + ' body=' + (await r.text()).length);
+    r = await fetch(B + '/redirect-to?url=' + encodeURIComponent(B + '/get') + '&status_code=303', { method: 'POST', body: 'x' });
+    j = await r.json(); log('303: ' + r.status + ' redirected=' + r.redirected + ' url=' + r.url);
+    r = await fetch(B + '/response-headers?X-Foo=bar&Cache-Control=no-cache'); log('resp headers: x-foo=' + r.headers.get('x-foo') + ' cc=' + r.headers.get('cache-control') + ' ct=' + r.headers.get('content-type'));
+    r = await fetch(B + '/get', { method: 'HEAD' }); log('head: ' + r.status + ' len=' + (await r.text()).length);
+    var x = new XMLHttpRequest(); x.open('POST', B + '/anything'); x.setRequestHeader('Content-Type', 'application/json'); x.setRequestHeader('X-Req', 'xhr');
+    x.onload = function(){ var jj = JSON.parse(x.responseText); log('xhr: ' + x.status + ' ' + x.statusText + ' method=' + jj.method + ' xreq=' + jj.headers['X-Req'] + ' ctype=' + x.getResponseHeader('Content-Type') + ' all=' + (x.getAllResponseHeaders().split('\r\n').length - 1)); log('DONE'); };
+    x.onerror = function(){ log('xhr error'); log('DONE'); };
+    x.send('{"q":1}');
+  } catch (e) { log('ERR ' + e + ' ' + e.stack); log('DONE'); }
+})();
+</script></body></html>

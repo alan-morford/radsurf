@@ -61,6 +61,10 @@ void js_destroythread(jsthread *thread)
 {
 }
 
+void js_set_current_script(jsthread *thread, struct dom_node *node)
+{
+}
+
 bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name)
 {
 	return true;
@@ -77,4 +81,9 @@ void js_handle_new_element(jsthread *thread, struct dom_element *node)
 
 void js_event_cleanup(jsthread *thread, struct dom_event *evt)
 {
+}
+
+bool js_exec_module(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name)
+{
+	return false;
 }

@@ -31,6 +31,7 @@ $(eval $(foreach PROP,$(AUTOGEN_PARSERS),$(call gen_prop_parser,$(PROP))))
 
 DIR_SOURCES :=				\
 	azimuth.c			\
+	grid.c				\
 	background.c			\
 	background_position.c		\
 	border.c			\
@@ -39,6 +40,7 @@ DIR_SOURCES :=				\
 	border_style.c			\
 	border_width.c			\
 	clip.c				\
+	transform.c			\
 	columns.c			\
 	column_rule.c			\
 	content.c			\
@@ -48,6 +50,7 @@ DIR_SOURCES :=				\
 	fill_opacity.c			\
 	flex.c				\
 	flex_flow.c			\
+	gap.c				\
 	font.c				\
 	font_family.c			\
 	font_weight.c			\
@@ -63,6 +66,8 @@ DIR_SOURCES :=				\
 	properties.c			\
 	quotes.c			\
 	stroke_opacity.c		\
+	aspect_ratio.c			\
+	ns_box.c			\
 	text_decoration.c		\
 	utils.c				\
 	voice_family.c

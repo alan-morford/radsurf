@@ -1,0 +1,68 @@
+/* Binding for browser using duktape and libdom
+ *
+ * MutationEvent: libdom's mutation events (DOMNodeInserted, DOMAttrModified
+ * ...) carry these; MutationObserver and custom elements are built on them.
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+init MutationEvent(struct dom_mutation_event *evt::evt);
+
+getter MutationEvent::relatedNode ()
+%{
+	struct dom_node *n = NULL;
+	if (dom_mutation_event_get_related_node(priv->parent.evt, &n) != DOM_NO_ERR || n == NULL) {
+		duk_push_null(ctx);
+		return 1;
+	}
+	dukky_push_node(ctx, n);
+	dom_node_unref(n);
+	return 1;
+%}
+
+getter MutationEvent::prevValue ()
+%{
+	dom_string *s = NULL;
+	if (dom_mutation_event_get_prev_value(priv->parent.evt, &s) != DOM_NO_ERR || s == NULL) {
+		duk_push_null(ctx);
+		return 1;
+	}
+	duk_push_lstring(ctx, dom_string_data(s), dom_string_byte_length(s));
+	dom_string_unref(s);
+	return 1;
+%}
+
+getter MutationEvent::newValue ()
+%{
+	dom_string *s = NULL;
+	if (dom_mutation_event_get_new_value(priv->parent.evt, &s) != DOM_NO_ERR || s == NULL) {
+		duk_push_null(ctx);
+		return 1;
+	}
+	duk_push_lstring(ctx, dom_string_data(s), dom_string_byte_length(s));
+	dom_string_unref(s);
+	return 1;
+%}
+
+getter MutationEvent::attrName ()
+%{
+	dom_string *s = NULL;
+	if (dom_mutation_event_get_attr_name(priv->parent.evt, &s) != DOM_NO_ERR || s == NULL) {
+		duk_push_null(ctx);
+		return 1;
+	}
+	duk_push_lstring(ctx, dom_string_data(s), dom_string_byte_length(s));
+	dom_string_unref(s);
+	return 1;
+%}
+
+getter MutationEvent::attrChange ()
+%{
+	dom_mutation_type t;
+	if (dom_mutation_event_get_attr_change(priv->parent.evt, &t) != DOM_NO_ERR) {
+		return 0;
+	}
+	duk_push_int(ctx, (duk_int_t)t);
+	return 1;
+%}

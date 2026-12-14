@@ -20,6 +20,7 @@
 
 #include <stdio.h>
 #include <stdbool.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -204,7 +205,16 @@ framebuffer_plot_rectangle(const struct redraw_context *ctx,
 	rect.y1 = nsrect->y1;
 
 	if (style->fill_type != PLOT_OP_TYPE_NONE) {
-		nsfb_plot_rectangle_fill(nsfb, &rect, style->fill_colour);
+		/* the top byte is 255 - alpha: see-through fills (rgba
+		 * backgrounds) are blended, as a 1x1 bitmap stretched */
+		unsigned int t = (unsigned int)style->fill_colour >> 24;
+		if (t == 0) {
+			nsfb_plot_rectangle_fill(nsfb, &rect, style->fill_colour);
+		} else if (t < 0xff && rect.x1 > rect.x0 && rect.y1 > rect.y0) {
+			nsfb_colour_t px = ((nsfb_colour_t)(0xff - t) << 24) |
+				(style->fill_colour & 0xffffff);
+			nsfb_plot_bitmap(nsfb, &rect, &px, 1, 1, 1, true);
+		}
 	}
 
 	if (style->stroke_type != PLOT_OP_TYPE_NONE) {
@@ -264,6 +274,241 @@ framebuffer_plot_polygon(const struct redraw_context *ctx,
  * \param transform A transform to apply to the path.
  * \return NSERROR_OK on success else error code.
  */
+/* ---- path rendering (SVG) -------------------------------------------
+ * Paths are flattened to line segments and scan converted with 4x4
+ * supersampling into an 8-bit coverage mask, which is then blended in
+ * the fill colour by the alpha-glyph blitter (that also clips).  All
+ * sub-paths fill together under the non-zero rule, so holes work.
+ */
+
+struct fbpath_edge {
+	float x0, y0, x1, y1;
+	int dir;
+};
+
+struct fbpath {
+	struct fbpath_edge *e;
+	unsigned int n, alloc;
+	float minx, miny, maxx, maxy;
+};
+
+static bool fbpath_add(struct fbpath *pa, float x0, float y0,
+		float x1, float y1)
+{
+	struct fbpath_edge *e;
+
+	if (y0 == y1)
+		return true;	/* horizontal edges never cross a scanline */
+	if (pa->n == pa->alloc) {
+		unsigned int na = pa->alloc ? pa->alloc * 2 : 64;
+		e = realloc(pa->e, na * sizeof(*e));
+		if (e == NULL)
+			return false;
+		pa->e = e;
+		pa->alloc = na;
+	}
+	e = &pa->e[pa->n++];
+	if (y0 < y1) {
+		e->x0 = x0; e->y0 = y0; e->x1 = x1; e->y1 = y1; e->dir = 1;
+	} else {
+		e->x0 = x1; e->y0 = y1; e->x1 = x0; e->y1 = y0; e->dir = -1;
+	}
+	if (x0 < pa->minx) pa->minx = x0;
+	if (x1 < pa->minx) pa->minx = x1;
+	if (x0 > pa->maxx) pa->maxx = x0;
+	if (x1 > pa->maxx) pa->maxx = x1;
+	if (e->y0 < pa->miny) pa->miny = e->y0;
+	if (e->y1 > pa->maxy) pa->maxy = e->y1;
+	return true;
+}
+
+static void fbpath_reset(struct fbpath *pa)
+{
+	pa->n = 0;
+	pa->minx = pa->miny = 1e30f;
+	pa->maxx = pa->maxy = -1e30f;
+}
+
+struct fbpath_cross {
+	float x;
+	int dir;
+};
+
+static int fbpath_edge_cmp(const void *a, const void *b)
+{
+	float d = ((const struct fbpath_edge *) a)->y0 -
+		((const struct fbpath_edge *) b)->y0;
+	return d < 0 ? -1 : d > 0;
+}
+
+/* scan convert the edges and blend them in colour c: edges sorted by top,
+ * an active list of those crossing the sub-scanline, crossings kept in
+ * order by insertion sort (few per line) */
+static bool fbpath_fill(struct fbpath *pa, colour c)
+{
+	nsfb_bbox_t clip, loc;
+	int x0, y0, x1, y1, w, h, y, k;
+	uint8_t *cov;
+	uint16_t *acc;
+	struct fbpath_cross *xs;
+	unsigned int *act, nact = 0, next = 0;
+	unsigned int calpha;
+
+	if (pa->n == 0)
+		return true;
+	/* the colour's own alpha (top byte is 255 - alpha) scales coverage */
+	calpha = 255 - ((c >> 24) & 0xff);
+	c &= 0xffffff;
+	if (calpha == 0)
+		return true;
+	nsfb_plot_get_clip(nsfb, &clip);
+	/* clamp in float first: huge or non-finite coordinates must not
+	 * overflow the int conversion */
+	if (!(pa->minx <= pa->maxx) || !(pa->miny <= pa->maxy))
+		return true;
+	{
+		float fx0 = floorf(pa->minx), fy0 = floorf(pa->miny);
+		float fx1 = ceilf(pa->maxx) + 1, fy1 = ceilf(pa->maxy) + 1;
+		if (fx0 < clip.x0) fx0 = clip.x0;
+		if (fy0 < clip.y0) fy0 = clip.y0;
+		if (fx1 > clip.x1) fx1 = clip.x1;
+		if (fy1 > clip.y1) fy1 = clip.y1;
+		if (fx0 >= fx1 || fy0 >= fy1)
+			return true;
+		x0 = (int) fx0; y0 = (int) fy0;
+		x1 = (int) fx1; y1 = (int) fy1;
+	}
+	w = x1 - x0;
+	h = y1 - y0;
+	if (w <= 0 || h <= 0)
+		return true;
+
+	cov = calloc((size_t) w * h, 1);
+	acc = malloc(sizeof(*acc) * w);
+	xs = malloc(sizeof(*xs) * pa->n);
+	act = malloc(sizeof(*act) * pa->n);
+	if (cov == NULL || acc == NULL || xs == NULL || act == NULL) {
+		free(cov); free(acc); free(xs); free(act);
+		return false;
+	}
+	qsort(pa->e, pa->n, sizeof(*pa->e), fbpath_edge_cmp);
+
+	for (y = 0; y < h; y++) {
+		int any = 0;
+		memset(acc, 0, sizeof(*acc) * w);
+		for (k = 0; k < 4; k++) {
+			float sy = y0 + y + (k + 0.5f) * 0.25f;
+			unsigned int i, j, nx = 0;
+			int wind = 0;
+
+			/* edges starting at or above this line join */
+			while (next < pa->n && pa->e[next].y0 <= sy)
+				act[nact++] = next++;
+			/* crossings of the active edges; drop finished ones */
+			for (i = 0, j = 0; i < nact; i++) {
+				const struct fbpath_edge *e = &pa->e[act[i]];
+				struct fbpath_cross cx;
+				if (sy >= e->y1)
+					continue;
+				act[j++] = act[i];
+				if (sy < e->y0)
+					continue;
+				cx.x = e->x0 + (sy - e->y0) *
+					(e->x1 - e->x0) / (e->y1 - e->y0);
+				cx.dir = e->dir;
+				/* insertion sort */
+				{
+					unsigned int m = nx;
+					while (m > 0 && xs[m - 1].x > cx.x) {
+						xs[m] = xs[m - 1];
+						m--;
+					}
+					xs[m] = cx;
+				}
+				nx++;
+			}
+			nact = j;
+			if (nx < 2)
+				continue;
+			any = 1;
+			for (i = 0; i + 1 < nx; i++) {
+				int sa, sb, s;
+				wind += xs[i].dir;
+				if (wind == 0)
+					continue;
+				/* subsamples at x + (j + 0.5) / 4 inside */
+				sa = (int) ceilf((xs[i].x - x0) * 4 - 0.5f);
+				sb = (int) ceilf((xs[i + 1].x - x0) * 4 - 0.5f);
+				if (sa < 0) sa = 0;
+				if (sb > w * 4) sb = w * 4;
+				s = sa;
+				while (s < sb && (s & 3))
+					acc[s++ >> 2]++;
+				while (s + 4 <= sb) {
+					acc[s >> 2] += 4;
+					s += 4;
+				}
+				while (s < sb)
+					acc[s++ >> 2]++;
+			}
+		}
+		if (!any)
+			continue;
+		for (k = 0; k < w; k++) {
+			unsigned int a = acc[k] * calpha / 16;
+			cov[(size_t) y * w + k] = a > 255 ? 255 : a;
+		}
+	}
+	free(act);
+
+	loc.x0 = x0;
+	loc.y0 = y0;
+	loc.x1 = x1;
+	loc.y1 = y1;
+	nsfb_plot_glyph8(nsfb, &loc, cov, w, c);
+
+	free(cov);
+	free(acc);
+	free(xs);
+	return true;
+}
+
+/* a stroke segment as a filled quad (consistent winding, so they union) */
+static bool fbpath_stroke_seg(struct fbpath *pa, float ax, float ay,
+		float bx, float by, float hw)
+{
+	float dx = bx - ax, dy = by - ay;
+	float len = sqrtf(dx * dx + dy * dy);
+	float nx, ny;
+
+	if (len < 1e-4f)
+		return true;
+	/* extend by half the width at both ends: square caps and joins */
+	dx = dx / len * hw;
+	dy = dy / len * hw;
+	nx = -dy;
+	ny = dx;
+	ax -= dx; ay -= dy;
+	bx += dx; by += dy;
+	return fbpath_add(pa, ax + nx, ay + ny, bx + nx, by + ny) &&
+		fbpath_add(pa, bx + nx, by + ny, bx - nx, by - ny) &&
+		fbpath_add(pa, bx - nx, by - ny, ax - nx, ay - ny) &&
+		fbpath_add(pa, ax - nx, ay - ny, ax + nx, ay + ny);
+}
+
+/**
+ * Plots a path.
+ *
+ * Path plot consisting of cubic Bezier curves. Line and fill colour is
+ *  controlled by the plot style.
+ *
+ * \param ctx The current redraw context.
+ * \param pstyle Style controlling the path plot.
+ * \param p elements of path
+ * \param n nunber of elements on path
+ * \param transform A transform to apply to the path.
+ * \return NSERROR_OK on success else error code.
+ */
 static nserror
 framebuffer_plot_path(const struct redraw_context *ctx,
 		const plot_style_t *pstyle,
@@ -271,10 +516,210 @@ framebuffer_plot_path(const struct redraw_context *ctx,
 		unsigned int n,
 		const float transform[6])
 {
-	NSLOG(netsurf, INFO, "path unimplemented");
-	return NSERROR_OK;
+	/* flattened points of every sub-path; "closed" marks ends */
+	float *pts = NULL;
+	unsigned char *brk = NULL;	/* 1: starts a sub-path, 2: closed */
+	unsigned int np = 0, alloc = 0, i = 0, start = 0;
+	float cx = 0, cy = 0, sx = 0, sy = 0;
+	float scale = sqrtf(fabsf(transform[0] * transform[3] -
+				  transform[1] * transform[2]));
+	struct fbpath pa = { 0 };
+	bool fill = pstyle->fill_colour != NS_TRANSPARENT;
+	bool stroke = pstyle->stroke_colour != NS_TRANSPARENT &&
+		pstyle->stroke_width > 0;
+	nserror res = NSERROR_OK;
+
+	if (!fill && !stroke)
+		return NSERROR_OK;
+
+#define TX(x, y) (transform[0] * (x) + transform[2] * (y) + transform[4])
+#define TY(x, y) (transform[1] * (x) + transform[3] * (y) + transform[5])
+#define ADDPT(px, py, b) do {						\
+		if (np == alloc) {					\
+			unsigned int na = alloc ? alloc * 2 : 256;	\
+			float *t = realloc(pts, na * 2 * sizeof(float)); \
+			unsigned char *tb = realloc(brk, na);		\
+			if (t == NULL || tb == NULL) {			\
+				free(t ? t : pts);			\
+				free(tb ? tb : brk);			\
+				return NSERROR_NOMEM;			\
+			}						\
+			pts = t; brk = tb; alloc = na;			\
+		}							\
+		pts[np * 2] = TX(px, py);				\
+		pts[np * 2 + 1] = TY(px, py);				\
+		brk[np] = (b);						\
+		np++;							\
+	} while (0)
+
+	while (i < n) {
+		switch ((int) p[i]) {
+		case PLOTTER_PATH_MOVE:
+			if (i + 2 >= n) goto done;
+			cx = sx = p[i + 1];
+			cy = sy = p[i + 2];
+			start = np;
+			ADDPT(cx, cy, 1);
+			i += 3;
+			break;
+		case PLOTTER_PATH_LINE:
+			if (i + 2 >= n) goto done;
+			cx = p[i + 1];
+			cy = p[i + 2];
+			ADDPT(cx, cy, 0);
+			i += 3;
+			break;
+		case PLOTTER_PATH_BEZIER: {
+			float x1, y1, x2, y2, x3, y3, len;
+			int steps, s;
+			if (i + 6 >= n) goto done;
+			x1 = p[i + 1]; y1 = p[i + 2];
+			x2 = p[i + 3]; y2 = p[i + 4];
+			x3 = p[i + 5]; y3 = p[i + 6];
+			len = (hypotf(x1 - cx, y1 - cy) + hypotf(x2 - x1, y2 - y1) +
+			       hypotf(x3 - x2, y3 - y2)) * scale;
+			steps = (int) (len / 2.0f);
+			if (steps < 2) steps = 2;
+			if (steps > 64) steps = 64;
+			for (s = 1; s <= steps; s++) {
+				float t = (float) s / steps, u = 1 - t;
+				float bx = u * u * u * cx + 3 * u * u * t * x1 +
+					3 * u * t * t * x2 + t * t * t * x3;
+				float by = u * u * u * cy + 3 * u * u * t * y1 +
+					3 * u * t * t * y2 + t * t * t * y3;
+				ADDPT(bx, by, 0);
+			}
+			cx = x3;
+			cy = y3;
+			i += 7;
+			break;
+		}
+		case PLOTTER_PATH_CLOSE:
+			if (np > start)
+				brk[start] |= 2;	/* closed sub-path */
+			cx = sx;
+			cy = sy;
+			i += 1;
+			break;
+		default:
+			goto done;
+		}
+	}
+done:
+#undef ADDPT
+#undef TX
+#undef TY
+
+	if (np == 0) {
+		free(pts);
+		free(brk);
+		return NSERROR_OK;
+	}
+
+	/* fill: every sub-path closed */
+	if (fill) {
+		unsigned int a = 0, b;
+		fbpath_reset(&pa);
+		while (a < np) {
+			for (b = a + 1; b < np && !(brk[b] & 1); b++) {
+				if (!fbpath_add(&pa, pts[(b - 1) * 2],
+						pts[(b - 1) * 2 + 1],
+						pts[b * 2], pts[b * 2 + 1]))
+					res = NSERROR_NOMEM;
+			}
+			if (!fbpath_add(&pa, pts[(b - 1) * 2], pts[(b - 1) * 2 + 1],
+					pts[a * 2], pts[a * 2 + 1]))
+				res = NSERROR_NOMEM;
+			a = b;
+		}
+		if (res == NSERROR_OK && !fbpath_fill(&pa,
+			ctx->mask ? ctx->mask_colour : pstyle->fill_colour))
+			res = NSERROR_NOMEM;
+	}
+
+	/* stroke: segments as quads; closed sub-paths get their last edge */
+	if (stroke && res == NSERROR_OK) {
+		float hw = plot_style_fixed_to_float(pstyle->stroke_width) *
+			scale / 2;
+		unsigned int a = 0, b;
+		if (hw < 0.5f)
+			hw = 0.5f;
+		fbpath_reset(&pa);
+		while (a < np) {
+			for (b = a + 1; b < np && !(brk[b] & 1); b++)
+				fbpath_stroke_seg(&pa, pts[(b - 1) * 2],
+						pts[(b - 1) * 2 + 1],
+						pts[b * 2], pts[b * 2 + 1], hw);
+			if (brk[a] & 2)
+				fbpath_stroke_seg(&pa, pts[(b - 1) * 2],
+						pts[(b - 1) * 2 + 1],
+						pts[a * 2], pts[a * 2 + 1], hw);
+			a = b;
+		}
+		if (!fbpath_fill(&pa, ctx->mask ? ctx->mask_colour :
+				pstyle->stroke_colour))
+			res = NSERROR_NOMEM;
+	}
+
+	free(pa.e);
+	free(pts);
+	free(brk);
+	return res;
 }
 
+
+/* a bitmap as a mask: its alpha, scaled, painted in ctx->mask_colour */
+static nserror
+framebuffer_plot_bitmap_mask(const struct redraw_context *ctx, nsfb_t *bm,
+		int x, int y, int width, int height,
+		bool repeat_x, bool repeat_y)
+{
+	nsfb_bbox_t clipbox, loc;
+	int bmwidth, bmheight, bmstride, tx, ty, i, j;
+	enum nsfb_format_e bmformat;
+	unsigned char *bmptr;
+	uint8_t *cov;
+
+	if (width <= 0 || height <= 0 || width > 4096 || height > 4096)
+		return NSERROR_OK;
+	nsfb_get_geometry(bm, &bmwidth, &bmheight, &bmformat);
+	nsfb_get_buffer(bm, &bmptr, &bmstride);
+	if (bmwidth <= 0 || bmheight <= 0 || bmptr == NULL)
+		return NSERROR_OK;
+
+	cov = malloc((size_t) width * height);
+	if (cov == NULL)
+		return NSERROR_NOMEM;
+	for (j = 0; j < height; j++) {
+		const uint32_t *row = (const uint32_t *) (void *) (bmptr +
+				(size_t) (j * bmheight / height) * bmstride);
+		for (i = 0; i < width; i++) {
+			uint32_t px = row[i * bmwidth / width];
+			cov[(size_t) j * width + i] =
+				bmformat == NSFB_FMT_XBGR8888 ||
+				bmformat == NSFB_FMT_XRGB8888 ? 255 : px >> 24;
+		}
+	}
+
+	nsfb_plot_get_clip(nsfb, &clipbox);
+	if (repeat_x)
+		for (; x > clipbox.x0; x -= width);
+	if (repeat_y)
+		for (; y > clipbox.y0; y -= height);
+	for (ty = y; ty < (repeat_y ? clipbox.y1 : y + 1); ty += height) {
+		for (tx = x; tx < (repeat_x ? clipbox.x1 : x + 1);
+				tx += width) {
+			loc.x0 = tx;
+			loc.y0 = ty;
+			loc.x1 = tx + width;
+			loc.y1 = ty + height;
+			nsfb_plot_glyph8(nsfb, &loc, cov, width,
+					ctx->mask_colour);
+		}
+	}
+	free(cov);
+	return NSERROR_OK;
+}
 
 /**
  * Plot a bitmap
@@ -319,6 +764,10 @@ framebuffer_plot_bitmap(const struct redraw_context *ctx,
 	enum nsfb_format_e bmformat;
 	unsigned char *bmptr;
 	nsfb_t *bm = (nsfb_t *)bitmap;
+
+	if (ctx->mask)
+		return framebuffer_plot_bitmap_mask(ctx, bm, x, y, width,
+				height, repeat_x, repeat_y);
 
 	/* x and y define coordinate of top left of of the initial explicitly
 	 * placed tile. The width and height are the image scaling and the
@@ -422,12 +871,51 @@ framebuffer_plot_text(const struct redraw_context *ctx,
 	FT_Glyph glyph;
 	FT_BitmapGlyph bglyph;
 	nsfb_bbox_t loc;
+	/* zoomed text: the zoomed font's rounded advances drift from the
+	 * width the layout measured (at layout_size) and neighbouring words
+	 * overlap; the run keeps the zoomed font's spacing, spread evenly
+	 * over the laid out width scaled */
+	bool zoomed = fstyle->layout_size > 0 &&
+		fstyle->layout_size != fstyle->size &&
+		fstyle->layout_key ==
+		PLOT_LAYOUT_KEY(fstyle->layout_size, fstyle->size);
+	int x0 = x, nat_x = 0;
+	int64_t want = 0, nat = 0;
+
+	if (zoomed) {
+		plot_font_style_t base = *fstyle;
+		int bw = 0;
+		base.size = fstyle->layout_size;
+		base.layout_size = 0;
+		base.layout_key = 0;
+		while (nxtchr < length) {
+			FT_Glyph g;
+			ucs4 = utf8_to_ucs4(text + nxtchr, length - nxtchr);
+			nxtchr = utf8_next(text, length, nxtchr);
+			g = fb_getglyph(&base, ucs4);
+			if (g != NULL)
+				bw += g->advance.x >> 16;
+			g = fb_getglyph(fstyle, ucs4);
+			if (g != NULL)
+				nat += g->advance.x >> 16;
+		}
+		nxtchr = 0;
+		want = ((int64_t)bw * fstyle->size + fstyle->layout_size / 2) /
+			fstyle->layout_size;
+		if (nat <= 0 || want <= 0)
+			zoomed = false;
+	}
 
 	while (nxtchr < length) {
 		ucs4 = utf8_to_ucs4(text + nxtchr, length - nxtchr);
 		nxtchr = utf8_next(text, length, nxtchr);
 
 		glyph = fb_getglyph(fstyle, ucs4);
+		if (zoomed) {
+			x = x0 + (int)((nat_x * want + nat / 2) / nat);
+			if (glyph != NULL)
+				nat_x += glyph->advance.x >> 16;
+		}
 		if (glyph == NULL)
 			continue;
 
@@ -454,11 +942,63 @@ framebuffer_plot_text(const struct redraw_context *ctx,
 					     fstyle->foreground);
 			}
 		}
-		x += glyph->advance.x >> 16;
+		if (!zoomed)
+			x += glyph->advance.x >> 16;
 
 	}
 	return NSERROR_OK;
 
+}
+
+/* exported interface documented in framebuffer.h */
+int framebuffer_text_mask(const struct plot_font_style *fstyle,
+		const char *text, size_t length,
+		uint8_t *mask, int w, int h, int x, int y)
+{
+	uint32_t ucs4;
+	size_t nxtchr = 0;
+	FT_Glyph glyph;
+	FT_BitmapGlyph bglyph;
+	int x0 = x;
+
+	while (nxtchr < length) {
+		int gx, gy, row, col;
+
+		ucs4 = utf8_to_ucs4(text + nxtchr, length - nxtchr);
+		nxtchr = utf8_next(text, length, nxtchr);
+
+		glyph = fb_getglyph(fstyle, ucs4);
+		if (glyph == NULL)
+			continue;
+
+		if (glyph->format == FT_GLYPH_FORMAT_BITMAP) {
+			bglyph = (FT_BitmapGlyph)glyph;
+			gx = x + bglyph->left;
+			gy = y - bglyph->top;
+			for (row = 0; row < (int)bglyph->bitmap.rows; row++) {
+				const uint8_t *src = bglyph->bitmap.buffer +
+						row * bglyph->bitmap.pitch;
+				int my = gy + row;
+				if (my < 0 || my >= h)
+					continue;
+				for (col = 0; col < (int)bglyph->bitmap.width; col++) {
+					int mx = gx + col, v;
+					if (mx < 0 || mx >= w)
+						continue;
+					if (bglyph->bitmap.pixel_mode ==
+					    FT_PIXEL_MODE_MONO)
+						v = (src[col >> 3] &
+						     (0x80 >> (col & 7))) ? 255 : 0;
+					else
+						v = src[col];
+					if (v > mask[my * w + mx])
+						mask[my * w + mx] = v;
+				}
+			}
+		}
+		x += glyph->advance.x >> 16;
+	}
+	return x - x0;
 }
 
 #else
@@ -521,6 +1061,133 @@ framebuffer_plot_text(const struct redraw_context *ctx,
 #endif
 
 
+/* ---- rounded clipping (border-radius on images and overflow) ------- */
+
+#define RCLIP_DEPTH 8
+static struct rclip {
+	struct rect box;
+	float r[8];
+	uint32_t *save[4];	/**< saved pixels under each corner */
+	struct rect cr[4];	/**< corner rectangles (clipped to screen) */
+} rclip_stack[RCLIP_DEPTH];
+static int rclip_depth;
+
+static void rclip_free(struct rclip *rc)
+{
+	int i;
+	for (i = 0; i < 4; i++) {
+		free(rc->save[i]);
+		rc->save[i] = NULL;
+	}
+}
+
+static nserror
+framebuffer_rounded_clip(const struct redraw_context *ctx,
+		const struct rect *box, const float *radii, bool begin)
+{
+	uint8_t *fb;
+	int stride, w, h, i, x, y;
+	enum nsfb_format_e fmt;
+	struct rclip *rc;
+
+	if (box == NULL) {
+		while (rclip_depth > 0)
+			rclip_free(&rclip_stack[--rclip_depth]);
+		return NSERROR_OK;
+	}
+	if (nsfb_get_buffer(nsfb, &fb, &stride) != 0 || fb == NULL)
+		return NSERROR_OK;
+	nsfb_get_geometry(nsfb, &w, &h, &fmt);
+	if (fmt != NSFB_FMT_XRGB8888 && fmt != NSFB_FMT_XBGR8888 &&
+			fmt != NSFB_FMT_ARGB8888 && fmt != NSFB_FMT_ABGR8888)
+		return NSERROR_OK;
+
+	if (begin) {
+		if (rclip_depth >= RCLIP_DEPTH) {
+			rclip_depth++;	/* counted, not clipped */
+			return NSERROR_OK;
+		}
+		rc = &rclip_stack[rclip_depth++];
+		rc->box = *box;
+		memcpy(rc->r, radii, sizeof(rc->r));
+		for (i = 0; i < 4; i++) {
+			int rx = (int) ceilf(radii[i * 2]);
+			int ry = (int) ceilf(radii[i * 2 + 1]);
+			struct rect *c = &rc->cr[i];
+			rc->save[i] = NULL;
+			if (rx <= 0 || ry <= 0)
+				continue;
+			c->x0 = (i == 0 || i == 3) ? box->x0 : box->x1 - rx;
+			c->x1 = c->x0 + rx;
+			c->y0 = (i < 2) ? box->y0 : box->y1 - ry;
+			c->y1 = c->y0 + ry;
+			if (c->x0 < 0) c->x0 = 0;
+			if (c->y0 < 0) c->y0 = 0;
+			if (c->x1 > w) c->x1 = w;
+			if (c->y1 > h) c->y1 = h;
+			if (c->x0 >= c->x1 || c->y0 >= c->y1)
+				continue;
+			rc->save[i] = malloc(sizeof(uint32_t) *
+					(c->x1 - c->x0) * (c->y1 - c->y0));
+			if (rc->save[i] == NULL)
+				continue;
+			for (y = c->y0; y < c->y1; y++)
+				memcpy(rc->save[i] + (y - c->y0) *
+						(c->x1 - c->x0),
+					fb + y * stride + c->x0 * 4,
+					(c->x1 - c->x0) * 4);
+		}
+		return NSERROR_OK;
+	}
+
+	if (rclip_depth == 0)
+		return NSERROR_OK;
+	if (rclip_depth > RCLIP_DEPTH) {
+		rclip_depth--;
+		return NSERROR_OK;
+	}
+	rc = &rclip_stack[--rclip_depth];
+	for (i = 0; i < 4; i++) {
+		struct rect *c = &rc->cr[i];
+		float rx = rc->r[i * 2], ry = rc->r[i * 2 + 1];
+		/* the ellipse centre */
+		float ecx = (i == 0 || i == 3) ? rc->box.x0 + rx :
+			rc->box.x1 - rx;
+		float ecy = (i < 2) ? rc->box.y0 + ry : rc->box.y1 - ry;
+		float rmin = rx < ry ? rx : ry;
+		int cw;
+		if (rc->save[i] == NULL)
+			continue;
+		cw = c->x1 - c->x0;
+		for (y = c->y0; y < c->y1; y++) {
+			uint8_t *row = fb + y * stride;
+			uint32_t *sv = rc->save[i] + (y - c->y0) * cw;
+			float dy = (y + 0.5f - ecy) / ry;
+			for (x = c->x0; x < c->x1; x++) {
+				float dx = (x + 0.5f - ecx) / rx;
+				float f = sqrtf(dx * dx + dy * dy);
+				float out = (f - 1) * rmin + 0.5f;
+				uint8_t *px, *sp;
+				unsigned int a, k;
+				if (out <= 0)
+					continue;
+				px = row + x * 4;
+				sp = (uint8_t *) &sv[x - c->x0];
+				if (out >= 1) {
+					memcpy(px, sp, 4);
+					continue;
+				}
+				a = (unsigned int) (out * 256);
+				for (k = 0; k < 4; k++)
+					px[k] = (sp[k] * a + px[k] * (256 - a))
+						>> 8;
+			}
+		}
+	}
+	rclip_free(rc);
+	return NSERROR_OK;
+}
+
 /** framebuffer plot operation table */
 const struct plotter_table fb_plotters = {
 	.clip = framebuffer_plot_clip,
@@ -533,6 +1200,7 @@ const struct plotter_table fb_plotters = {
 	.bitmap = framebuffer_plot_bitmap,
 	.text = framebuffer_plot_text,
 	.option_knockout = true,
+	.rounded_clip = framebuffer_rounded_clip,
 };
 
 
@@ -603,6 +1271,9 @@ framebuffer_initialise(const char *fename, int width, int height, int bpp)
 	return NULL;
     }
 
+    /* On webOS no cursor image is ever set: the cursor then only
+     * tracks the pointer position, which fbtk needs to route clicks.
+     */
     nsfb_cursor_init(nsfb);
 
     if (nsfb_init(nsfb) == -1) {
@@ -643,6 +1314,11 @@ framebuffer_finalise(void)
 bool
 framebuffer_set_cursor(struct fbtk_bitmap *bm)
 {
+#ifdef __webos__
+    /* touch screen: no pointer */
+    (void)bm;
+    return true;
+#endif
     return nsfb_cursor_set(nsfb, (nsfb_colour_t *)bm->pixdata, bm->width, bm->height, bm->width, bm->hot_x, bm->hot_y);
 }
 

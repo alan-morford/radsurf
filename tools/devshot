@@ -1,0 +1,12 @@
+#!/bin/bash
+NSROOT=${NSROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}; case "$NSROOT" in */tests) NSROOT=${NSROOT%/tests};; esac; . "$NSROOT/scripts/settings.sh"
+# devshot <local.png> : capture the PDK app layer (/dev/fb1) of the TouchPad
+"$NSROOT/tools/dev" "dd if=/dev/fb1 of=/media/internal/_fb1.raw bs=4096 count=768 2>/dev/null"
+T=$(mktemp)
+timeout 120 "$NOVACOM" $NOVACOM_DEV get file:///media/internal/_fb1.raw > $T </dev/null
+python3 -c "
+import sys
+from PIL import Image
+d=open('$T','rb').read()
+Image.frombytes('RGBA',(1024,768),d[:1024*768*4],'raw','BGRA').convert('RGB').save(sys.argv[1])" "$1"
+rm -f $T

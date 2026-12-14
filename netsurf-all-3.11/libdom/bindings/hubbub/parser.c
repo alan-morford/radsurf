@@ -8,6 +8,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <hubbub/errors.h>
@@ -52,7 +53,70 @@ struct dom_hubbub_parser {
 	dom_script script;      /**< Script callback function */
 
 	void *mctx;		/**< Pointer to client data */
+
+	/* Text batching.  The tokeniser hands text over in pieces (inside a
+	 * <script>, at every '<'); appending each piece to the DOM copies the
+	 * whole text so far and fires mutation events, which is quadratic
+	 * for big inline scripts.  Pieces for the same parent are collected
+	 * here and appended once, before any other tree operation, before a
+	 * script runs and at the end of each chunk. */
+	struct dom_node *tb_parent;	/**< parent of the pending text */
+	struct dom_node *tb_node;	/**< its last child, a text node */
+	uint8_t *tb_buf;		/**< text not yet appended */
+	size_t tb_len, tb_cap;
 };
+
+static void tb_flush(dom_hubbub_parser *p)
+{
+	dom_string *str;
+	if (p->tb_len == 0 || p->tb_node == NULL) {
+		p->tb_len = 0;
+		return;
+	}
+	if (dom_string_create(p->tb_buf, p->tb_len, &str) == DOM_NO_ERR) {
+		dom_characterdata_append_data(
+				(struct dom_characterdata *) p->tb_node, str);
+		dom_string_unref(str);
+	}
+	p->tb_len = 0;
+}
+
+static void tb_reset(dom_hubbub_parser *p)
+{
+	tb_flush(p);
+	if (p->tb_node != NULL)
+		dom_node_unref(p->tb_node);
+	if (p->tb_parent != NULL)
+		dom_node_unref(p->tb_parent);
+	p->tb_node = p->tb_parent = NULL;
+}
+
+static bool tb_add(dom_hubbub_parser *p, struct dom_node *child)
+{
+	dom_string *data = NULL;
+	size_t len;
+	if (dom_characterdata_get_data((struct dom_characterdata *) child,
+			&data) != DOM_NO_ERR || data == NULL)
+		return false;
+	len = dom_string_byte_length(data);
+	if (p->tb_len + len > p->tb_cap) {
+		size_t cap = p->tb_cap ? p->tb_cap : 4096;
+		uint8_t *b;
+		while (cap < p->tb_len + len)
+			cap *= 2;
+		b = realloc(p->tb_buf, cap);
+		if (b == NULL) {
+			dom_string_unref(data);
+			return false;
+		}
+		p->tb_buf = b;
+		p->tb_cap = cap;
+	}
+	memcpy(p->tb_buf + p->tb_len, dom_string_data(data), len);
+	p->tb_len += len;
+	dom_string_unref(data);
+	return true;
+}
 
 /* Forward declaration to break reference loop */
 static hubbub_error add_attributes(void *parser, void *node,
@@ -66,6 +130,7 @@ static hubbub_error add_attributes(void *parser, void *node,
 static hubbub_error create_comment(void *parser, const hubbub_string *data,
 		void **result)
 {
+	tb_reset((dom_hubbub_parser *) parser);
 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
 	dom_exception err;
 	dom_string *str;
@@ -116,6 +181,7 @@ static char *parser_strndup(const char *s, size_t n)
 static hubbub_error create_doctype(void *parser, const hubbub_doctype *doctype,
 		void **result)
 {
+	tb_reset((dom_hubbub_parser *) parser);
 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
 	dom_exception err;
 	char *qname, *public_id = NULL, *system_id = NULL;
@@ -186,6 +252,7 @@ fail:
 static hubbub_error create_element(void *parser, const hubbub_tag *tag,
 		void **result)
 {
+	tb_reset((dom_hubbub_parser *) parser);
 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
 	dom_exception err;
 	dom_string *name;
@@ -340,7 +407,70 @@ static hubbub_error append_child(void *parser, void *parent, void *child,
 {
 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
 	dom_exception err;
+	dom_node_type ct, pt;
 
+	/* a fragment parse of a whole document (document.open/write) puts
+	 * the doctype on the document itself: fragments can't hold one */
+	if (dom_node_get_node_type((struct dom_node *) child, &ct) ==
+			DOM_NO_ERR && ct == DOM_DOCUMENT_TYPE_NODE &&
+	    dom_node_get_node_type((struct dom_node *) parent, &pt) ==
+			DOM_NO_ERR && pt == DOM_DOCUMENT_FRAGMENT_NODE) {
+		struct dom_node *first = NULL;
+		dom_node_get_first_child(dom_parser->doc, &first);
+		if (first != NULL) {
+			/* the document has content (innerHTML): ignore it */
+			dom_node_unref(first);
+			*result = dom_node_ref(child);
+			return HUBBUB_OK;
+		}
+		parent = dom_parser->doc;
+	}
+
+	if (dom_node_get_node_type((struct dom_node *) child, &ct) ==
+			DOM_NO_ERR && ct == DOM_TEXT_NODE) {
+		struct dom_node *last = NULL;
+		if (dom_parser->tb_parent == parent &&
+		    dom_parser->tb_node != NULL &&
+		    dom_node_get_last_child((struct dom_node *) parent,
+				&last) == DOM_NO_ERR) {
+			bool same = last == dom_parser->tb_node;
+			if (last != NULL)
+				dom_node_unref(last);
+			if (same && tb_add(dom_parser,
+					(struct dom_node *) child)) {
+				*result = dom_node_ref((struct dom_node *) child);
+				return HUBBUB_OK;
+			}
+		}
+		tb_reset(dom_parser);
+		err = dom_node_append_child((struct dom_node *) parent,
+					    (struct dom_node *) child,
+					    (struct dom_node **) result);
+		if (err != DOM_NO_ERR) {
+			dom_parser->msg(DOM_MSG_CRITICAL, dom_parser->mctx,
+					"Can't append child '%p' for parent '%p'",
+					child, parent);
+			return HUBBUB_UNKNOWN;
+		}
+		/* later pieces for this parent go to its (maybe merged)
+		 * last text node */
+		last = NULL;
+		if (dom_node_get_last_child((struct dom_node *) parent,
+				&last) == DOM_NO_ERR && last != NULL) {
+			dom_node_type lt;
+			if (dom_node_get_node_type(last, &lt) == DOM_NO_ERR &&
+			    lt == DOM_TEXT_NODE) {
+				dom_parser->tb_node = last;
+				dom_parser->tb_parent =
+					dom_node_ref((struct dom_node *) parent);
+			} else {
+				dom_node_unref(last);
+			}
+		}
+		return HUBBUB_OK;
+	}
+
+	tb_reset(dom_parser);
 	err = dom_node_append_child((struct dom_node *) parent,
 				    (struct dom_node *) child,
 				    (struct dom_node **) result);
@@ -357,6 +487,7 @@ static hubbub_error append_child(void *parser, void *parent, void *child,
 static hubbub_error insert_before(void *parser, void *parent, void *child,
 		void *ref_child, void **result)
 {
+	tb_reset((dom_hubbub_parser *) parser);
 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
 	dom_exception err;
 
@@ -377,6 +508,7 @@ static hubbub_error insert_before(void *parser, void *parent, void *child,
 static hubbub_error remove_child(void *parser, void *parent, void *child,
 		void **result)
 {
+	tb_reset((dom_hubbub_parser *) parser);
 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
 	dom_exception err;
 
@@ -395,6 +527,7 @@ static hubbub_error remove_child(void *parser, void *parent, void *child,
 static hubbub_error clone_node(void *parser, void *node, bool deep,
 		void **result)
 {
+	tb_reset((dom_hubbub_parser *) parser);
 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
 	dom_exception err;
 
@@ -412,6 +545,7 @@ static hubbub_error clone_node(void *parser, void *node, bool deep,
 static hubbub_error reparent_children(void *parser, void *node,
 		void *new_parent)
 {
+	tb_reset((dom_hubbub_parser *) parser);
 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
 	dom_exception err;
 	struct dom_node *child, *result;
@@ -456,6 +590,7 @@ fail:
 static hubbub_error get_parent(void *parser, void *node, bool element_only,
 		void **result)
 {
+	tb_reset((dom_hubbub_parser *) parser);
 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
 	dom_exception err;
 	struct dom_node *parent;
@@ -496,6 +631,7 @@ fail:
 
 static hubbub_error has_children(void *parser, void *node, bool *result)
 {
+	tb_reset((dom_hubbub_parser *) parser);
 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
 	dom_exception err;
 
@@ -510,6 +646,7 @@ static hubbub_error has_children(void *parser, void *node, bool *result)
 
 static hubbub_error form_associate(void *parser, void *form, void *node)
 {
+	tb_reset((dom_hubbub_parser *) parser);
 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
 	dom_html_form_element *form_ele = form;
 	dom_node_internal *ele = node;
@@ -558,9 +695,13 @@ static hubbub_error form_associate(void *parser, void *form, void *node)
 	return HUBBUB_OK;
 }
 
+/* libdom internal (utils/validate.c) */
+extern bool _dom_validate_relaxed;
+
 static hubbub_error add_attributes(void *parser, void *node,
 		const hubbub_attribute *attributes, uint32_t n_attributes)
 {
+	tb_reset((dom_hubbub_parser *) parser);
 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
 	dom_exception err;
 	uint32_t i;
@@ -586,9 +727,11 @@ static hubbub_error add_attributes(void *parser, void *node,
 		}
 
 		if (attributes[i].ns == HUBBUB_NS_NULL) {
+			_dom_validate_relaxed = true;
 			err = dom_element_set_attribute(
 					(struct dom_element *) node, name,
 					value);
+			_dom_validate_relaxed = false;
 			dom_string_unref(name);
 			dom_string_unref(value);
 			if (err != DOM_NO_ERR) {
@@ -619,7 +762,18 @@ fail:
 
 static hubbub_error set_quirks_mode(void *parser, hubbub_quirks_mode mode)
 {
+	tb_reset((dom_hubbub_parser *) parser);
 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
+	dom_element *root = NULL;
+
+	/* the mode is decided once, by the parse that builds the document:
+	 * a parser started later on it (document.write after load) sees no
+	 * doctype and would wrongly switch it to quirks */
+	if (dom_document_get_document_element(dom_parser->doc, &root) ==
+			DOM_NO_ERR && root != NULL) {
+		dom_node_unref(root);
+		return HUBBUB_OK;
+	}
 
 	switch (mode) {
 	case HUBBUB_QUIRKS_MODE_NONE:
@@ -641,6 +795,7 @@ static hubbub_error set_quirks_mode(void *parser, hubbub_quirks_mode mode)
 
 static hubbub_error change_encoding(void *parser, const char *charset)
 {
+	tb_reset((dom_hubbub_parser *) parser);
 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
 	hubbub_charset_source source;
 	const char *name;
@@ -678,6 +833,7 @@ static hubbub_error change_encoding(void *parser, const char *charset)
 
 static hubbub_error complete_script(void *parser, void *script)
 {
+	tb_reset((dom_hubbub_parser *) parser);
 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
 	dom_hubbub_error err;
 
@@ -767,7 +923,7 @@ dom_hubbub_parser_create(dom_hubbub_parser_params *params,
 	}
 
 	/* setup binding parser context */
-	binding = malloc(sizeof(dom_hubbub_parser));
+	binding = calloc(1, sizeof(dom_hubbub_parser));
 	if (binding == NULL) {
 		return DOM_HUBBUB_NOMEM;
 	}
@@ -898,7 +1054,7 @@ dom_hubbub_fragment_parser_create(dom_hubbub_parser_params *params,
 	}
 
 	/* setup binding parser context */
-	binding = malloc(sizeof(dom_hubbub_parser));
+	binding = calloc(1, sizeof(dom_hubbub_parser));
 	if (binding == NULL) {
 		return DOM_HUBBUB_NOMEM;
 	}
@@ -983,7 +1139,9 @@ dom_hubbub_parser_insert_chunk(dom_hubbub_parser *parser,
 			       const uint8_t *data,
 			       size_t length)
 {
+	tb_reset(parser);
 	hubbub_parser_insert_chunk(parser->parser, data, length);
+	tb_reset(parser);
 
 	return DOM_HUBBUB_OK;
 }
@@ -996,6 +1154,8 @@ dom_hubbub_parser_insert_chunk(dom_hubbub_parser *parser,
  */
 void dom_hubbub_parser_destroy(dom_hubbub_parser *parser)
 {
+	tb_reset(parser);
+	free(parser->tb_buf);
 	hubbub_parser_destroy(parser->parser);
 	parser->parser = NULL;
 
@@ -1022,6 +1182,7 @@ dom_hubbub_error dom_hubbub_parser_parse_chunk(dom_hubbub_parser *parser,
 	hubbub_error err;
 
 	err = hubbub_parser_parse_chunk(parser->parser, data, len);
+	tb_reset(parser);
 	if (err != HUBBUB_OK)
 		return DOM_HUBBUB_HUBBUB_ERR | err;
 
@@ -1041,6 +1202,7 @@ dom_hubbub_error dom_hubbub_parser_completed(dom_hubbub_parser *parser)
 	hubbub_error err;
 
 	err = hubbub_parser_completed(parser->parser);
+	tb_reset(parser);
 	if (err != HUBBUB_OK) {
 		parser->msg(DOM_MSG_ERROR, parser->mctx,
 				"hubbub_parser_completed failed: %d", err);
@@ -1083,6 +1245,8 @@ dom_hubbub_error dom_hubbub_parser_pause(dom_hubbub_parser *parser, bool pause)
 
 	params.pause_parse = pause;
 	err = hubbub_parser_setopt(parser->parser, HUBBUB_PARSER_PAUSE, &params);
+	/* un-pausing goes on parsing in here */
+	tb_reset(parser);
 	if (err != HUBBUB_OK)
 		return DOM_HUBBUB_HUBBUB_ERR | err;
 

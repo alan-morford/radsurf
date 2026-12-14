@@ -113,6 +113,20 @@ void css__make_style_important(css_style *style)
 			case CSS_PROP_CUE_AFTER:
 			case CSS_PROP_CUE_BEFORE:
 			case CSS_PROP_LIST_STYLE_IMAGE:
+			case CSS_PROP_GRID_TEMPLATE_COLUMNS:
+			case CSS_PROP_GRID_TEMPLATE_ROWS:
+			case CSS_PROP_GRID_TEMPLATE_AREAS:
+			case CSS_PROP_GRID_AUTO_COLUMNS:
+			case CSS_PROP_GRID_AUTO_ROWS:
+			case CSS_PROP_GRID_AUTO_FLOW:
+			case CSS_PROP_GRID_COLUMN_START:
+			case CSS_PROP_GRID_COLUMN_END:
+			case CSS_PROP_GRID_ROW_START:
+			case CSS_PROP_GRID_ROW_END:
+			case CSS_PROP_JUSTIFY_ITEMS:
+			case CSS_PROP_JUSTIFY_SELF:
+			case CSS_PROP_NS_GRADIENT:
+			case CSS_PROP_NS_SHADOW:
 				assert(BACKGROUND_IMAGE_URI ==
 				       (enum op_background_image)CUE_AFTER_URI);
 				assert(BACKGROUND_IMAGE_URI ==
@@ -164,6 +178,7 @@ void css__make_style_important(css_style *style)
 			case CSS_PROP_WIDTH:
 			case CSS_PROP_COLUMN_WIDTH:
 			case CSS_PROP_COLUMN_GAP:
+			case CSS_PROP_ROW_GAP:
 				assert(BOTTOM_SET == (enum op_bottom)LEFT_SET);
 				assert(BOTTOM_SET == (enum op_bottom)RIGHT_SET);
 				assert(BOTTOM_SET == (enum op_bottom)TOP_SET);
@@ -196,6 +211,12 @@ void css__make_style_important(css_style *style)
 
 			case CSS_PROP_COLOR:
 				if (value == COLOR_SET)
+					offset++; /* colour */
+				break;
+
+			case CSS_PROP_FILL:
+			case CSS_PROP_STROKE:
+				if (value == FILL_SET)
 					offset++; /* colour */
 				break;
 
@@ -331,6 +352,18 @@ void css__make_style_important(css_style *style)
 			case CSS_PROP_PAUSE_AFTER:
 			case CSS_PROP_PAUSE_BEFORE:
 			case CSS_PROP_TEXT_INDENT:
+			case CSS_PROP_NS_TRANSLATE_X:
+			case CSS_PROP_NS_TRANSLATE_Y:
+			case CSS_PROP_NS_RADIUS_TL:
+			case CSS_PROP_NS_RADIUS_TR:
+			case CSS_PROP_NS_RADIUS_BR:
+			case CSS_PROP_NS_RADIUS_BL:
+			case CSS_PROP_NS_BG_SIZE_W:
+			case CSS_PROP_NS_BG_SIZE_H:
+			case CSS_PROP_NS_ROTATE:
+			case CSS_PROP_NS_TORIGIN_X:
+			case CSS_PROP_NS_TORIGIN_Y:
+				assert(MIN_HEIGHT_SET == (enum op_min_height)NS_TRANSLATE_SET);
 				assert(MIN_HEIGHT_SET == (enum op_min_height)MIN_WIDTH_SET);
 				assert(MIN_HEIGHT_SET == (enum op_min_height)PADDING_SET);
 				assert(MIN_HEIGHT_SET == (enum op_min_height)PAUSE_AFTER_SET);
@@ -353,6 +386,11 @@ void css__make_style_important(css_style *style)
 
 			case CSS_PROP_STROKE_OPACITY:
 				if (value == STROKE_OPACITY_SET)
+					offset++; /* value */
+				break;
+
+			case CSS_PROP_ASPECT_RATIO:
+				if (value == ASPECT_RATIO_SET)
 					offset++; /* value */
 				break;
 

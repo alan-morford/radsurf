@@ -74,10 +74,29 @@ user_agent_build_string(void)
               core_user_agent_string);
 }
 
+#ifdef __webos__
+#include "utils/nsoption.h"
+/* phone/tablet style agent for the "Request Mobile Sites" preference */
+static char *webos_mobile_ua;
+#endif
+
 /* This is a function so that later we can override it trivially */
 const char *
 user_agent_string(void)
 {
+#ifdef __webos__
+	if (nsoption_bool(webos_mobile_ua)) {
+		if (webos_mobile_ua == NULL) {
+			char b[128];
+			snprintf(b, sizeof(b), "Mozilla/5.0 (Linux; webOS/3.0.5; "
+				 "TouchPad; Mobile) NetSurf/%d.%d",
+				 netsurf_version_major, netsurf_version_minor);
+			webos_mobile_ua = strdup(b);
+		}
+		if (webos_mobile_ua != NULL)
+			return webos_mobile_ua;
+	}
+#endif
         if (core_user_agent_string == NULL)
                 user_agent_build_string();
 	return core_user_agent_string;

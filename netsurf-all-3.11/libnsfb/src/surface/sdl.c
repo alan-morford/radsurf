@@ -6,6 +6,7 @@
  *                http://www.opensource.org/licenses/mit-license.php
  */
 
+#include <stdio.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <SDL/SDL.h>
@@ -20,6 +21,22 @@
 #include "palette.h"
 #include "plot.h"
 #include "cursor.h"
+
+#ifdef __webos__
+/* debugging aid: last SDL call made (read from a signal handler) */
+const char * volatile nsfb_webos_stage = "init";
+/* how long (SDL ms) to hold presents back waiting for SDL_VIDEOEXPOSE: a
+ * full screen PDK app can deadlock presenting before it, but a hybrid
+ * plugin never gets one, so the frontend lowers this for hybrids */
+volatile unsigned nsfb_webos_present_gate_ms = 3000;
+/* SDL ms when SDL_SetVideoMode returned: a slow one (Palm's SDL waited
+ * out a timeout) means the surface is not ready for a while yet */
+static unsigned webos_vm_ticks = 0;
+#define STAGE(x) (nsfb_webos_stage = (x))
+static void webos_mark_dirty(const nsfb_bbox_t *box);
+#else
+#define STAGE(x)
+#endif
 
 enum nsfb_key_code_e sdl_nsfb_map[] = {
     NSFB_KEY_UNKNOWN,
@@ -406,7 +423,12 @@ sdlcopy(nsfb_t *nsfb, nsfb_bbox_t *srcbox, nsfb_bbox_t *dstbox)
         nsfb_cursor_plot(nsfb, cursor);
     }
 
+#ifdef __webos__
+    webos_mark_dirty(dstbox);
+#else
+    STAGE("SDL_UpdateRect:416");
     SDL_UpdateRect(sdl_screen, dst.x, dst.y, dst.w, dst.h);
+#endif
 
     return true;
 
@@ -427,6 +449,7 @@ static int sdl_set_geometry(nsfb_t *nsfb, int width, int height,
     nsfb->plotter_fns->copy = sdlcopy;
 
     if (nsfb->surface_priv != NULL) {
+        STAGE("SDL_SetVideoMode:438");
         sdl_screen = SDL_SetVideoMode(nsfb->width,
                                       nsfb->height,
                                       nsfb->bpp,
@@ -458,15 +481,26 @@ static int sdl_initialise(nsfb_t *nsfb)
         return -1;
 
     /* initialise SDL library */
+    STAGE("SDL_Init:470");
+#ifdef __webos__
+    /* no SDL timers are used here; SDL 1.2's timer thread wakes every
+     * millisecond and costs several percent CPU when idle */
+    if (SDL_Init(SDL_INIT_VIDEO) < 0 ) {
+#else
     if (SDL_Init(SDL_INIT_TIMER | SDL_INIT_VIDEO) < 0 ) {
+#endif
         fprintf(stderr, "Unable to init SDL: %s\n", SDL_GetError());
         return -1;
     }
 
+    STAGE("SDL_SetVideoMode:476");
     sdl_screen = SDL_SetVideoMode(nsfb->width,
                                   nsfb->height,
                                   nsfb->bpp,
                                   SDL_SWSURFACE | SDL_RESIZABLE);
+#ifdef __webos__
+    webos_vm_ticks = SDL_GetTicks();
+#endif
 
     if (sdl_screen == NULL ) {
         fprintf(stderr, "Unable to set video: %s\n", SDL_GetError());
@@ -510,6 +544,9 @@ static int sdl_initialise(nsfb_t *nsfb)
     nsfb->linelen = sdl_screen->pitch;
 
     SDL_ShowCursor(SDL_DISABLE);
+#ifdef __webos__
+    SDL_EnableUNICODE(1);
+#endif
     SDL_EnableKeyRepeat(300, 50);
 
     return 0;
@@ -522,6 +559,7 @@ static int sdl_finalise(nsfb_t *nsfb)
     return 0;
 }
 
+#ifndef __webos__
 static uint32_t wakeeventtimer(uint32_t ival, void *param)
 {
     SDL_Event event;
@@ -537,6 +575,85 @@ static uint32_t wakeeventtimer(uint32_t ival, void *param)
 
     return 0;
 }
+#endif
+
+#ifdef __webos__
+/* Touch screen support for HP/Palm webOS.
+ *
+ * A finger landing somewhere new produces a button event without a
+ * preceding motion event, so the button event is held back and a move
+ * to its position is delivered first. Only the first finger is used.
+ */
+static nsfb_bbox_t webos_dirty = { 0, 0, 0, 0 };
+struct nsfb_touch_s nsfb_touch2;
+static bool webos_exposed = false;
+
+static void webos_mark_dirty(const nsfb_bbox_t *box)
+{
+    if (webos_dirty.x1 <= webos_dirty.x0) {
+        webos_dirty = *box;
+    } else {
+        if (box->x0 < webos_dirty.x0) webos_dirty.x0 = box->x0;
+        if (box->y0 < webos_dirty.y0) webos_dirty.y0 = box->y0;
+        if (box->x1 > webos_dirty.x1) webos_dirty.x1 = box->x1;
+        if (box->y1 > webos_dirty.y1) webos_dirty.y1 = box->y1;
+    }
+}
+
+/* present accumulated updates to the screen */
+static void webos_flush(nsfb_t *nsfb)
+{
+    SDL_Surface *sdl_screen = nsfb->surface_priv;
+    nsfb_bbox_t d = webos_dirty;
+
+    if (d.x1 <= d.x0 || d.y1 <= d.y0)
+        return;
+    /* Presenting before the compositor has exposed our window can
+     * deadlock Palm's SDL, so hold updates back until then.
+     */
+    if (!webos_exposed) {
+        unsigned gate = nsfb_webos_present_gate_ms;
+        /* early presents (the card said it shows us) only when the
+         * video mode came up promptly; after a slow one, presenting
+         * before ~3 s blocks in Palm's SDL for good */
+        if (webos_vm_ticks > 1000 && gate < 3000)
+            gate = 3000;
+        if (SDL_GetTicks() < gate)
+            return;
+    }
+    webos_dirty.x0 = webos_dirty.y0 = webos_dirty.x1 = webos_dirty.y1 = 0;
+    if (d.x0 < 0) d.x0 = 0;
+    if (d.y0 < 0) d.y0 = 0;
+    if (d.x1 > sdl_screen->w) d.x1 = sdl_screen->w;
+    if (d.y1 > sdl_screen->h) d.y1 = sdl_screen->h;
+#ifndef WEBOS_USE_FLIP
+    STAGE("SDL_UpdateRect:flush");
+    SDL_UpdateRect(sdl_screen, d.x0, d.y0, d.x1 - d.x0, d.y1 - d.y0);
+#else
+    STAGE("SDL_Flip:flush");
+    SDL_Flip(sdl_screen);
+#endif
+    STAGE("flushed");
+}
+
+static SDL_Event webos_pending;
+static bool webos_have_pending = false;
+static int webos_px = -1, webos_py = -1;
+#endif
+
+#ifdef __webos__
+/* the next input event sdl_input would see, left queued (NetSurf looks at
+ * it to decide whether it can handle input while a script runs) */
+int nsfb_webos_peek(SDL_Event *ev);
+int nsfb_webos_peek(SDL_Event *ev)
+{
+    if (webos_have_pending) {
+        *ev = webos_pending;
+        return 1;
+    }
+    return SDL_PeepEvents(ev, 1, SDL_PEEKEVENT, SDL_ALLEVENTS) == 1;
+}
+#endif
 
 static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
 {
@@ -545,7 +662,47 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
 
     nsfb = nsfb; /* unused */
 
+#ifdef __webos__
+    webos_flush(nsfb);
+    if (webos_have_pending) {
+        sdlevent = webos_pending;
+        webos_have_pending = false;
+        got_event = 1;
+    } else {
+        /* Palm's SDL_WaitEvent blocks on a condition variable that the
+         * SDL_AddTimer wake up does not reliably signal, which stalls
+         * scheduled work until the user touches the screen. Poll instead,
+         * as stock SDL 1.2 does internally.
+         */
+        static Uint32 last_input = 0;
+        Uint32 start = SDL_GetTicks();
+        for (;;) {
+            Uint32 now;
+            int nap;
+
+            STAGE("SDL_PollEvent:589");
+            got_event = SDL_PollEvent(&sdlevent);
+            now = SDL_GetTicks();
+            if (got_event != 0) {
+                last_input = now;
+                break;
+            }
+            if (timeout == 0)
+                break;
+            if (timeout > 0 && (int)(now - start) >= timeout)
+                break;
+            /* poll quickly while the user is interacting, back off
+             * when idle to save battery */
+            nap = ((now - last_input) < 500) ? 8 : 33;
+            if (timeout > 0 && nap > timeout - (int)(now - start))
+                nap = timeout - (int)(now - start);
+            STAGE("SDL_Delay:595");
+            SDL_Delay(nap);
+        }
+    }
+#else
     if (timeout == 0) {
+        STAGE("SDL_PollEvent:601");
         got_event = SDL_PollEvent(&sdlevent);
     } else {
         if (timeout > 0) {
@@ -562,6 +719,7 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
 	    got_event = SDL_WaitEvent(&sdlevent);
         }
     }
+#endif
 
     /* Do nothing if there was no event */
     if (got_event == 0) {
@@ -570,10 +728,93 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
 
     event->type = NSFB_EVENT_NONE;
 
+#ifdef __webos__
+    switch (sdlevent.type) {
+    case SDL_VIDEOEXPOSE:
+        {
+            /* (re)present the whole retained surface */
+            SDL_Surface *scr = nsfb->surface_priv;
+            nsfb_bbox_t all = { 0, 0, scr->w, scr->h };
+            webos_exposed = true;
+            webos_mark_dirty(&all);
+        }
+        return true;
+
+    case SDL_MOUSEBUTTONDOWN:
+    case SDL_MOUSEBUTTONUP:
+        if (sdlevent.button.which == 1) {
+            nsfb_touch2.down = (sdlevent.type == SDL_MOUSEBUTTONDOWN);
+            nsfb_touch2.x = sdlevent.button.x;
+            nsfb_touch2.y = sdlevent.button.y;
+            event->type = NSFB_EVENT_CONTROL;
+            event->value.controlcode = NSFB_CONTROL_TOUCH2;
+            return true;
+        }
+        if (sdlevent.button.which != 0) {
+            return true; /* further fingers ignored */
+        }
+        if (sdlevent.button.x != webos_px || sdlevent.button.y != webos_py) {
+            webos_pending = sdlevent;
+            webos_have_pending = true;
+            webos_px = sdlevent.button.x;
+            webos_py = sdlevent.button.y;
+            event->type = NSFB_EVENT_MOVE_ABSOLUTE;
+            event->value.vector.x = webos_px;
+            event->value.vector.y = webos_py;
+            event->value.vector.z = 0;
+            return true;
+        }
+        break;
+
+    case SDL_MOUSEMOTION:
+        if (sdlevent.motion.which == 1) {
+            /* coalesce queued second finger motion too */
+            for (;;) {
+                SDL_Event next;
+                if (SDL_PeepEvents(&next, 1, SDL_PEEKEVENT, SDL_ALLEVENTS) != 1)
+                    break;
+                if (next.type != SDL_MOUSEMOTION || next.motion.which != 1)
+                    break;
+                SDL_PeepEvents(&next, 1, SDL_GETEVENT, SDL_EVENTMASK(SDL_MOUSEMOTION));
+                sdlevent = next;
+            }
+            nsfb_touch2.x = sdlevent.motion.x;
+            nsfb_touch2.y = sdlevent.motion.y;
+            event->type = NSFB_EVENT_CONTROL;
+            event->value.controlcode = NSFB_CONTROL_TOUCH2;
+            return true;
+        }
+        if (sdlevent.motion.which != 0) {
+            return true;
+        }
+        /* coalesce queued motion so slow redraws do not lag the finger */
+        for (;;) {
+            SDL_Event next;
+            if (SDL_PeepEvents(&next, 1, SDL_PEEKEVENT, SDL_ALLEVENTS) != 1)
+                break;
+            if (next.type != SDL_MOUSEMOTION || next.motion.which != 0)
+                break;
+            SDL_PeepEvents(&next, 1, SDL_GETEVENT, SDL_EVENTMASK(SDL_MOUSEMOTION));
+            sdlevent = next;
+        }
+        webos_px = sdlevent.motion.x;
+        webos_py = sdlevent.motion.y;
+        break;
+    }
+#endif
+
     switch (sdlevent.type) {
     case SDL_KEYDOWN:
 	event->type = NSFB_EVENT_KEY_DOWN;
 	event->value.keycode = sdl_nsfb_map[sdlevent.key.keysym.sym];
+#ifdef __webos__
+	/* on screen keyboard characters without their own keysym */
+	if (event->value.keycode == NSFB_KEY_UNKNOWN &&
+	    sdlevent.key.keysym.unicode >= 32 &&
+	    sdlevent.key.keysym.unicode < 127) {
+	    event->value.keycode = sdlevent.key.keysym.unicode;
+	}
+#endif
 	break;
 
     case SDL_KEYUP:
@@ -702,6 +943,7 @@ sdl_cursor(nsfb_t *nsfb, struct nsfb_cursor_s *cursor)
 
         nsfb_cursor_plot(nsfb, cursor);
 
+        STAGE("SDL_UpdateRect:807");
         SDL_UpdateRect(sdl_screen,
                        redraw.x0,
                        redraw.y0,
@@ -724,11 +966,18 @@ static int sdl_update(nsfb_t *nsfb, nsfb_bbox_t *box)
         nsfb_cursor_plot(nsfb, cursor);
     }
 
+#ifdef __webos__
+    /* coalesced: presented once per event loop pass, see webos_flush */
+    (void)sdl_screen;
+    webos_mark_dirty(box);
+#else
+    STAGE("SDL_UpdateRect:830");
     SDL_UpdateRect(sdl_screen,
                    box->x0,
                    box->y0,
                    box->x1 - box->x0,
                    box->y1 - box->y0);
+#endif
 
     return 0;
 }

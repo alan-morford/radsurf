@@ -89,6 +89,15 @@ nserror dom_to_box(struct dom_node *n, struct html_content *c, box_construct_com
  */
 nserror cancel_dom_to_box(void *box_conversion_context);
 
+#ifdef __webos__
+/**
+ * Construct a box tree from a dom tree in one go (no yielding), calling
+ * cb before returning.  Used to rebuild the layout after scripts change
+ * the document.
+ */
+nserror dom_to_box_sync(struct dom_node *n, struct html_content *c, box_construct_complete_cb cb);
+#endif
+
 
 /**
  * Retrieve the box for a dom node, if there is one
@@ -97,6 +106,13 @@ nserror cancel_dom_to_box(void *box_conversion_context);
  * \return The box if there is one
  */
 struct box *box_for_node(struct dom_node *node);
+
+/** Computed styles for an element (e.g. inside an inline <svg>, which has
+ * no boxes of its own); NULL on failure */
+struct css_select_results *box_get_style(struct html_content *c,
+		const struct css_computed_style *parent_style,
+		const struct css_computed_style *root_style,
+		struct dom_node *n);
 
 /**
  * Extract a URL from a relative link, handling junk like whitespace and

@@ -16,6 +16,13 @@ class Location {
 prologue Location()
 %{
 #include "netsurf/browser_window.h"
+#include "netsurf/types.h"
+#include "content/hlcache.h"
+#include "html/private.h"
+#include "desktop/browser_private.h"
+#include "desktop/gui_internal.h"
+#include "netsurf/window.h"
+#include "desktop/browser_history.h"
 %}
 
 init Location(nsurl *url)
@@ -103,6 +110,103 @@ method Location::replace()
 	return 0;
 %}
 
+/* nsSetURL(url, navigate): a same document URL change (location.hash,
+ * history.pushState).  The location reports the new URL; with navigate
+ * the window moves to the fragment (no fetch: only the fragment differs),
+ * otherwise only the address bar shows it. */
+method Location::nsSetURL()
+%{
+	duk_size_t slen;
+	const char *url = duk_safe_to_lstring(ctx, 0, &slen);
+	bool navigate = duk_to_boolean(ctx, 1);
+	window_private_t *priv_win;
+	struct browser_window *bw;
+	nsurl *joined;
+
+	if (nsurl_join(priv->url, url, &joined) != NSERROR_OK)
+		return 0;
+
+	duk_push_global_object(ctx);
+	duk_get_prop_string(ctx, -1, PRIVATE_MAGIC);
+	priv_win = duk_get_pointer(ctx, -1);
+	duk_pop_2(ctx);
+	bw = priv_win != NULL ? priv_win->win : NULL;
+
+	nsurl_unref(priv->url);
+	priv->url = nsurl_ref(joined);
+
+	if (bw != NULL && navigate) {
+		browser_window_navigate(bw, joined, NULL, BW_NAVIGATE_HISTORY,
+					NULL, NULL, NULL);
+	} else if (bw != NULL && bw->parent == NULL && bw->window != NULL &&
+		   bw->current_content != NULL &&
+		   hlcache_handle_get_content(bw->current_content) ==
+		   (struct content *)priv_win->htmlc) {
+		guit->window->set_url(bw->window, joined);
+	}
+	nsurl_unref(joined);
+	return 0;
+%}
+
+/* nsHistory(delta): history.go(delta) in the window's own history (the
+ * back and forward buttons' list); false when there is no such entry */
+method Location::nsHistory()
+%{
+	int delta = duk_to_int(ctx, 0);
+	window_private_t *priv_win;
+	struct browser_window *bw;
+	struct history_entry *e;
+
+	duk_push_global_object(ctx);
+	duk_get_prop_string(ctx, -1, PRIVATE_MAGIC);
+	priv_win = duk_get_pointer(ctx, -1);
+	duk_pop_2(ctx);
+	bw = priv_win != NULL ? priv_win->win : NULL;
+	/* frames move their top window's history */
+	while (bw != NULL && bw->parent != NULL)
+		bw = bw->parent;
+	if (bw == NULL || bw->history == NULL || bw->history->current == NULL ||
+	    delta == 0) {
+		duk_push_false(ctx);
+		return 1;
+	}
+	e = bw->history->current;
+	for (; delta < 0 && e != NULL; delta++)
+		e = e->back;
+	for (; delta > 0 && e != NULL; delta--)
+		e = e->forward_pref;
+	if (e == NULL || e == bw->history->current) {
+		duk_push_false(ctx);
+		return 1;
+	}
+	duk_push_boolean(ctx, browser_window_history_go(bw, e, false) ==
+			 NSERROR_OK);
+	return 1;
+%}
+
+/* nsHistState(back, fwd): how many of the page's own entries lie behind
+ * and ahead, so that Back/Forward use them (top level window only) */
+method Location::nsHistState()
+%{
+	window_private_t *priv_win;
+	struct browser_window *bw;
+
+	duk_push_global_object(ctx);
+	duk_get_prop_string(ctx, -1, PRIVATE_MAGIC);
+	priv_win = duk_get_pointer(ctx, -1);
+	duk_pop_2(ctx);
+	bw = priv_win != NULL ? priv_win->win : NULL;
+	if (bw != NULL && bw->parent == NULL && bw->window != NULL &&
+	    bw->current_content != NULL && bw->loading_content == NULL &&
+	    hlcache_handle_get_content(bw->current_content) ==
+	    (struct content *)priv_win->htmlc) {
+		bw->page_back = duk_to_int(ctx, 0);
+		bw->page_fwd = duk_to_int(ctx, 1);
+		guit->window->event(bw->window, GW_EVENT_PAGE_INFO_CHANGE);
+	}
+	return 0;
+%}
+
 getter Location::href()
 %{
 	char *url_s = NULL;
@@ -177,10 +281,17 @@ getter Location::protocol()
 
 	nsurl_get(priv->url, NSURL_SCHEME, &url_s, &url_l);
 
-	/* if url_s is NULL duk_push_lstring pushes an empty string
-	 * which is correct for this API
-	 */
-	duk_push_lstring(ctx, url_s, url_l);
+	/* the scheme and its ':' ("https:"): scripts build URLs as
+	 * protocol + "//" + host, and compare it with "https:" */
+	if (url_s == NULL) {
+		duk_push_string(ctx, ":");
+	} else if (url_l > 0 && url_s[url_l - 1] == ':') {
+		duk_push_lstring(ctx, url_s, url_l);
+	} else {
+		duk_push_lstring(ctx, url_s, url_l);
+		duk_push_string(ctx, ":");
+		duk_concat(ctx, 2);
+	}
 
 	if (url_s != NULL) {
 		free(url_s);
@@ -318,10 +429,17 @@ getter Location::search()
 
 	nsurl_get(priv->url, NSURL_QUERY, &url_s, &url_l);
 
-	/* if url_s is NULL duk_push_lstring pushes an empty string
-	 * which is correct for this API
-	 */
-	duk_push_lstring(ctx, url_s, url_l);
+	/* "?" and the part, or empty when there is none or it is empty */
+	if (url_s == NULL || url_l == 0 ||
+	    (url_l == 1 && url_s[0] == '?')) {
+		duk_push_string(ctx, "");
+	} else if (url_s[0] == '?') {
+		duk_push_lstring(ctx, url_s, url_l);
+	} else {
+		duk_push_string(ctx, "?");
+		duk_push_lstring(ctx, url_s, url_l);
+		duk_concat(ctx, 2);
+	}
 
 	if (url_s != NULL) {
 		free(url_s);
@@ -338,10 +456,17 @@ getter Location::hash()
 
 	nsurl_get(priv->url, NSURL_FRAGMENT, &url_s, &url_l);
 
-	/* if url_s is NULL duk_push_lstring pushes an empty string
-	 * which is correct for this API
-	 */
-	duk_push_lstring(ctx, url_s, url_l);
+	/* "#" and the part, or empty when there is none or it is empty */
+	if (url_s == NULL || url_l == 0 ||
+	    (url_l == 1 && url_s[0] == '#')) {
+		duk_push_string(ctx, "");
+	} else if (url_s[0] == '#') {
+		duk_push_lstring(ctx, url_s, url_l);
+	} else {
+		duk_push_string(ctx, "#");
+		duk_push_lstring(ctx, url_s, url_l);
+		duk_concat(ctx, 2);
+	}
 
 	if (url_s != NULL) {
 		free(url_s);

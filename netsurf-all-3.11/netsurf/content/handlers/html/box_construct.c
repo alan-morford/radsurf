@@ -26,7 +26,12 @@
  */
 
 #include <string.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <dom/dom.h>
+#ifdef __webos__
+#include <nsutils/time.h>
+#endif
 
 #include "utils/errors.h"
 #include "utils/nsoption.h"
@@ -110,6 +115,7 @@ static const box_type box_map[] = {
 	BOX_INLINE_FLEX,     /* CSS_DISPLAY_INLINE_FLEX */
 	BOX_BLOCK,           /* CSS_DISPLAY_GRID */
 	BOX_INLINE_BLOCK,    /* CSS_DISPLAY_INLINE_GRID */
+	BOX_INLINE,          /* CSS_DISPLAY_CONTENTS (never added) */
 };
 
 
@@ -144,6 +150,242 @@ static inline bool box_is_root(dom_node *n)
 	return true;
 }
 
+/*
+ * Slot projection, for shadow roots kept as light DOM (see __nsshadow):
+ * a host's children are both its shadow tree and its light content.  A
+ * light child (marked when the shadow root was attached), or a child
+ * naming a slot, is built inside the host's matching <slot> -- when that
+ * slot precedes it in document order, so its box exists already.  When
+ * the slot, or an element between it and the host, got no box
+ * (display:none: a closed popup, an inactive tab page) the child gets
+ * none either.  Otherwise it stays where the DOM has it.
+ *
+ * Results are cached per tree build (nodes referenced, released when the
+ * next build starts).  Box pointers are only compared with NULL.
+ */
+#define SLOTC_SIZE 512
+static struct {
+	dom_node *n;
+	dom_node *slot;	/* NULL: not projected */
+	bool hidden;
+} slotc[SLOTC_SIZE];
+static unsigned slotc_used;
+
+static void box_slot_cache_reset(void)
+{
+	unsigned i;
+	if (slotc_used == 0)
+		return;
+	for (i = 0; i < SLOTC_SIZE; i++) {
+		if (slotc[i].n != NULL)
+			dom_node_unref(slotc[i].n);
+		if (slotc[i].slot != NULL)
+			dom_node_unref(slotc[i].slot);
+		slotc[i].n = slotc[i].slot = NULL;
+	}
+	slotc_used = 0;
+}
+
+static bool box_node_flag(dom_node *n, dom_string *key)
+{
+	void *v = NULL;
+	return dom_node_get_user_data(n, key, &v) == DOM_NO_ERR && v != NULL;
+}
+
+/* find host's slot for n: named (want != NULL) or default; NULL if none
+ * precedes n.  Light content and nested hosts are not searched. */
+static dom_node *box_slot_find(dom_node *host, dom_node *n, dom_string *want)
+{
+	dom_node *cur = NULL, *tmp, *found = NULL;
+	int budget = 4000;
+
+	if (dom_node_get_first_child(host, &cur) != DOM_NO_ERR)
+		return NULL;
+	while (cur != NULL && budget-- > 0) {
+		dom_node_type t = DOM_TEXT_NODE;
+		bool descend = false;
+
+		if (cur == n)
+			break;
+		if (dom_node_get_node_type(cur, &t) == DOM_NO_ERR &&
+				t == DOM_ELEMENT_NODE &&
+				!box_node_flag(cur, corestring_dom___ns_key_light)) {
+			dom_string *nm = NULL;
+			bool is_slot = false;
+
+			if (dom_node_get_node_name(cur, &nm) == DOM_NO_ERR &&
+					nm != NULL) {
+				is_slot = strcasecmp(dom_string_data(nm),
+						"slot") == 0;
+				dom_string_unref(nm);
+			}
+			if (is_slot) {
+				dom_string *sn = NULL;
+				bool match;
+				if (dom_element_get_attribute(cur,
+						corestring_dom_name, &sn) !=
+						DOM_NO_ERR)
+					sn = NULL;
+				if (want != NULL)
+					match = sn != NULL &&
+						dom_string_isequal(sn, want);
+				else
+					match = sn == NULL ||
+						dom_string_length(sn) == 0;
+				if (sn != NULL)
+					dom_string_unref(sn);
+				if (match) {
+					found = cur;
+					cur = NULL;
+					break;
+				}
+			}
+			descend = !box_node_flag(cur,
+					corestring_dom___ns_key_shost);
+		}
+
+		tmp = NULL;
+		if (descend && dom_node_get_first_child(cur, &tmp) ==
+				DOM_NO_ERR && tmp != NULL) {
+			dom_node_unref(cur);
+			cur = tmp;
+			continue;
+		}
+		while (cur != NULL) {
+			tmp = NULL;
+			if (dom_node_get_next_sibling(cur, &tmp) == DOM_NO_ERR &&
+					tmp != NULL) {
+				dom_node_unref(cur);
+				cur = tmp;
+				break;
+			}
+			tmp = NULL;
+			if (dom_node_get_parent_node(cur, &tmp) != DOM_NO_ERR)
+				tmp = NULL;
+			dom_node_unref(cur);
+			cur = NULL;
+			if (tmp == NULL)
+				break;
+			if (tmp == host) {
+				dom_node_unref(tmp);
+				break;
+			}
+			cur = tmp;
+		}
+	}
+	if (cur != NULL)
+		dom_node_unref(cur);
+	return found;	/* referenced */
+}
+
+/**
+ * The slot n is projected into (referenced, or NULL), and whether that
+ * slot is not rendered.
+ */
+static dom_node *box_slot_resolve(dom_node *n, bool *hidden)
+{
+	dom_node *host = NULL, *slot = NULL;
+	dom_string *want = NULL;
+	dom_node_type t;
+	bool light;
+	unsigned h, i;
+
+	*hidden = false;
+	if (dom_node_get_parent_node(n, &host) != DOM_NO_ERR || host == NULL)
+		return NULL;
+	if (!box_node_flag(host, corestring_dom___ns_key_shost)) {
+		dom_node_unref(host);
+		return NULL;
+	}
+
+	h = (unsigned) (((uintptr_t) n >> 4) % SLOTC_SIZE);
+	for (i = 0; i < 8; i++) {
+		unsigned k = (h + i) % SLOTC_SIZE;
+		if (slotc[k].n == n) {
+			dom_node_unref(host);
+			*hidden = slotc[k].hidden;
+			return slotc[k].slot != NULL ?
+				dom_node_ref(slotc[k].slot) : NULL;
+		}
+		if (slotc[k].n == NULL)
+			break;
+	}
+
+	light = box_node_flag(n, corestring_dom___ns_key_light);
+	if (dom_node_get_node_type(n, &t) == DOM_NO_ERR &&
+			t == DOM_ELEMENT_NODE) {
+		dom_string *s_slot = NULL;
+		if (dom_string_create((const uint8_t *) "slot", 4, &s_slot) ==
+				DOM_NO_ERR) {
+			if (dom_element_get_attribute(n, s_slot, &want) !=
+					DOM_NO_ERR)
+				want = NULL;
+			dom_string_unref(s_slot);
+		}
+		if (want != NULL && dom_string_length(want) == 0) {
+			dom_string_unref(want);
+			want = NULL;
+		}
+	}
+	if (want != NULL || light)
+		slot = box_slot_find(host, n, want);
+	if (slot != NULL) {
+		/* rendered only if the path host > ... > slot all is */
+		dom_node *x = dom_node_ref(slot), *up;
+		int guard = 0;
+		while (x != NULL && x != host && guard++ < 256) {
+			if (box_for_node(x) == NULL)
+				*hidden = true;
+			if (dom_node_get_parent_node(x, &up) != DOM_NO_ERR)
+				up = NULL;
+			dom_node_unref(x);
+			x = up;
+		}
+		if (x != NULL)
+			dom_node_unref(x);
+	}
+	if (want != NULL)
+		dom_string_unref(want);
+	dom_node_unref(host);
+
+	for (i = 0; i < 8; i++) {
+		unsigned k = (h + i) % SLOTC_SIZE;
+		if (slotc[k].n == NULL) {
+			slotc[k].n = dom_node_ref(n);
+			slotc[k].slot = slot != NULL ? dom_node_ref(slot) : NULL;
+			slotc[k].hidden = *hidden;
+			slotc_used++;
+			break;
+		}
+	}
+	return slot;
+}
+
+/* n's parent for box construction: its slot when projected (referenced) */
+static dom_exception box_eff_parent(dom_node *n, dom_node **parent)
+{
+	bool hidden;
+	dom_node *slot = box_slot_resolve(n, &hidden);
+	if (slot != NULL) {
+		if (!hidden) {
+			*parent = slot;
+			return DOM_NO_ERR;
+		}
+		dom_node_unref(slot);
+	}
+	return dom_node_get_parent_node(n, parent);
+}
+
+/* whether n is projected into a slot that is not rendered */
+static bool box_slot_projection_hidden(dom_node *n)
+{
+	bool hidden;
+	dom_node *slot = box_slot_resolve(n, &hidden);
+	if (slot != NULL)
+		dom_node_unref(slot);
+	return hidden;
+}
+
 /**
  * Extract transient construction properties
  *
@@ -153,6 +395,7 @@ static inline bool box_is_root(dom_node *n)
 static void
 box_extract_properties(dom_node *n, struct box_construct_props *props)
 {
+	int guard = 0;
 	memset(props, 0, sizeof(*props));
 
 	props->node_is_root = box_is_root(n);
@@ -165,9 +408,8 @@ box_extract_properties(dom_node *n, struct box_construct_props *props)
 		dom_exception err;
 
 		/* Find ancestor node containing parent box */
-		while (true) {
-			err = dom_node_get_parent_node(current_node,
-					&parent_node);
+		while (guard++ < 512) {
+			err = box_eff_parent(current_node, &parent_node);
 			if (err != DOM_NO_ERR || parent_node == NULL)
 				break;
 
@@ -190,11 +432,10 @@ box_extract_properties(dom_node *n, struct box_construct_props *props)
 		}
 
 		/* Find containing block (may be parent) */
-		while (true) {
+		while (guard++ < 1024) {
 			struct box *b;
 
-			err = dom_node_get_parent_node(current_node,
-					&parent_node);
+			err = box_eff_parent(current_node, &parent_node);
 			if (err != DOM_NO_ERR || parent_node == NULL) {
 				if (current_node != n)
 					dom_node_unref(current_node);
@@ -243,7 +484,7 @@ box_extract_properties(dom_node *n, struct box_construct_props *props)
  * \param  n               node in xml tree
  * \return  the new style, or NULL on memory exhaustion
  */
-static css_select_results *
+css_select_results *
 box_get_style(html_content *c,
 	      const css_computed_style *parent_style,
 	      const css_computed_style *root_style,
@@ -308,48 +549,316 @@ box_get_style(html_content *c,
  * \todo This is currently incomplete. It just does enough to support
  * the clearfix hack. (http://www.positioniseverything.net/easyclearing.html )
  */
+static void box_text_transform(char *s, unsigned int len,
+		enum css_text_transform_e tt);
+
+/* the text of a pseudo element's content: strings, attr() values and
+ * quotes (counters and images are not supported); NULL if none */
+static char *
+box_generated_text(dom_node *n, html_content *content,
+		   const css_computed_style *style,
+		   const css_computed_content_item *it)
+{
+	char *t = talloc_strdup(content->bctx, "");
+	enum css_white_space_e ws;
+
+	if (t == NULL || it == NULL)
+		return t;
+	for (; it->type != CSS_COMPUTED_CONTENT_NONE; it++) {
+		const char *add = NULL;
+		size_t len = 0;
+		dom_string *v = NULL;
+
+		switch (it->type) {
+		case CSS_COMPUTED_CONTENT_STRING:
+			add = lwc_string_data(it->data.string);
+			len = lwc_string_length(it->data.string);
+			break;
+		case CSS_COMPUTED_CONTENT_ATTR: {
+			dom_string *name = NULL;
+			if (dom_string_create_interned(
+					(const uint8_t *) lwc_string_data(
+						it->data.attr),
+					lwc_string_length(it->data.attr),
+					&name) == DOM_NO_ERR) {
+				dom_element_get_attribute(n, name, &v);
+				dom_string_unref(name);
+			}
+			if (v != NULL) {
+				add = dom_string_data(v);
+				len = dom_string_byte_length(v);
+			}
+			break;
+		}
+		case CSS_COMPUTED_CONTENT_OPEN_QUOTE:
+			add = "\xe2\x80\x9c"; /* U+201C */
+			len = 3;
+			break;
+		case CSS_COMPUTED_CONTENT_CLOSE_QUOTE:
+			add = "\xe2\x80\x9d"; /* U+201D */
+			len = 3;
+			break;
+		default:
+			break;
+		}
+		if (add != NULL && len > 0)
+			t = talloc_asprintf_append(t, "%.*s", (int) len, add);
+		if (v != NULL)
+			dom_string_unref(v);
+		if (t == NULL)
+			return NULL;
+	}
+
+	ws = css_computed_white_space(style);
+	if (t[0] != '\0' && (ws == CSS_WHITE_SPACE_NORMAL ||
+			ws == CSS_WHITE_SPACE_NOWRAP)) {
+		char *sq = squash_whitespace(t);
+		if (sq == NULL)
+			return NULL;
+		t = talloc_strdup(content->bctx, sq);
+		free(sq);
+	}
+	return t;
+}
+
+/* a TEXT box for generated text, or NULL for empty text */
+static struct box *
+box_generated_text_box(html_content *content, struct box *parent,
+		       const css_computed_style *style, char *text)
+{
+	struct box *txt;
+
+	if (text == NULL || text[0] == '\0' ||
+			(text[0] == ' ' && text[1] == '\0'))
+		return NULL;
+	txt = box_create(NULL, (css_computed_style *) style, false,
+			parent->href, parent->target, parent->title, NULL,
+			content->bctx);
+	if (txt == NULL)
+		return NULL;
+	txt->type = BOX_TEXT;
+	/* a leading space in content is meant: keep it */
+	txt->text = text;
+	txt->length = strlen(text);
+	if (txt->length > 1 && text[txt->length - 1] == ' ') {
+		txt->space = UNKNOWN_WIDTH;
+		txt->length--;
+	}
+	if (css_computed_text_transform(style) != CSS_TEXT_TRANSFORM_NONE)
+		box_text_transform(txt->text, txt->length,
+				css_computed_text_transform(style));
+	return txt;
+}
+
+/* a block-level box holding generated text in an inline container */
+static void
+box_generated_fill_block(html_content *content, struct box *gen,
+			 const css_computed_style *style, char *text)
+{
+	struct box *txt = box_generated_text_box(content, gen, style, text);
+	struct box *ic;
+
+	if (txt == NULL)
+		return;
+	ic = box_create(NULL, NULL, false, NULL, NULL, NULL, NULL,
+			content->bctx);
+	if (ic == NULL)
+		return;
+	ic->type = BOX_INLINE_CONTAINER;
+	box_add_child(gen, ic);
+	box_add_child(ic, txt);
+}
+
+/* a generated box's background image (or CSS mask: see libcss) */
+static void box_generated_bg(html_content *content, struct box *gen)
+{
+	lwc_string *uri = NULL;
+	nsurl *url;
+
+	if (gen == NULL || gen->style == NULL ||
+	    nsoption_bool(background_images) == false ||
+	    css_computed_background_image(gen->style, &uri) !=
+			CSS_BACKGROUND_IMAGE_IMAGE || uri == NULL)
+		return;
+	if (nsurl_create(lwc_string_data(uri), &url) != NSERROR_OK)
+		return;
+	html_fetch_object(content, url, gen, image_types, true);
+	nsurl_unref(url);
+}
+
+/**
+ * Construct the box(es) for a ::before or ::after pseudo element.
+ *
+ * \param n        element the pseudo element belongs to
+ * \param content  html content
+ * \param box      the element's box: for ::before called before its
+ *                 children are constructed (inline elements: after their
+ *                 INLINE box is in its container), for ::after after
+ *                 them (inline elements: before the INLINE_END)
+ * \param style    the pseudo element's computed style
+ */
 static void
 box_construct_generate(dom_node *n,
 		       html_content *content,
 		       struct box *box,
 		       const css_computed_style *style)
 {
-	struct box *gen = NULL;
-	enum css_display_e computed_display;
-	const css_computed_content_item *c_item;
+	struct box *gen = NULL, *cb, *ic;
+	enum css_display_e display;
+	const css_computed_content_item *c_item = NULL;
+	char *text;
+	bool inline_parent, positioned, floated;
 
-	/* Nothing to generate if the parent box is not a block */
-	if (box->type != BOX_BLOCK)
+	if (style == NULL ||
+			css_computed_content(style, &c_item) != CSS_CONTENT_SET)
+		return;	/* normal, none: no pseudo element */
+
+	display = ns_computed_display(style, false);
+	if (display == CSS_DISPLAY_NONE)
 		return;
 
-	/* To determine if an element has a pseudo element, we select
-	 * for it and test to see if the returned style's content
-	 * property is set to normal. */
-	if (style == NULL ||
-			css_computed_content(style, &c_item) ==
-			CSS_CONTENT_NORMAL) {
-		/* No pseudo element */
+	inline_parent = (box->type == BOX_INLINE);
+	if (!inline_parent && box->type != BOX_BLOCK &&
+			box->type != BOX_INLINE_BLOCK &&
+			box->type != BOX_TABLE_CELL &&
+			box->type != BOX_FLEX && box->type != BOX_INLINE_FLEX)
+		return;
+
+	text = box_generated_text(n, content, style, c_item);
+	if (text == NULL)
+		return;
+
+	/* flex containers: the pseudo element is a flex item, so it is
+	 * blockified (inline, inline-block -> block) */
+	if (box->type == BOX_FLEX || box->type == BOX_INLINE_FLEX) {
+		if (display == CSS_DISPLAY_INLINE ||
+		    display == CSS_DISPLAY_INLINE_BLOCK ||
+		    display == CSS_DISPLAY_LIST_ITEM)
+			display = CSS_DISPLAY_BLOCK;
+		if (display != CSS_DISPLAY_BLOCK && display != CSS_DISPLAY_TABLE)
+			return;
+		gen = box_create(NULL, (css_computed_style *) style, false,
+				box->href, box->target, box->title, NULL,
+				content->bctx);
+		if (gen == NULL)
+			return;
+		gen->type = box_map[display];
+		if (gen->type == BOX_BLOCK)
+			box_generated_fill_block(content, gen, style, text);
+		box_generated_bg(content, gen);
+		box_add_child(box, gen);
 		return;
 	}
 
-	/* create box for this element */
-	computed_display = ns_computed_display(style, box_is_root(n));
-	if (computed_display == CSS_DISPLAY_BLOCK ||
-			computed_display == CSS_DISPLAY_TABLE) {
-		/* currently only support block level boxes */
-
-		/** \todo Not wise to drop const from the computed style */
-		gen = box_create(NULL, (css_computed_style *) style,
-				false, NULL, NULL, NULL, NULL, content->bctx);
-		if (gen == NULL) {
+	/* where the boxes go: an inline element's are its siblings in the
+	 * inline container; a block's are its children */
+	if (inline_parent) {
+		ic = box->parent;
+		cb = ic != NULL ? ic->parent : NULL;
+		if (ic == NULL || cb == NULL)
 			return;
+	} else {
+		cb = box;
+		ic = (cb->last != NULL && cb->last->type ==
+				BOX_INLINE_CONTAINER) ? cb->last : NULL;
+	}
+
+	positioned = css_computed_position(style) == CSS_POSITION_ABSOLUTE ||
+			css_computed_position(style) == CSS_POSITION_FIXED;
+	floated = !positioned &&
+			(css_computed_float(style) == CSS_FLOAT_LEFT ||
+			 css_computed_float(style) == CSS_FLOAT_RIGHT);
+
+	/* an absolutely positioned inline (an icon after a link, say) stays
+	 * in the inline flow as an inline block, as for elements: layout
+	 * takes its static position from there, and it breaks no line */
+	if (positioned) {
+		enum css_display_e sd = ns_computed_display_static(style);
+		if (sd == CSS_DISPLAY_INLINE ||
+		    sd == CSS_DISPLAY_INLINE_BLOCK) {
+			positioned = false;
+			display = CSS_DISPLAY_INLINE_BLOCK;
 		}
+	}
 
-		/* set box type from computed display */
-		gen->type = box_map[ns_computed_display(
-				style, box_is_root(n))];
+	if (positioned || (!floated && display != CSS_DISPLAY_INLINE &&
+			display != CSS_DISPLAY_INLINE_BLOCK)) {
+		/* block-level: a child of the containing block */
+		gen = box_create(NULL, (css_computed_style *) style, false,
+				box->href, box->target, box->title, NULL,
+				content->bctx);
+		if (gen == NULL)
+			return;
+		gen->type = (positioned || display == CSS_DISPLAY_INLINE ||
+				display == CSS_DISPLAY_INLINE_BLOCK) ?
+				BOX_BLOCK : box_map[display];
+		if (gen->type == BOX_BLOCK)
+			box_generated_fill_block(content, gen, style, text);
+		box_generated_bg(content, gen);
+		box_add_child(cb, gen);
+		return;
+	}
 
-		box_add_child(box, gen);
+	/* the rest is in the inline flow */
+	if (ic == NULL) {
+		ic = box_create(NULL, NULL, false, NULL, NULL, NULL, NULL,
+				content->bctx);
+		if (ic == NULL)
+			return;
+		ic->type = BOX_INLINE_CONTAINER;
+		box_add_child(cb, ic);
+	}
+
+	if (floated || display == CSS_DISPLAY_INLINE_BLOCK) {
+		gen = box_create(NULL, (css_computed_style *) style, false,
+				box->href, box->target, box->title, NULL,
+				content->bctx);
+		if (gen == NULL)
+			return;
+		gen->type = floated ? BOX_BLOCK : BOX_INLINE_BLOCK;
+		box_generated_fill_block(content, gen, style, text);
+		box_generated_bg(content, gen);
+		if (floated) {
+			struct box *flt = box_create(NULL, NULL, false,
+					box->href, box->target, box->title,
+					NULL, content->bctx);
+			if (flt == NULL)
+				return;
+			flt->type = css_computed_float(style) ==
+					CSS_FLOAT_LEFT ? BOX_FLOAT_LEFT :
+					BOX_FLOAT_RIGHT;
+			box_add_child(ic, flt);
+			box_add_child(flt, gen);
+		} else {
+			box_add_child(ic, gen);
+		}
+		return;
+	}
+
+	/* display: inline: INLINE, TEXT, INLINE_END */
+	{
+		struct box *inl, *txt, *end;
+		inl = box_create(NULL, (css_computed_style *) style, false,
+				box->href, box->target, box->title, NULL,
+				content->bctx);
+		end = box_create(NULL, (css_computed_style *) style, false,
+				box->href, box->target, box->title, NULL,
+				content->bctx);
+		if (inl == NULL || end == NULL)
+			return;
+		inl->type = BOX_INLINE;
+		end->type = BOX_INLINE_END;
+		box_generated_bg(content, inl);
+		inl->inline_end = end;
+		end->inline_end = inl;
+		txt = box_generated_text_box(content, inl, style, text);
+		box_add_child(ic, inl);
+		if (txt != NULL)
+			box_add_child(ic, txt);
+		box_add_child(ic, end);
+		if (text[0] != '\0' && text[strlen(text) - 1] == ' ' &&
+				txt == NULL)
+			end->space = UNKNOWN_WIDTH;
 	}
 }
 
@@ -448,6 +957,35 @@ static inline bool box__style_is_float(const struct box *box)
 	       css_computed_float(box->style) == CSS_FLOAT_RIGHT;
 }
 
+/* is n's parent element p (looking through display: contents ones)? */
+static bool box_construct_is_child_of(dom_node *n, dom_node *p)
+{
+	dom_node *parent = NULL, *cur = n;
+	bool r = false;
+	int guard = 0;
+
+	if (p == NULL)
+		return true;
+	dom_node_ref(cur);
+	while (guard++ < 64) {
+		struct box *pb;
+		if (box_eff_parent(cur, &parent) != DOM_NO_ERR ||
+				parent == NULL)
+			break;
+		dom_node_unref(cur);
+		cur = parent;
+		if (parent == p) {
+			r = true;
+			break;
+		}
+		pb = box_for_node(parent);
+		if (pb == NULL || !(pb->flags & IS_CONTENTS))
+			break;
+	}
+	dom_node_unref(cur);
+	return r;
+}
+
 static inline bool box__is_flex(const struct box *box)
 {
 	return box->type == BOX_FLEX || box->type == BOX_INLINE_FLEX;
@@ -481,6 +1019,19 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 	const css_computed_style *root_style = NULL;
 
 	assert(ctx->n != NULL);
+
+	/* Forget any box from an earlier tree (a rebuild after a DOM or
+	 * stylesheet change): if this element gets no box now (display:none
+	 * and the like), a stale pointer would outlive the tree it was in
+	 * and be used when the element's construction completes. */
+	{
+		void *stale = NULL;
+		err = dom_node_set_user_data(ctx->n,
+				corestring_dom___ns_key_box_node_data, NULL,
+				NULL, &stale);
+		if (err != DOM_NO_ERR)
+			return false;
+	}
 
 	box_extract_properties(ctx->n, &props);
 
@@ -585,6 +1136,13 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 		 * inline container as if they were not absolutely positioned.
 		 * Layout expects and handles this. */
 		box->type = box_map[CSS_DISPLAY_INLINE_BLOCK];
+		/* ...but a flex container's child is blockified: out of flow,
+		 * it is no item (in an inline container it took space) */
+		if ((props.containing_block->type == BOX_FLEX ||
+		     props.containing_block->type == BOX_INLINE_FLEX) &&
+		    box_construct_is_child_of(ctx->n,
+				props.containing_block->node))
+			box->type = BOX_BLOCK;
 	} else if (props.node_is_root) {
 		/* Special case for root element: force it to BLOCK, or the
 		 * rest of the layout will break. */
@@ -594,14 +1152,19 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 		box->type = box_map[ns_computed_display(box->style,
 				props.node_is_root)];
 
-		if (props.containing_block->type == BOX_FLEX ||
-		    props.containing_block->type == BOX_INLINE_FLEX) {
-			/* Blockification */
+		if ((props.containing_block->type == BOX_FLEX ||
+		     props.containing_block->type == BOX_INLINE_FLEX) &&
+		    box_construct_is_child_of(ctx->n,
+				props.containing_block->node)) {
+			/* Blockification (flex items only: not elements
+			 * inside an inline child of the flex container) */
 			switch (box->type) {
 			case BOX_INLINE_FLEX:
 				box->type = BOX_FLEX;
 				break;
 			case BOX_INLINE_BLOCK:
+			case BOX_INLINE:
+				/* every child element is an item */
 				box->type = BOX_BLOCK;
 				break;
 			default:
@@ -617,8 +1180,48 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 		return false;
 	}
 
-	/* Handle the :before pseudo element */
-	if (!(box->flags & IS_REPLACED)) {
+	/* form controls come back inline-block; as flex items they are
+	 * blockified too, so each is its own item (with its own order,
+	 * z-index and flex sizing) rather than sharing an anonymous one */
+	if (box->type == BOX_INLINE_BLOCK && props.containing_block != NULL &&
+	    (props.containing_block->type == BOX_FLEX ||
+	     props.containing_block->type == BOX_INLINE_FLEX) &&
+	    css_computed_position(box->style) != CSS_POSITION_ABSOLUTE &&
+	    css_computed_position(box->style) != CSS_POSITION_FIXED &&
+	    box_construct_is_child_of(ctx->n, props.containing_block->node))
+		box->type = BOX_BLOCK;
+
+	if (props.node_is_root == false && box->type != BOX_NONE &&
+			box_slot_projection_hidden(ctx->n))
+		box->type = BOX_NONE;
+
+	/* display: contents: no box of its own; its children are built as
+	 * if they were its parent's.  A detached box keeps the style (and
+	 * link) for them.  Replaced elements and controls: as none. */
+	if (props.node_is_root == false && box->type != BOX_NONE &&
+			css_computed_display_static(box->style) ==
+				CSS_DISPLAY_CONTENTS) {
+		if ((box->flags & (IS_REPLACED | IFRAME)) ||
+				box->gadget != NULL || box->object != NULL) {
+			box->type = BOX_NONE;
+		} else {
+			box->type = BOX_INLINE;
+			box->flags |= IS_CONTENTS;
+			if (*convert_children)
+				box->flags |= CONVERT_CHILDREN;
+			err = dom_node_set_user_data(ctx->n,
+					corestring_dom___ns_key_box_node_data,
+					box, NULL, (void *) &old_box);
+			if (err != DOM_NO_ERR)
+				return false;
+			box->node = dom_node_ref(ctx->n);
+			return true;
+		}
+	}
+
+	/* Handle the :before pseudo element (inline elements: once the
+	 * box is in its inline container, below) */
+	if (!(box->flags & IS_REPLACED) && box->type != BOX_INLINE) {
 		box_construct_generate(ctx->n, ctx->content, box,
 				box->styles->styles[CSS_PSEUDO_ELEMENT_BEFORE]);
 	}
@@ -717,6 +1320,11 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 		assert(props.inline_container != NULL);
 
 		box_add_child(props.inline_container, box);
+
+		if (box->type == BOX_INLINE && !(box->flags & IS_REPLACED) &&
+				box->styles != NULL)
+			box_construct_generate(ctx->n, ctx->content, box,
+				box->styles->styles[CSS_PSEUDO_ELEMENT_BEFORE]);
 	} else {
 		if (ns_computed_display(box->style, props.node_is_root) ==
 				CSS_DISPLAY_LIST_ITEM) {
@@ -774,6 +1382,9 @@ static void box_construct_element_after(dom_node *n, html_content *content)
 
 	assert(box != NULL);
 
+	if (box->flags & IS_CONTENTS)
+		return;
+
 	box_extract_properties(n, &props);
 
 	if (box->type == BOX_INLINE || box->type == BOX_BR) {
@@ -781,6 +1392,12 @@ static void box_construct_element_after(dom_node *n, html_content *content)
 		struct box *inline_end;
 		bool has_children;
 		dom_exception err;
+
+		/* the :after pseudo element goes before the INLINE_END */
+		if (box->type == BOX_INLINE && box->styles != NULL &&
+				!(box->flags & IS_REPLACED))
+			box_construct_generate(n, content, box,
+				box->styles->styles[CSS_PSEUDO_ELEMENT_AFTER]);
 
 		err = dom_node_has_child_nodes(n, &has_children);
 		if (err != DOM_NO_ERR)
@@ -994,7 +1611,19 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
 	dom_string *content;
 	dom_exception err;
 
+	/* hidden by script (content of a hidden <slot>: shadow trees are
+	 * light DOM here, see __nshide) */
+	{
+		void *hid = NULL;
+		if (dom_node_get_user_data(ctx->n, corestring_dom___ns_key_hidden,
+				&hid) == DOM_NO_ERR && hid != NULL)
+			return true;
+	}
+
 	assert(ctx->n != NULL);
+
+	if (box_slot_projection_hidden(ctx->n))
+		return true;
 
 	box_extract_properties(ctx->n, &props);
 
@@ -1003,6 +1632,12 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
 	err = dom_characterdata_get_data(ctx->n, &content);
 	if (err != DOM_NO_ERR || content == NULL)
 		return false;
+
+	/* an empty text node (scripts make them) generates no box */
+	if (dom_string_byte_length(content) == 0) {
+		dom_string_unref(content);
+		return true;
+	}
 
 	if (css_computed_white_space(props.parent_style) ==
 			CSS_WHITE_SPACE_NORMAL ||
@@ -1228,12 +1863,25 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
  * Convert an ELEMENT node to a box tree fragment,
  * then schedule conversion of the next ELEMENT node
  */
+#ifdef __webos__
+/** when set, convert_xml_to_box runs to completion without yielding */
+static bool box_construct_sync = false;
+#endif
+
 static void convert_xml_to_box(struct box_construct_ctx *ctx)
 {
 	dom_node *next;
 	bool convert_children;
 	uint32_t num_processed = 0;
 	const uint32_t max_processed_before_yield = 10;
+#ifdef __webos__
+	/* yield on a time budget rather than every 10 elements: page
+	 * scripts (timers, fetch callbacks) run between slices, and on
+	 * script-heavy pages the per-slice round-trip starved the
+	 * conversion so that the first layout never came */
+	uint64_t t0 = 0, tn = 0;
+	nsu_getmonotonic_ms(&t0);
+#endif
 
 	do {
 		convert_children = true;
@@ -1305,7 +1953,14 @@ static void convert_xml_to_box(struct box_construct_ctx *ctx)
 			free(ctx);
 			return;
 		}
+#ifdef __webos__
+	} while (box_construct_sync ||
+		 ++num_processed < max_processed_before_yield ||
+		 (num_processed % max_processed_before_yield != 0) ||
+		 (nsu_getmonotonic_ms(&tn) == NSUERROR_OK && tn - t0 < 30));
+#else
 	} while (++num_processed < max_processed_before_yield);
+#endif
 
 	/* More work to do: schedule a continuation */
 	guit->misc->schedule(0, (void *)convert_xml_to_box, ctx);
@@ -1336,6 +1991,8 @@ dom_to_box(dom_node *n,
 		return NSERROR_NOMEM;
 	}
 
+	box_slot_cache_reset();
+
 	ctx->content = c;
 	ctx->n = dom_node_ref(n);
 	ctx->root_box = NULL;
@@ -1347,6 +2004,35 @@ dom_to_box(dom_node *n,
 	return guit->misc->schedule(0, (void *)convert_xml_to_box, ctx);
 }
 
+
+#ifdef __webos__
+/* exported function documented in html/box_construct.h */
+nserror dom_to_box_sync(dom_node *n, html_content *c,
+		box_construct_complete_cb cb)
+{
+	struct box_construct_ctx *ctx;
+
+	if (c->bctx == NULL) {
+		c->bctx = talloc_zero(0, int);
+		if (c->bctx == NULL)
+			return NSERROR_NOMEM;
+	}
+	ctx = malloc(sizeof(*ctx));
+	if (ctx == NULL)
+		return NSERROR_NOMEM;
+	box_slot_cache_reset();
+	ctx->content = c;
+	ctx->n = dom_node_ref(n);
+	ctx->root_box = NULL;
+	ctx->cb = cb;
+	ctx->bctx = c->bctx;
+
+	box_construct_sync = true;
+	convert_xml_to_box(ctx);	/* frees ctx and calls cb */
+	box_construct_sync = false;
+	return NSERROR_OK;
+}
+#endif
 
 /* exported function documented in html/box_construct.h */
 nserror cancel_dom_to_box(void *box_conversion_context)

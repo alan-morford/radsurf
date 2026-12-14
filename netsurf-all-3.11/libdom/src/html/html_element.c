@@ -10,6 +10,7 @@
 #include <string.h>
 #include <stdio.h>
 
+#include <dom/dom.h>
 #include "html/html_document.h"
 #include "html/html_element.h"
 
@@ -174,6 +175,23 @@ SIMPLE_GET_SET(lang,lang)
 SIMPLE_GET_SET(dir,dir)
 SIMPLE_GET_SET(class_name,class)
 
+/* Attribute names are lowercased only for elements in the HTML namespace
+ * (DOM: "if this is in the HTML namespace and its node document is an HTML
+ * document"); SVG keeps viewBox, preserveAspectRatio... as parsed. */
+static dom_exception html_attr_name(struct dom_element *element,
+		dom_string *name, dom_string **result)
+{
+	dom_string *ns = ((struct dom_node_internal *) element)->namespace;
+
+	if (ns != NULL &&
+	    (dom_string_isequal(ns, dom_namespaces[DOM_NAMESPACE_SVG]) ||
+	     dom_string_isequal(ns, dom_namespaces[DOM_NAMESPACE_MATHML]))) {
+		*result = dom_string_ref(name);
+		return DOM_NO_ERR;
+	}
+	return dom_string_tolower(name, true, result);
+}
+
 dom_exception _dom_html_element_get_attribute(
 		struct dom_element *element,
 		dom_string *name, dom_string **value)
@@ -181,7 +199,7 @@ dom_exception _dom_html_element_get_attribute(
 	dom_exception exc;
 	dom_string *lower_case_name;
 
-	exc = dom_string_tolower(name, true, &lower_case_name);
+	exc = html_attr_name(element, name, &lower_case_name);
 	if (exc != DOM_NO_ERR) {
 		return exc;
 	}
@@ -199,7 +217,7 @@ dom_exception _dom_html_element_set_attribute(
 	dom_exception exc;
 	dom_string *lower_case_name;
 
-	exc = dom_string_tolower(name, true, &lower_case_name);
+	exc = html_attr_name(element, name, &lower_case_name);
 	if (exc != DOM_NO_ERR) {
 		return exc;
 	}
@@ -217,7 +235,7 @@ dom_exception _dom_html_element_remove_attribute(
 	dom_exception exc;
 	dom_string *lower_case_name;
 
-	exc = dom_string_tolower(name, true, &lower_case_name);
+	exc = html_attr_name(element, name, &lower_case_name);
 	if (exc != DOM_NO_ERR) {
 		return exc;
 	}
@@ -235,7 +253,7 @@ dom_exception _dom_html_element_has_attribute(
 	dom_exception exc;
 	dom_string *lower_case_name;
 
-	exc = dom_string_tolower(name, true, &lower_case_name);
+	exc = html_attr_name(element, name, &lower_case_name);
 	if (exc != DOM_NO_ERR) {
 		return exc;
 	}

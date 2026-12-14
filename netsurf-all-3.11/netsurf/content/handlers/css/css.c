@@ -18,6 +18,8 @@
 
 #include <string.h>
 #include <assert.h>
+#include <ctype.h>
+#include <strings.h>
 #include <libwapcaplet/libwapcaplet.h>
 #include <dom/dom.h>
 
@@ -36,6 +38,8 @@
 #include "css/css.h"
 #include "css/hints.h"
 #include "css/internal.h"
+#include "css/css_flatten.h"
+#include "css/select.h"
 
 /* Define to trace import fetches */
 #undef NSCSS_IMPORT_TRACE
@@ -65,6 +69,7 @@ struct content_css_data
 	uint32_t next_to_register;	/**< Index of next import to register */
 	nscss_done_callback done;	/**< Completion callback */
 	void *pw;			/**< Client data */
+	struct css_flatten *flatten;	/**< at-rule rewriter state */
 };
 
 /**
@@ -207,6 +212,8 @@ static nserror nscss_create_css_data(struct content_css_data *c,
 	css_error error;
 	css_stylesheet_params params;
 
+	c->flatten = NULL;
+
 	c->pw = pw;
 	c->done = done;
 	c->next_to_register = (uint32_t) -1;
@@ -271,11 +278,67 @@ nscss_process_data(struct content *c, const char *data, unsigned int size)
  * \param size  Number of bytes to process
  * \return CSS_OK on success, appropriate error otherwise
  */
+/**
+ * @supports: is a declaration understood?  Parsed as an inline style, it
+ * is if libcss keeps it, unless layout does not implement the value yet.
+ */
+static bool nscss_supports_declaration(const char *decl, size_t len)
+{
+	static const char *const unimplemented[] = {
+		"subgrid", "masonry",
+	};
+	css_stylesheet *sheet;
+	bool ok = false;
+	size_t i = 0;
+
+	while (i < len && (decl[i] == ' ' || decl[i] == '\t' ||
+			   decl[i] == '\n'))
+		i++;
+	if (len - i > 2 && decl[i] == '-' && decl[i + 1] == '-')
+		return true;	/* custom properties */
+
+	for (size_t k = 0; k < sizeof(unimplemented) /
+			sizeof(unimplemented[0]); k++) {
+		size_t l = strlen(unimplemented[k]);
+		for (size_t j = i; j + l <= len; j++) {
+			if (strncasecmp(decl + j, unimplemented[k], l) == 0 &&
+			    (j == 0 || !isalnum((unsigned char)decl[j - 1])) &&
+			    (j + l == len ||
+			     !(isalnum((unsigned char)decl[j + l]) ||
+			       decl[j + l] == '-')))
+				return false;
+		}
+	}
+
+	sheet = nscss_create_inline_style((const uint8_t *) decl, len,
+			"UTF-8", "about:blank", false);
+	if (sheet == NULL)
+		return false;
+	css_stylesheet_has_declarations(sheet, &ok);
+	css_stylesheet_destroy(sheet);
+	return ok;
+}
+
 static css_error nscss_process_css_data(struct content_css_data *c,
 		const char *data, unsigned int size)
 {
-	return css_stylesheet_append_data(c->sheet,
-			(const uint8_t *) data, size);
+	const char *out;
+	long n;
+
+	if (c->flatten == NULL) {
+		c->flatten = css_flatten_create(nscss_supports_declaration);
+		if (c->flatten == NULL)
+			return CSS_NOMEM;
+	}
+	n = css_flatten_chunk(c->flatten, data, size, &out);
+	if (n < 0) {
+		return CSS_NOMEM;
+	}
+	{
+		css_error e = n > 0 ? css_stylesheet_append_data(c->sheet,
+			(const uint8_t *) out, n) : CSS_NEEDDATA;
+		return e;
+	}
 }
 
 /**
@@ -307,6 +370,16 @@ bool nscss_convert(struct content *c)
 static css_error nscss_convert_css_data(struct content_css_data *c)
 {
 	css_error error;
+
+	if (c->flatten != NULL) {
+		const char *out;
+		long n = css_flatten_end(c->flatten, &out);
+		if (n > 0)
+			css_stylesheet_append_data(c->sheet,
+					(const uint8_t *) out, n);
+		css_flatten_destroy(c->flatten);
+		c->flatten = NULL;
+	}
 
 	error = css_stylesheet_data_done(c->sheet);
 
@@ -357,6 +430,9 @@ void nscss_destroy(struct content *c)
 static void nscss_destroy_css_data(struct content_css_data *c)
 {
 	uint32_t i;
+
+	css_flatten_destroy(c->flatten);
+	c->flatten = NULL;
 
 	for (i = 0; i < c->import_count; i++) {
 		if (c->imports[i].c != NULL) {

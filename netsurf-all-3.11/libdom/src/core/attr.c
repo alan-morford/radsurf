@@ -541,6 +541,8 @@ dom_exception _dom_attr_set_value(struct dom_attr *attr,
 	dom_string *name = NULL;
 	dom_string *parsed = NULL;
 
+	_dom_tree_changed();	/* collections may select by attribute */
+
 	/* Ensure attribute is writable */
 	if (_dom_node_readonly(a))
 		return DOM_NO_MODIFICATION_ALLOWED_ERR;

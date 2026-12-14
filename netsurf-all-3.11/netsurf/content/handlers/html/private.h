@@ -123,6 +123,61 @@ typedef struct html_content {
 
 	/** Whether an initial layout has been done */
 	bool had_initial_layout;
+	/** a relayout for objects that arrived is scheduled */
+	bool object_reformat_pending;
+
+#ifdef __webos__
+	/** a layout rebuild after a document change is scheduled */
+	bool webos_rebox_pending;
+	/** when the first box conversion started (ms, monotonic) */
+	uint64_t webos_conv_start;
+	/** closed (no longer shown in a window): scripts, fetch callbacks
+	 * and layout rebuilds stop */
+	bool webos_closed;
+	/** count of DOM changes, and the count the box tree was built at:
+	 * box styles are current only while they are equal */
+	unsigned int dom_generation;
+	/** bumped on every DOM insertion, removal and attribute change
+	 * (selector result caches in JavaScript key on it) */
+	unsigned int mut_generation;
+	/** async/defer script fetches in flight: counted in base.active but
+	 * they do not hold back the first render */
+	unsigned int webos_script_fetches;
+	/** deferred scripts and DOMContentLoaded wait for the first paint */
+	bool webos_dcl_pending;
+	bool webos_post_paint_started;
+	unsigned int webos_rebox_css_wait;	/**< ms waited for sheets */
+	/** getComputedStyle's selection context while <style>s are pending,
+	 * kept while dom_generation == sync_gen */
+	struct css_select_ctx *sync_ctx;
+	struct css_stylesheet **sync_temps;
+	unsigned int sync_ntemps;
+	unsigned int sync_gen;
+	unsigned int sync_nsheets; /**< stylesheet_count it was made with */
+	unsigned int box_generation;
+	/** the window's load event has been fired */
+	bool load_fired;
+	/** ms spent waiting for iframes before firing load */
+	unsigned int load_wait_ms;
+	/** iframe/object elements waiting for their load event */
+	struct dom_node **frame_load_nodes;
+	/** queued script element load/error events (low bit set: error) */
+	uintptr_t *script_evts;
+	unsigned int script_evt_count;
+	unsigned int frame_load_count;
+	/** time the last layout rebuild took, ms */
+	unsigned int webos_rebox_ms;
+	/** number of layout rebuilds done */
+	unsigned int webos_rebox_count;
+	unsigned int webos_rebox_retries;
+	/** scroll offsets of scrolling boxes, kept across a rebox and put
+	 * back when the new box's scrollbars are made */
+	struct html_webos_scroll {
+		struct dom_node *node;
+		int x, y;
+	} *webos_scroll;
+	unsigned int webos_scroll_n;
+#endif
 
 	/** Whether scripts are enabled for this content */
 	bool enable_scripting;
@@ -236,6 +291,31 @@ void html__redraw_a_box(html_content *htmlc, struct box *box);
  */
 void html_finish_conversion(html_content *htmlc);
 
+#ifdef __webos__
+/**
+ * The document changed after layout (scripts, late stylesheets): schedule
+ * a rebuild of the box tree so the change shows.
+ */
+void html_webos_document_changed(html_content *htmlc);
+
+/**
+ * Should the page's timer and fetch callbacks wait?  True while the first
+ * box conversion runs (for at most a few seconds): the page shows first,
+ * and scripts then see real geometry rather than an empty layout.
+ */
+bool html_webos_defer_scripts(html_content *htmlc);
+void html_webos_ensure_dims(html_content *htmlc);
+
+struct box;
+/** Fire the load event once iframes have loaded too (call when done). */
+void html_load_event_begin(html_content *htmlc);
+void html_frame_load_queue(html_content *htmlc, struct dom_node *node);
+void html_load_event_check(void *p);
+
+/** Give a new scrolling box the offsets its node had before a rebox. */
+void html_webos_scroll_restore(html_content *c, struct box *box);
+#endif
+
 
 /**
  * Test if an HTML content conversion can begin
@@ -281,6 +361,12 @@ nserror html_script_exec(html_content *htmlc, bool allow_defer);
  */
 nserror html_script_free(html_content *htmlc);
 
+/**
+ * Queue a load (or error) event for an element (a <link> stylesheet),
+ * fired from the scheduler like those of scripts.
+ */
+void html_node_evt_queue(html_content *c, struct dom_node *node, bool err);
+
 
 /**
  * Check if any of the scripts loaded were insecure
@@ -292,6 +378,13 @@ bool html_saw_insecure_scripts(html_content *htmlc);
  * Complete the HTML content state machine *iff* all scripts are finished
  */
 nserror html_proceed_to_done(html_content *html);
+
+/**
+ * A fetch of the page's finished after it was laid out: when nothing is
+ * left loading, move on to DONE.  (Callbacks for late stylesheets and
+ * scripts, which do not otherwise get there, call this.)
+ */
+void html_check_done(html_content *html);
 
 
 /* in html/redraw.c */
@@ -336,6 +429,14 @@ nserror html_css_fetcher_add_item(dom_string *data, struct nsurl *base_url,
  * Construct an event and fire it at the DOM
  *
  */
+/* webOS: run deferred scripts / DOMContentLoaded after the first paint */
+void html_webos_schedule_post_paint(html_content *c, int ms);
+void html_object_reformat_cb(void *p);
+/** Relayout the page soon (coalesced). */
+void html_object_schedule_reformat(html_content *c);
+bool html_css_sheets_settling(html_content *c);
+void html_webos_run_deferred(html_content *c);
+
 bool fire_generic_dom_event(dom_string *type, dom_node *target,
 		    bool bubbles, bool cancelable);
 

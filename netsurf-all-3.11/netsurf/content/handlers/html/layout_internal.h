@@ -71,6 +71,21 @@ bool layout_flex(
 		int available_width,
 		html_content *content);
 
+/** Whether a (flex type) box is a CSS grid container. */
+bool layout_box_is_grid(const struct box *b);
+
+/** Lay out a grid container (called by layout_flex). */
+bool layout_grid(struct box *grid, int available_width,
+		html_content *content, int max_height, int min_height);
+
+/** Minimum and maximum content widths of a grid container's tracks. */
+void layout_grid_minmax(struct box *grid, html_content *content,
+		int *min_w, int *max_w);
+
+/** A grid/flex item's min and max width contributions (outer). */
+void layout_grid_item_contribution(struct box *child,
+		const html_content *content, int *cmin, int *cmax);
+
 typedef uint8_t (*css_len_func)(
 		const css_computed_style *style,
 		css_fixed *length, css_unit *unit);
@@ -412,6 +427,68 @@ static inline void layout_handle_box_sizing(
 }
 
 /**
+ * The height an aspect-ratio gives a box of this content width, or AUTO
+ * (no ratio, a replaced box, or a height set).  With box-sizing:
+ * border-box the ratio is of the border box.  Padding and borders must
+ * be known (layout_find_dimensions).
+ */
+static inline int layout_aspect_height(const struct box *box, int width)
+{
+	css_fixed ratio = 0, hv = 0;
+	css_unit hu = CSS_UNIT_PX;
+	int h;
+
+	if (box->style == NULL || width == AUTO || width < 0 ||
+	    box->object != NULL || (box->flags & REPLACE_DIM) ||
+	    css_computed_aspect_ratio(box->style, &ratio) !=
+			CSS_ASPECT_RATIO_SET || ratio <= 0)
+		return AUTO;
+	if (css_computed_height(box->style, &hv, &hu) == CSS_HEIGHT_SET &&
+	    hu != CSS_UNIT_PCT)
+		return AUTO;
+	if (css_computed_box_sizing(box->style) == CSS_BOX_SIZING_BORDER_BOX) {
+		int bw = width + box->padding[LEFT] + box->padding[RIGHT] +
+			box->border[LEFT].width + box->border[RIGHT].width;
+		h = (int)((long long)bw * 1024 / ratio) -
+			(box->padding[TOP] + box->padding[BOTTOM] +
+			 box->border[TOP].width + box->border[BOTTOM].width);
+	} else {
+		h = (int)((long long)width * 1024 / ratio);
+	}
+	return h < 0 ? 0 : h;
+}
+
+/**
+ * The width an aspect-ratio gives a box of this (definite) content height,
+ * or AUTO (no ratio, a replaced box, or a width set): a flex item with a
+ * height and no width, as a 75px-high square thumbnail.
+ */
+static inline int layout_aspect_width(const struct box *box, int height)
+{
+	css_fixed ratio = 0, wv = 0;
+	css_unit wu = CSS_UNIT_PX;
+	int w;
+
+	if (box->style == NULL || height == AUTO || height <= 0 ||
+	    box->object != NULL || (box->flags & REPLACE_DIM) ||
+	    css_computed_aspect_ratio(box->style, &ratio) !=
+			CSS_ASPECT_RATIO_SET || ratio <= 0)
+		return AUTO;
+	if (css_computed_width(box->style, &wv, &wu) == CSS_WIDTH_SET)
+		return AUTO;
+	if (css_computed_box_sizing(box->style) == CSS_BOX_SIZING_BORDER_BOX) {
+		int bh = height + box->padding[TOP] + box->padding[BOTTOM] +
+			box->border[TOP].width + box->border[BOTTOM].width;
+		w = (int)((long long)bh * ratio / 1024) -
+			(box->padding[LEFT] + box->padding[RIGHT] +
+			 box->border[LEFT].width + box->border[RIGHT].width);
+	} else {
+		w = (int)((long long)height * ratio / 1024);
+	}
+	return w < 0 ? 0 : w;
+}
+
+/**
  * Calculate width, height, and thickness of margins, paddings, and borders.
  *
  * \param  unit_len_ctx     Length conversion context
@@ -517,6 +594,7 @@ static inline void layout_find_dimensions(
 					containing_block = box->parent->parent;
 				}
 
+				css_fixed f2 = 0;
 				if (containing_block) {
 					css_fixed f = 0;
 					css_unit u = CSS_UNIT_PX;
@@ -530,7 +608,12 @@ static inline void layout_find_dimensions(
 					containing_block->height != AUTO &&
 					(css_computed_position(box->style) ==
 							CSS_POSITION_ABSOLUTE ||
-						cbhtype == CSS_HEIGHT_SET)) {
+						cbhtype == CSS_HEIGHT_SET ||
+						(containing_block->style &&
+						 css_computed_aspect_ratio(
+							containing_block->style,
+							&f2) ==
+						 CSS_ASPECT_RATIO_SET))) {
 					/* Box is absolutely positioned or its
 					 * containing block has a valid
 					 * specified height.
@@ -562,6 +645,20 @@ static inline void layout_find_dimensions(
 			layout_handle_box_sizing(unit_len_ctx, box,
 					available_width, false, height);
 		}
+	}
+
+	if (width && height && *width == AUTO && *height != AUTO &&
+	    box->object == NULL && !(box->flags & REPLACE_DIM)) {
+		css_fixed ratio = 0;
+		if (css_computed_aspect_ratio(style, &ratio) ==
+				CSS_ASPECT_RATIO_SET && ratio > 0 &&
+		    (css_computed_position(style) == CSS_POSITION_ABSOLUTE ||
+		     css_computed_position(style) == CSS_POSITION_FIXED ||
+		     css_computed_float(style) != CSS_FLOAT_NONE ||
+		     css_computed_display(style, false) ==
+				CSS_DISPLAY_INLINE_BLOCK))
+			/* shrink-to-fit width: from the height */
+			*width = (int)((long long)*height * ratio / 1024);
 	}
 
 	if (max_width) {

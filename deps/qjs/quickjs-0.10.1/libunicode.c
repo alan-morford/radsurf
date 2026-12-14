@@ -1380,9 +1380,77 @@ static void cr_sort_and_remove_overlap(CharRange *cr)
 
 /* canonicalize a character set using the JS regex case folding rules
    (see lre_canonicalize()) */
+/* NetSurf: the case mask and its complement depend only on the Unicode
+   tables, but building them is most of the cost of compiling a
+   case-insensitive character class (about 10 us each on a desktop, far
+   more on the device); build them once.  They are never freed. */
+static void *cr_static_realloc(void *opaque, void *ptr, size_t size)
+{
+    (void)opaque;
+    if (size == 0) {
+        free(ptr);
+        return NULL;
+    }
+    return realloc(ptr, size);
+}
+
+static int cr_case_mask(int is_unicode, const CharRange **mask,
+                        const CharRange **inv)
+{
+    static CharRange m[2], im[2];
+    static bool done[2];
+    int k = is_unicode ? 1 : 0;
+    if (!done[k]) {
+        CharRange a, b;
+        cr_init(&a, NULL, cr_static_realloc);
+        cr_init(&b, NULL, cr_static_realloc);
+        if (unicode_case1(&a, is_unicode ? CASE_F : CASE_U) ||
+            cr_copy(&b, &a) || cr_invert(&b)) {
+            cr_free(&a);
+            cr_free(&b);
+            return -1;
+        }
+        m[k] = a;
+        im[k] = b;
+        done[k] = true;
+    }
+    *mask = &m[k];
+    *inv = &im[k];
+    return 0;
+}
+
+/* res = big & small, for a small class against a large sorted table:
+   binary search per interval instead of walking the whole table */
+static int cr_inter_small(CharRange *res, const CharRange *big,
+                          const CharRange *small)
+{
+    int i, lo, hi, j;
+    for (i = 0; i + 1 < small->len; i += 2) {
+        uint32_t a = small->points[i], b = small->points[i + 1];
+        /* first interval of big whose end is above a */
+        lo = 0;
+        hi = big->len / 2;
+        while (lo < hi) {
+            int mid = (lo + hi) / 2;
+            if (big->points[2 * mid + 1] <= a)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        for (j = 2 * lo; j + 1 < big->len && big->points[j] < b; j += 2) {
+            uint32_t s0 = big->points[j] > a ? big->points[j] : a;
+            uint32_t e0 = big->points[j + 1] < b ? big->points[j + 1] : b;
+            if (s0 < e0 && cr_add_interval(res, s0, e0))
+                return -1;
+        }
+    }
+    return 0;
+}
+
 int cr_regexp_canonicalize(CharRange *cr, bool is_unicode)
 {
     CharRange cr_inter, cr_mask, cr_result, cr_sub;
+    const CharRange *mask, *inv;
     uint32_t v, code, len, i, idx, start, end, c, d_start, d_end, d;
 
     cr_init(&cr_mask, cr->mem_opaque, cr->realloc_func);
@@ -1390,14 +1458,11 @@ int cr_regexp_canonicalize(CharRange *cr, bool is_unicode)
     cr_init(&cr_result, cr->mem_opaque, cr->realloc_func);
     cr_init(&cr_sub, cr->mem_opaque, cr->realloc_func);
 
-    if (unicode_case1(&cr_mask, is_unicode ? CASE_F : CASE_U))
+    if (cr_case_mask(is_unicode, &mask, &inv))
         goto fail;
-    if (cr_op(&cr_inter, cr_mask.points, cr_mask.len, cr->points, cr->len, CR_OP_INTER))
+    if (cr_inter_small(&cr_inter, mask, cr))
         goto fail;
-
-    if (cr_invert(&cr_mask))
-        goto fail;
-    if (cr_op(&cr_sub, cr_mask.points, cr_mask.len, cr->points, cr->len, CR_OP_INTER))
+    if (cr_inter_small(&cr_sub, inv, cr))
         goto fail;
 
     /* cr_inter = cr & cr_mask */

@@ -303,6 +303,25 @@ void browser_window_recalculate_iframes(struct browser_window *bw)
 }
 
 
+#ifdef __webos__
+/* exported function documented in desktop/frames.h */
+int browser_window_webos_iframe_count(struct browser_window *bw)
+{
+	return bw->iframes != NULL ? bw->iframe_count : 0;
+}
+
+/* exported function documented in desktop/frames.h */
+void browser_window_webos_rebind_iframe(struct browser_window *bw, int i,
+		struct box *box)
+{
+	if (bw->iframes == NULL || i < 0 || i >= bw->iframe_count)
+		return;
+	bw->iframes[i].box = box;
+	if (box != NULL)
+		box->iframe = &bw->iframes[i];
+}
+#endif
+
 /* exported function documented in desktop/frames.h */
 nserror browser_window_destroy_iframes(struct browser_window *bw)
 {

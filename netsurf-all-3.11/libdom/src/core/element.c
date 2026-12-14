@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 
 #include <libwapcaplet/libwapcaplet.h>
 
@@ -65,12 +66,119 @@ typedef struct dom_attr_list {
  *
  * \param ele  The element
  */
+/* Live count of element class lists naming each class, keyed by the
+ * case-folded interned name.  It lets a selector engine prove that no
+ * element has some class without walking the tree: a count of 0 is exact,
+ * any other value only means "maybe".  Not per document: conservative. */
+struct dom_class_count {
+	lwc_string *k;
+	uint32_t n;
+};
+static struct dom_class_count *cc_tab;
+static uint32_t cc_cap, cc_used;
+static bool cc_broken;
+
+static lwc_string *cc_key(lwc_string *s)
+{
+	if (s->insensitive == NULL &&
+	    lwc__intern_caseless_string(s) != lwc_error_ok)
+		return NULL;
+	return s->insensitive;
+}
+
+static uint32_t cc_slot(lwc_string *k, uint32_t cap)
+{
+	return (uint32_t)(((uintptr_t) k >> 3) * 2654435761u) & (cap - 1);
+}
+
+static bool cc_rehash(void)
+{
+	uint32_t live = 0, i, cap = cc_cap ? cc_cap : 1024;
+	struct dom_class_count *t;
+	for (i = 0; i < cc_cap; i++)
+		if (cc_tab[i].n > 0)
+			live++;
+	if (live * 4 >= cap)
+		cap *= 2;
+	t = calloc(cap, sizeof *t);
+	if (t == NULL)
+		return false;
+	for (i = 0; i < cc_cap; i++) {
+		if (cc_tab[i].n > 0) {
+			uint32_t h = cc_slot(cc_tab[i].k, cap);
+			while (t[h].k != NULL)
+				h = (h + 1) & (cap - 1);
+			t[h] = cc_tab[i];
+		}
+	}
+	free(cc_tab);
+	cc_tab = t;
+	cc_cap = cap;
+	cc_used = live;
+	return true;
+}
+
+static struct dom_class_count *cc_find(lwc_string *k, bool add)
+{
+	uint32_t h;
+	if (cc_tab == NULL && (!add || !cc_rehash()))
+		return NULL;
+	h = cc_slot(k, cc_cap);
+	while (cc_tab[h].k != NULL) {
+		if (cc_tab[h].k == k)
+			return &cc_tab[h];
+		h = (h + 1) & (cc_cap - 1);
+	}
+	if (!add)
+		return NULL;
+	if ((cc_used + 1) * 2 > cc_cap) {
+		if (!cc_rehash())
+			return NULL;
+		return cc_find(k, true);
+	}
+	/* a stale key (count 0, string since freed) is simply reused */
+	cc_tab[h].k = k;
+	cc_tab[h].n = 0;
+	cc_used++;
+	return &cc_tab[h];
+}
+
+static void cc_change(lwc_string *s, bool add)
+{
+	lwc_string *k = cc_key(s);
+	struct dom_class_count *e = k != NULL ? cc_find(k, add) : NULL;
+	if (e == NULL) {
+		if (add)
+			cc_broken = true;
+		return;
+	}
+	if (add)
+		e->n++;
+	else if (e->n > 0)
+		e->n--;
+}
+
+/* exported: see dom/core/element.h */
+uint32_t dom_element_class_live_count(lwc_string *name)
+{
+	lwc_string *k;
+	struct dom_class_count *e;
+	if (cc_broken || name == NULL)
+		return UINT32_MAX;
+	k = cc_key(name);
+	if (k == NULL)
+		return UINT32_MAX;
+	e = cc_find(k, false);
+	return e != NULL ? e->n : 0;
+}
+
 static void _dom_element_destroy_classes(struct dom_element *ele)
 {
 	/* Destroy the pre-separated class names */
 	if (ele->classes != NULL) {
 		unsigned int class;
 		for (class = 0; class < ele->n_classes; class++) {
+			cc_change(ele->classes[class], false);
 			lwc_string_unref(ele->classes[class]);
 		}
 		free(ele->classes);
@@ -89,6 +197,10 @@ static void _dom_element_destroy_classes(struct dom_element *ele)
  *
  * Destroys any existing cached classes.
  */
+/* HTML class lists are split on ASCII whitespace */
+#define DOM_CLASS_WS(c) ((c) == ' ' || (c) == '\t' || (c) == '\n' || \
+		(c) == '\f' || (c) == '\r')
+
 static dom_exception _dom_element_create_classes(struct dom_element *ele,
 		const char *value)
 {
@@ -101,12 +213,12 @@ static dom_exception _dom_element_create_classes(struct dom_element *ele,
 
 	/* Count number of classes */
 	for (pos = value; *pos != '\0'; ) {
-		if (*pos != ' ') {
-			while (*pos != ' ' && *pos != '\0')
+		if (!DOM_CLASS_WS(*pos)) {
+			while (!DOM_CLASS_WS(*pos) && *pos != '\0')
 				pos++;
 			n_classes++;
 		} else {
-			while (*pos == ' ')
+			while (DOM_CLASS_WS(*pos))
 				pos++;
 		}
 	}
@@ -119,16 +231,16 @@ static dom_exception _dom_element_create_classes(struct dom_element *ele,
 
 		for (pos = value, n_classes = 0;
 				*pos != '\0'; ) {
-			if (*pos != ' ') {
+			if (!DOM_CLASS_WS(*pos)) {
 				const char *s = pos;
-				while (*pos != ' ' && *pos != '\0')
+				while (!DOM_CLASS_WS(*pos) && *pos != '\0')
 					pos++;
 				if (lwc_intern_string(s, pos - s, 
 						&classes[n_classes++]) !=
 						lwc_error_ok)
 					goto error;
 			} else {
-				while (*pos == ' ')
+				while (DOM_CLASS_WS(*pos))
 					pos++;
 			}
 		}
@@ -136,6 +248,11 @@ static dom_exception _dom_element_create_classes(struct dom_element *ele,
 
 	ele->n_classes = n_classes;
 	ele->classes = classes;
+	{
+		uint32_t c;
+		for (c = 0; c < n_classes; c++)
+			cc_change(classes[c], true);
+	}
 
 	return DOM_NO_ERR;
 error:
@@ -1208,7 +1325,7 @@ dom_exception _dom_element_has_class(struct dom_element *element,
 	if (err != DOM_NO_ERR)
 		return err;
 
-	if (quirks_mode != DOM_DOCUMENT_QUIRKS_MODE_NONE) {
+	if (quirks_mode == DOM_DOCUMENT_QUIRKS_MODE_FULL) {
 		/* Quirks mode: case insensitively match */
 		for (class = 0; class < element->n_classes; class++) {
 			if (lwc_error_ok == lwc_string_caseless_isequal(name,
@@ -1675,6 +1792,16 @@ dom_exception _dom_element_set_attr(struct dom_element *element,
 		err = dom_attr_set_value(match->attr, value);
 		if (err != DOM_NO_ERR)
 			return err;
+
+		/* a changed class attribute: rebuild the cached class list
+		 * (it was only built when the attribute was first added) */
+		if (namespace == NULL &&
+				dom_string_isequal(name, doc->class_string)) {
+			err = _dom_element_create_classes(element,
+					dom_string_data(value));
+			if (err != DOM_NO_ERR)
+				return err;
+		}
 
 		success = true;
 		err = _dom_dispatch_subtree_modified_event(doc,

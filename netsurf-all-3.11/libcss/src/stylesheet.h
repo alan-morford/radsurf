@@ -19,6 +19,7 @@
 #include <libcss/types.h>
 
 #include "bytecode/bytecode.h"
+#include "lex/lex.h"
 #include "parse/parse.h"
 #include "parse/mq.h"
 #include "select/hash.h"
@@ -135,6 +136,11 @@ typedef struct css_rule_media {
 
 	css_mq_query *media;
 
+	/* mq_rule_good_for_media's answer, valid while mq_gen equals
+	 * css__mq_gen (the media and unit context are unchanged) */
+	uint32_t mq_gen;
+	bool mq_applies;
+
 	css_rule *first_child;
 	css_rule *last_child;
 } css_rule_media;
@@ -209,12 +215,59 @@ struct css_stylesheet {
 
 	css_style *cached_style;		/**< Cache for style parsing */
 
+	struct css_varblob **varblobs;		/**< var() / custom property
+						 * values (bytecode operands) */
+	uint32_t n_varblobs;
+	uint32_t varblobs_alloc;
+	struct css_varblob **vb_table;		/**< dedup hash (lazy) */
+	uint32_t vb_table_size;
+
 	lwc_string **string_vector;             /**< Bytecode string vector */
 	uint32_t string_vector_l;               /**< The string vector allocated
 						 * length in entries */
 	uint32_t string_vector_c;               /**< The number of string
 						 * vector entries used */
 };
+
+/* the value of a declaration that uses var(), or of a custom property:
+ * kept as tokens, and resolved for each element when cascading */
+#define CSS_VARBLOB_CACHE 16
+/* a token of such a value: just what the property parsers look at */
+typedef struct css_vtok {
+	lwc_string *idata;
+	uint8_t type;			/**< css_token_type */
+} css_vtok;
+
+typedef struct css_varblob {
+	struct css_stylesheet *sheet;	/**< sheet it belongs to */
+	struct css_varblob *hnext;	/**< sheet's dedup table chain */
+	uint32_t hash;
+	uint32_t index;			/**< in sheet->varblobs */
+	lwc_string *name;		/**< property / custom property name */
+	css_vtok *toks;			/**< value (no !important) */
+	int32_t ntoks;
+	uint16_t nlong;			/**< longhands the declaration sets */
+	uint16_t *longhands;
+	uint8_t ncache;			/**< parsed resolutions */
+	uint8_t next_evict;
+	struct css_varblob_cache {
+		uint32_t h1, h2;
+		css_style *style;
+	} *cache;
+} css_varblob;
+
+css_error css__stylesheet_varblob_add(css_stylesheet *sheet,
+		css_varblob *blob, uint32_t *index);
+/* index of a blob with this name and value, or -1 */
+int32_t css__stylesheet_varblob_find(css_stylesheet *sheet,
+		lwc_string *name, const css_vtok *toks, int32_t ntoks,
+		uint32_t hash);
+
+/* parse the declaration "name: toks" (var()s already substituted) in
+ * sheet's context, into a new style; parse/language.c */
+css_error css__parse_var_value(struct css_stylesheet *sheet,
+		lwc_string *name, const css_vtok *toks, int32_t ntoks,
+		css_style **style);
 
 css_error css__stylesheet_style_create(css_stylesheet *sheet,
 		css_style **style);

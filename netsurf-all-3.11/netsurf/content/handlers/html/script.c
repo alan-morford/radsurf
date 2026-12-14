@@ -27,6 +27,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include <strings.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "utils/config.h"
@@ -42,6 +43,9 @@
 
 #include "html/html.h"
 #include "html/private.h"
+#include <nsutils/time.h>
+#include "desktop/gui_internal.h"
+#include "netsurf/misc.h"
 
 typedef bool (script_handler_t)(struct jsthread *jsthread, const uint8_t *data, size_t size, const char *name);
 
@@ -55,6 +59,114 @@ static script_handler_t *select_script_handler(content_type ctype)
 }
 
 
+/* script element load/error events: queued and fired from the scheduler,
+ * as a handler may remove the element or start more scripts */
+static void script_evt_fire(void *p)
+{
+	html_content *c = p;
+	uintptr_t *e = c->script_evts;
+	unsigned int i, n = c->script_evt_count;
+
+	c->script_evts = NULL;
+	c->script_evt_count = 0;
+	for (i = 0; i < n; i++) {
+		dom_node *node = (dom_node *)(e[i] & ~(uintptr_t)1);
+		if (c->jsthread != NULL)
+			fire_generic_dom_event((e[i] & 1) ?
+					corestring_dom_error :
+					corestring_dom_load,
+					node, false, false);
+		dom_node_unref(node);
+	}
+	free(e);
+}
+
+static void script_evt_queue(html_content *c, struct html_script *s, bool err)
+{
+	uintptr_t *e;
+
+	if (s->node == NULL || c->jsthread == NULL)
+		return;
+	e = realloc(c->script_evts, (c->script_evt_count + 1) * sizeof(*e));
+	if (e == NULL)
+		return;
+	c->script_evts = e;
+	/* the queue takes the script's reference: one event per script */
+	e[c->script_evt_count++] = (uintptr_t)s->node | (err ? 1 : 0);
+	s->node = NULL;
+	guit->misc->schedule(0, script_evt_fire, c);
+}
+
+/* exported interface documented in private.h */
+void html_node_evt_queue(html_content *c, struct dom_node *node, bool err)
+{
+	uintptr_t *e;
+
+	if (node == NULL || c->jsthread == NULL)
+		return;
+	e = realloc(c->script_evts, (c->script_evt_count + 1) * sizeof(*e));
+	if (e == NULL)
+		return;
+	c->script_evts = e;
+	e[c->script_evt_count++] = (uintptr_t)dom_node_ref(node) | (err ? 1 : 0);
+	guit->misc->schedule(0, script_evt_fire, c);
+}
+
+/* a script fetch that failed: content_get_status() reports ERROR also for
+ * a fetch still queued (no content yet), which is only waiting */
+static bool script_fetch_failed(struct hlcache_handle *h)
+{
+	return hlcache_handle_get_content(h) != NULL &&
+			content_get_status(h) == CONTENT_STATUS_ERROR;
+}
+
+static bool script_defer_pending(html_content *c)
+{
+	unsigned int i;
+	for (i = 0; i != c->scripts_count; i++) {
+		struct html_script *s = &c->scripts[i];
+		if (s->type == HTML_SCRIPT_INLINE && s->module &&
+		    !s->already_started)
+			return true;
+		if (s->type == HTML_SCRIPT_DEFER && !s->already_started &&
+		    s->data.handle != NULL &&
+		    !script_fetch_failed(s->data.handle))
+			return true;
+	}
+	return false;
+}
+
+/* deferred scripts that have arrived, in order; DOMContentLoaded once
+ * they all ran */
+void html_webos_run_deferred(html_content *c)
+{
+	if (!c->webos_dcl_pending || !c->webos_post_paint_started)
+		return;
+	if (c->jsthread != NULL)
+		html_script_exec(c, true);
+	if (c->jsthread != NULL && script_defer_pending(c))
+		return;
+	c->webos_dcl_pending = false;
+	if (c->jsthread != NULL)
+		js_fire_event(c->jsthread, "DOMContentLoaded", c->document,
+				NULL);
+	html_check_done(c);
+}
+
+static void script_post_paint(void *p)
+{
+	html_content *c = p;
+	c->webos_post_paint_started = true;
+	html_webos_run_deferred(c);
+}
+
+void html_webos_schedule_post_paint(html_content *c, int ms)
+{
+	if (!c->webos_dcl_pending || c->webos_post_paint_started)
+		return;
+	guit->misc->schedule(ms, script_post_paint, c);
+}
+
 /* exported internal interface documented in html/html_internal.h */
 nserror html_script_exec(html_content *c, bool allow_defer)
 {
@@ -62,21 +174,54 @@ nserror html_script_exec(html_content *c, bool allow_defer)
 	struct html_script *s;
 	script_handler_t *script_handler;
 	bool have_run_something = false;
+	bool defer_blocked = false;	/* deferred scripts run in order */
 
 	if (c->jsthread == NULL) {
 		return NSERROR_BAD_PARAMETER;
 	}
+#ifdef __webos__
+	if (c->webos_closed)
+		return NSERROR_OK;	/* the page is gone */
+#endif
 
 	for (i = 0, s = c->scripts; i != c->scripts_count; i++, s++) {
 		if (s->already_started) {
 			continue;
 		}
+#ifdef __webos__
+		if (s->type == HTML_SCRIPT_INLINE && s->module) {
+			char name[300];
+			if (!allow_defer || defer_blocked)
+				continue;
+			snprintf(name, sizeof name, "%s#inline-module-%u",
+				 nsurl_access(content_get_url(&c->base)), i);
+			s->already_started = true;
+			if (s->data.string != NULL)
+				js_exec_module(c->jsthread,
+					(const uint8_t *)dom_string_data(s->data.string),
+					dom_string_byte_length(s->data.string), name);
+			have_run_something = true;
+			s = &(c->scripts[i]);
+			continue;
+		}
+#endif
 
 		if ((s->type == HTML_SCRIPT_ASYNC) ||
 		    (allow_defer && (s->type == HTML_SCRIPT_DEFER))) {
+			if (s->type == HTML_SCRIPT_DEFER && defer_blocked)
+				continue;
 			/* ensure script content is present */
 			if (s->data.handle == NULL)
 				continue;
+
+			/* not fetched yet (queued): later deferred scripts
+			 * wait for it */
+			if (hlcache_handle_get_content(s->data.handle) ==
+					NULL) {
+				if (s->type == HTML_SCRIPT_DEFER)
+					defer_blocked = true;
+				continue;
+			}
 
 			/* ensure script content fetch status is not an error */
 			if (content_get_status(s->data.handle) ==
@@ -96,8 +241,18 @@ nserror html_script_exec(html_content *c, bool allow_defer)
 				size_t size;
 				data = content_get_source_data(
 						s->data.handle, &size );
+#ifdef __webos__
+				if (s->module)
+					js_exec_module(c->jsthread, data, size,
+						       nsurl_access(hlcache_handle_get_url(s->data.handle)));
+				else
+#endif
+				{
+				js_set_current_script(c->jsthread, s->node);
 				script_handler(c->jsthread, data, size,
 					       nsurl_access(hlcache_handle_get_url(s->data.handle)));
+				js_set_current_script(c->jsthread, NULL);
+				}
 				have_run_something = true;
 				/* We have to re-acquire this here since the
 				 * c->scripts array may have been reallocated
@@ -106,7 +261,11 @@ nserror html_script_exec(html_content *c, bool allow_defer)
 				s = &(c->scripts[i]);
 
 				s->already_started = true;
+				script_evt_queue(c, s, false);
 
+			} else if (s->type == HTML_SCRIPT_DEFER) {
+				/* still downloading: later ones wait for it */
+				defer_blocked = true;
 			}
 		}
 	}
@@ -139,11 +298,15 @@ html_process_new_script(html_content *c,
 	c->scripts_count++;
 
 	nscript->already_started = false;
+	nscript->node = NULL;
+	/* a failed retrieve leaves the handle untouched */
+	nscript->data.handle = NULL;
 	nscript->parser_inserted = false;
 	nscript->force_async = true;
 	nscript->ready_exec = false;
 	nscript->async = false;
 	nscript->defer = false;
+	nscript->module = false;
 
 	nscript->type = type;
 
@@ -183,6 +346,8 @@ convert_script_async_cb(hlcache_handle *script,
 		NSLOG(netsurf, INFO, "script %d done '%s'", i,
 		      nsurl_access(hlcache_handle_get_url(script)));
 		parent->base.active--;
+		if (parent->webos_script_fetches > 0)
+			parent->webos_script_fetches--;
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
 
 		break;
@@ -194,7 +359,10 @@ convert_script_async_cb(hlcache_handle *script,
 
 		hlcache_handle_release(script);
 		s->data.handle = NULL;
+		script_evt_queue(parent, s, true);
 		parent->base.active--;
+		if (parent->webos_script_fetches > 0)
+			parent->webos_script_fetches--;
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
 
 		break;
@@ -206,7 +374,7 @@ convert_script_async_cb(hlcache_handle *script,
 	/* if there are no active fetches remaining begin post parse
 	 * conversion
 	 */
-	if (html_can_begin_conversion(parent)) {
+	if (!parent->conversion_begun && html_can_begin_conversion(parent)) {
 		html_begin_conversion(parent);
 	}
 
@@ -214,7 +382,9 @@ convert_script_async_cb(hlcache_handle *script,
 	 * scripts as they come in.
 	 */
 	else if (parent->conversion_begun) {
-		return html_script_exec(parent, false);
+		nserror res = html_script_exec(parent, false);
+		html_check_done(parent);
+		return res;
 	}
 
 	return NSERROR_OK;
@@ -246,6 +416,8 @@ convert_script_defer_cb(hlcache_handle *script,
 		NSLOG(netsurf, INFO, "script %d done '%s'", i,
 		      nsurl_access(hlcache_handle_get_url(script)));
 		parent->base.active--;
+		if (parent->webos_script_fetches > 0)
+			parent->webos_script_fetches--;
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
 
 		break;
@@ -257,7 +429,10 @@ convert_script_defer_cb(hlcache_handle *script,
 
 		hlcache_handle_release(script);
 		s->data.handle = NULL;
+		script_evt_queue(parent, s, true);
 		parent->base.active--;
+		if (parent->webos_script_fetches > 0)
+			parent->webos_script_fetches--;
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
 
 		break;
@@ -269,9 +444,12 @@ convert_script_defer_cb(hlcache_handle *script,
 	/* if there are no active fetches remaining begin post parse
 	 * conversion
 	 */
-	if (html_can_begin_conversion(parent)) {
+	if (!parent->conversion_begun && html_can_begin_conversion(parent)) {
 		html_begin_conversion(parent);
+	} else if (parent->conversion_begun) {
+		html_webos_run_deferred(parent);
 	}
+	html_check_done(parent);
 
 	return NSERROR_OK;
 }
@@ -323,9 +501,13 @@ convert_script_sync_cb(hlcache_handle *script,
 			const uint8_t *data;
 			size_t size;
 			data = content_get_source_data(s->data.handle, &size );
+			js_set_current_script(parent->jsthread, s->node);
 			script_handler(parent->jsthread, data, size,
 				       nsurl_access(hlcache_handle_get_url(s->data.handle)));
+			s = &parent->scripts[i];
+			js_set_current_script(parent->jsthread, NULL);
 		}
+		script_evt_queue(parent, s, false);
 
 		/* continue parse */
 		if (parent->parser != NULL && active_sync_scripts == 0) {
@@ -344,6 +526,7 @@ convert_script_sync_cb(hlcache_handle *script,
 
 		hlcache_handle_release(script);
 		s->data.handle = NULL;
+		script_evt_queue(parent, s, true);
 		parent->base.active--;
 
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
@@ -367,9 +550,10 @@ convert_script_sync_cb(hlcache_handle *script,
 	/* if there are no active fetches remaining begin post parse
 	 * conversion
 	 */
-	if (html_can_begin_conversion(parent)) {
+	if (!parent->conversion_begun && html_can_begin_conversion(parent)) {
 		html_begin_conversion(parent);
 	}
+	html_check_done(parent);
 
 	return NSERROR_OK;
 }
@@ -377,6 +561,30 @@ convert_script_sync_cb(hlcache_handle *script,
 /**
  * process a script with a src tag
  */
+#ifdef __webos__
+static dom_string *corestring_dom_nomodule_webos(void)
+{
+	static dom_string *s = NULL;
+	if (s == NULL)
+		dom_string_create((const uint8_t *)"nomodule", 8, &s);
+	return s;
+}
+
+/** is this <script> a module script (type="module")? */
+static bool script_is_module(dom_node *node)
+{
+	dom_string *t = NULL;
+	bool r = false;
+	if (dom_element_get_attribute(node, corestring_dom_type, &t) ==
+	    DOM_NO_ERR && t != NULL) {
+		r = dom_string_byte_length(t) == 6 &&
+			strncasecmp(dom_string_data(t), "module", 6) == 0;
+		dom_string_unref(t);
+	}
+	return r;
+}
+#endif
+
 static dom_hubbub_error
 exec_src_script(html_content *c,
 		dom_node *node,
@@ -445,6 +653,11 @@ exec_src_script(html_content *c,
 			return DOM_HUBBUB_OK; /* dom error */
 		}
 
+#ifdef __webos__
+		/* module scripts are deferred unless async */
+		if (!defer && script_is_module(node))
+			defer = true;
+#endif
 		if (defer) {
 			/* defered script */
 			script_type = HTML_SCRIPT_DEFER;
@@ -462,6 +675,10 @@ exec_src_script(html_content *c,
 		content_broadcast_error(&c->base, NSERROR_NOMEM, NULL);
 		return DOM_HUBBUB_NOMEM;
 	}
+#ifdef __webos__
+	nscript->module = script_is_module(node);
+#endif
+	nscript->node = dom_node_ref(node);
 
 	/* set up child fetch encoding and quirks */
 	child.charset = c->encoding;
@@ -486,10 +703,13 @@ exec_src_script(html_content *c,
 		 */
 		/* mark duff script fetch as already started */
 		nscript->already_started = true;
+		script_evt_queue(c, nscript, true);
 		NSLOG(netsurf, INFO, "Fetch failed with error %d", ns_error);
 	} else {
 		/* update base content active fetch count */
 		c->base.active++;
+		if (script_type != HTML_SCRIPT_SYNC)
+			c->webos_script_fetches++;
 		NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
 
 		switch (script_type) {
@@ -546,11 +766,38 @@ exec_inline_script(html_content *c, dom_node *node, dom_string *mimetype)
 	script_handler = select_script_handler(content_factory_type_from_mime_type(lwcmimetype));
 	lwc_string_unref(lwcmimetype);
 
+#ifdef __webos__
+	if (script_handler != NULL && script_is_module(node) &&
+	    !c->conversion_begun) {
+		bool async = false;
+		dom_element_has_attribute(node, corestring_dom_async, &async);
+		if (!async) {
+			/* an inline module is deferred like an external
+			 * one: it runs in document order with them, after
+			 * the parse (it may use what they define) */
+			nscript->module = true;
+			nscript->already_started = false;
+			return DOM_HUBBUB_OK;
+		}
+	}
+	if (script_handler != NULL && script_is_module(node)) {
+		char name[300];
+		snprintf(name, sizeof name, "%s#inline-module-%u",
+			 nsurl_access(content_get_url(&c->base)),
+			 (unsigned)c->scripts_count);
+		js_exec_module(c->jsthread,
+			       (const uint8_t *)dom_string_data(script),
+			       dom_string_byte_length(script), name);
+		return DOM_HUBBUB_OK;
+	}
+#endif
 	if (script_handler != NULL) {
+		js_set_current_script(c->jsthread, node);
 		script_handler(c->jsthread,
 			       (const uint8_t *)dom_string_data(script),
 			       dom_string_byte_length(script),
 			       "?inline script?");
+		js_set_current_script(c->jsthread, NULL);
 	}
 	return DOM_HUBBUB_OK;
 }
@@ -588,9 +835,23 @@ html_process_script(void *ctx, dom_node *node)
 	NSLOG(netsurf, INFO, "content %p parser %p node %p", c, c->parser,
 	      node);
 
+#ifdef __webos__
+	/* we run module scripts, so skip their legacy fallbacks */
+	{
+		bool nomodule = false;
+		if (dom_element_has_attribute(node, corestring_dom_nomodule_webos(),
+					      &nomodule) == DOM_NO_ERR && nomodule)
+			return DOM_HUBBUB_OK;
+	}
+	if (script_is_module(node)) {
+		mimetype = dom_string_ref(corestring_dom_text_javascript);
+	} else
+#endif
+	{
 	exc = dom_element_get_attribute(node, corestring_dom_type, &mimetype);
 	if (exc != DOM_NO_ERR || mimetype == NULL) {
 		mimetype = dom_string_ref(corestring_dom_text_javascript);
+	}
 	}
 
 	exc = dom_element_get_attribute(node, corestring_dom_src, &src);
@@ -636,9 +897,21 @@ nserror html_script_free(html_content *html)
 {
 	unsigned int i;
 
+	guit->misc->schedule(-1, script_evt_fire, html);
+	guit->misc->schedule(-1, script_post_paint, html);
+	for (i = 0; i < html->script_evt_count; i++)
+		dom_node_unref((dom_node *)(html->script_evts[i] &
+				~(uintptr_t)1));
+	free(html->script_evts);
+	html->script_evts = NULL;
+	html->script_evt_count = 0;
+
 	for (i = 0; i != html->scripts_count; i++) {
 		if (html->scripts[i].mimetype != NULL) {
 			dom_string_unref(html->scripts[i].mimetype);
+		}
+		if (html->scripts[i].node != NULL) {
+			dom_node_unref(html->scripts[i].node);
 		}
 
 		switch (html->scripts[i].type) {

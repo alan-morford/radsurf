@@ -9,6 +9,7 @@
 
 #include "select/arena.h"
 #include "select/computed.h"
+#include "select/vars.h"
 #include "select/dispatch.h"
 #include "select/propget.h"
 #include "select/propset.h"
@@ -185,9 +186,40 @@ css_error css_computed_style_destroy(css_computed_style *style)
 
 	if (style->i.list_style_image != NULL)
 		lwc_string_unref(style->i.list_style_image);
+	if (style->i.grid_template_columns != NULL)
+		lwc_string_unref(style->i.grid_template_columns);
+	if (style->i.grid_template_rows != NULL)
+		lwc_string_unref(style->i.grid_template_rows);
+	if (style->i.grid_template_areas != NULL)
+		lwc_string_unref(style->i.grid_template_areas);
+	if (style->i.grid_auto_columns != NULL)
+		lwc_string_unref(style->i.grid_auto_columns);
+	if (style->i.grid_auto_rows != NULL)
+		lwc_string_unref(style->i.grid_auto_rows);
+	if (style->i.grid_auto_flow != NULL)
+		lwc_string_unref(style->i.grid_auto_flow);
+	if (style->i.ns_gradient != NULL)
+		lwc_string_unref(style->i.ns_gradient);
+	if (style->i.ns_shadow != NULL)
+		lwc_string_unref(style->i.ns_shadow);
+	if (style->i.grid_column_start != NULL)
+		lwc_string_unref(style->i.grid_column_start);
+	if (style->i.grid_column_end != NULL)
+		lwc_string_unref(style->i.grid_column_end);
+	if (style->i.grid_row_start != NULL)
+		lwc_string_unref(style->i.grid_row_start);
+	if (style->i.grid_row_end != NULL)
+		lwc_string_unref(style->i.grid_row_end);
+	if (style->i.justify_items != NULL)
+		lwc_string_unref(style->i.justify_items);
+	if (style->i.justify_self != NULL)
+		lwc_string_unref(style->i.justify_self);
 
 	if (style->i.background_image != NULL)
 		lwc_string_unref(style->i.background_image);
+
+	if (style->i.vars != NULL)
+		css__var_map_unref(style->i.vars);
 
 	free(style);
 
@@ -691,7 +723,16 @@ uint8_t css_computed_max_width(const css_computed_style *style,
 uint8_t css_computed_width(const css_computed_style *style,
 		css_fixed *length, css_unit *unit)
 {
-	return get_width(style, length, unit);
+	uint8_t t = get_width(style, length, unit);
+	/* callers that know no better lay fit-content out as auto */
+	return t == CSS_WIDTH_FIT_CONTENT ? CSS_WIDTH_AUTO : t;
+}
+
+bool css_computed_width_fit_content(const css_computed_style *style)
+{
+	css_fixed l;
+	css_unit u;
+	return get_width(style, &l, &u) == CSS_WIDTH_FIT_CONTENT;
 }
 
 uint8_t css_computed_empty_cells(const css_computed_style *style)
@@ -734,6 +775,20 @@ uint8_t css_computed_min_height(const css_computed_style *style,
 	}
 
 	return min_height;
+}
+
+bool css_computed_min_height_is_auto(const css_computed_style *style)
+{
+	css_fixed length;
+	css_unit unit;
+	return get_min_height(style, &length, &unit) == CSS_MIN_HEIGHT_AUTO;
+}
+
+bool css_computed_min_width_is_auto(const css_computed_style *style)
+{
+	css_fixed length;
+	css_unit unit;
+	return get_min_width(style, &length, &unit) == CSS_MIN_WIDTH_AUTO;
 }
 
 uint8_t css_computed_min_width(const css_computed_style *style,
@@ -810,10 +865,93 @@ uint8_t css_computed_opacity(const css_computed_style *style,
 	return get_opacity(style, opacity);
 }
 
+uint8_t css_computed_ns_translate_x(const css_computed_style *style,
+		css_fixed *length, css_unit *unit)
+{
+	return get_ns_translate_x(style, length, unit);
+}
+
+uint8_t css_computed_ns_radius_tl(const css_computed_style *style,
+		css_fixed *length, css_unit *unit)
+{
+	return get_ns_radius_tl(style, length, unit);
+}
+
+uint8_t css_computed_ns_radius_tr(const css_computed_style *style,
+		css_fixed *length, css_unit *unit)
+{
+	return get_ns_radius_tr(style, length, unit);
+}
+
+uint8_t css_computed_ns_radius_br(const css_computed_style *style,
+		css_fixed *length, css_unit *unit)
+{
+	return get_ns_radius_br(style, length, unit);
+}
+
+uint8_t css_computed_ns_radius_bl(const css_computed_style *style,
+		css_fixed *length, css_unit *unit)
+{
+	return get_ns_radius_bl(style, length, unit);
+}
+
+uint8_t css_computed_ns_bg_size_w(const css_computed_style *style,
+		css_fixed *length, css_unit *unit)
+{
+	return get_ns_bg_size_w(style, length, unit);
+}
+
+uint8_t css_computed_ns_bg_size_h(const css_computed_style *style,
+		css_fixed *length, css_unit *unit)
+{
+	return get_ns_bg_size_h(style, length, unit);
+}
+
+uint8_t css_computed_ns_rotate(const css_computed_style *style,
+		css_fixed *length, css_unit *unit)
+{
+	return get_ns_rotate(style, length, unit);
+}
+
+uint8_t css_computed_ns_torigin_x(const css_computed_style *style,
+		css_fixed *length, css_unit *unit)
+{
+	return get_ns_torigin_x(style, length, unit);
+}
+
+uint8_t css_computed_ns_torigin_y(const css_computed_style *style,
+		css_fixed *length, css_unit *unit)
+{
+	return get_ns_torigin_y(style, length, unit);
+}
+
+uint8_t css_computed_ns_translate_y(const css_computed_style *style,
+		css_fixed *length, css_unit *unit)
+{
+	return get_ns_translate_y(style, length, unit);
+}
+
+uint8_t css_computed_fill(const css_computed_style *style, css_color *color)
+{
+	return get_fill(style, color);
+}
+
+uint8_t css_computed_stroke(const css_computed_style *style,
+		css_color *color)
+{
+	return get_stroke(style, color);
+}
+
 uint8_t css_computed_fill_opacity(const css_computed_style *style,
 		css_fixed *fill_opacity)
 {
 	return get_fill_opacity(style, fill_opacity);
+}
+
+uint8_t css_computed_aspect_ratio(const css_computed_style *style,
+		css_fixed *ratio)
+{
+	return get_aspect_ratio(style, ratio);
 }
 
 uint8_t css_computed_stroke_opacity(const css_computed_style *style,
@@ -869,6 +1007,12 @@ uint8_t css_computed_column_count(const css_computed_style *style,
 uint8_t css_computed_column_fill(const css_computed_style *style)
 {
 	return get_column_fill(style);
+}
+
+uint8_t css_computed_row_gap(const css_computed_style *style,
+		css_fixed *length, css_unit *unit)
+{
+	return get_row_gap(style, length, unit);
 }
 
 uint8_t css_computed_column_gap(const css_computed_style *style,
@@ -927,8 +1071,8 @@ uint8_t css_computed_display(const css_computed_style *style,
 
 	/* Return computed display as per $9.7 */
 
-	if (display == CSS_DISPLAY_NONE)
-		return display; /* 1. */
+	if (display == CSS_DISPLAY_NONE || display == CSS_DISPLAY_CONTENTS)
+		return display; /* 1. (contents: no box to blockify) */
 
 	if ((position == CSS_POSITION_ABSOLUTE ||
 			position == CSS_POSITION_FIXED) /* 2. */ ||
@@ -1105,6 +1249,95 @@ uint8_t css_computed_flex_shrink(const css_computed_style *style,
 	return get_flex_shrink(style, number);
 }
 
+uint8_t css_computed_grid_template_columns(const css_computed_style *style,
+		lwc_string **text)
+{
+	return get_grid_template_columns(style, text);
+}
+
+uint8_t css_computed_grid_template_rows(const css_computed_style *style,
+		lwc_string **text)
+{
+	return get_grid_template_rows(style, text);
+}
+
+uint8_t css_computed_grid_template_areas(const css_computed_style *style,
+		lwc_string **text)
+{
+	return get_grid_template_areas(style, text);
+}
+
+uint8_t css_computed_grid_auto_columns(const css_computed_style *style,
+		lwc_string **text)
+{
+	return get_grid_auto_columns(style, text);
+}
+
+uint8_t css_computed_grid_auto_rows(const css_computed_style *style,
+		lwc_string **text)
+{
+	return get_grid_auto_rows(style, text);
+}
+
+uint8_t css_computed_ns_gradient(const css_computed_style *style,
+		lwc_string **text)
+{
+	return get_ns_gradient(style, text);
+}
+
+uint8_t css_computed_ns_shadow(const css_computed_style *style,
+		lwc_string **text)
+{
+	return get_ns_shadow(style, text);
+}
+
+uint8_t css_computed_grid_auto_flow(const css_computed_style *style,
+		lwc_string **text)
+{
+	return get_grid_auto_flow(style, text);
+}
+
+uint8_t css_computed_grid_column_start(const css_computed_style *style,
+		lwc_string **text)
+{
+	return get_grid_column_start(style, text);
+}
+
+uint8_t css_computed_grid_column_end(const css_computed_style *style,
+		lwc_string **text)
+{
+	return get_grid_column_end(style, text);
+}
+
+uint8_t css_computed_grid_row_start(const css_computed_style *style,
+		lwc_string **text)
+{
+	return get_grid_row_start(style, text);
+}
+
+uint8_t css_computed_grid_row_end(const css_computed_style *style,
+		lwc_string **text)
+{
+	return get_grid_row_end(style, text);
+}
+
+uint8_t css_computed_justify_items(const css_computed_style *style,
+		lwc_string **text)
+{
+	return get_justify_items(style, text);
+}
+
+uint8_t css_computed_justify_self(const css_computed_style *style,
+		lwc_string **text)
+{
+	return get_justify_self(style, text);
+}
+
+uint8_t css_computed_object_fit(const css_computed_style *style)
+{
+	return get_object_fit(style);
+}
+
 uint8_t css_computed_flex_wrap(const css_computed_style *style)
 {
 	return get_flex_wrap(style);
@@ -1168,6 +1401,37 @@ css_error css__compute_absolute_values(const css_computed_style *parent,
 			size.data.length.unit);
 	if (error != CSS_OK)
 		return error;
+
+	/* bolder/lighter are relative to the parent's weight */
+	{
+		uint8_t w = get_font_weight(style);
+		if (w == CSS_FONT_WEIGHT_BOLDER || w == CSS_FONT_WEIGHT_LIGHTER) {
+			uint8_t pw = parent != NULL ? get_font_weight(parent) :
+					CSS_FONT_WEIGHT_NORMAL;
+			int pn;
+			switch (pw) {
+			case CSS_FONT_WEIGHT_NORMAL: pn = 400; break;
+			case CSS_FONT_WEIGHT_BOLD: pn = 700; break;
+			default:
+				if (pw >= CSS_FONT_WEIGHT_100 &&
+						pw <= CSS_FONT_WEIGHT_900)
+					pn = (pw - CSS_FONT_WEIGHT_100 + 1) * 100;
+				else
+					pn = 400;
+				break;
+			}
+			if (w == CSS_FONT_WEIGHT_BOLDER)
+				pn = pn < 400 ? 400 : pn < 600 ? 700 : 900;
+			else
+				pn = pn < 600 ? 100 : pn < 800 ? 400 : 700;
+			error = set_font_weight(style, pn == 400 ?
+					CSS_FONT_WEIGHT_NORMAL : pn == 700 ?
+					CSS_FONT_WEIGHT_BOLD :
+					CSS_FONT_WEIGHT_100 + pn / 100 - 1);
+			if (error != CSS_OK)
+				return error;
+		}
+	}
 
 	/* Compute the size of an ex unit */
 	ex_size.status = CSS_FONT_SIZE_DIMENSION;
@@ -1270,6 +1534,49 @@ css_error css__compute_absolute_values(const css_computed_style *parent,
 	if (error != CSS_OK)
 		return error;
 
+	/* Fix up transform's translation */
+	error = compute_absolute_length(style, &ex_size.data.length,
+			get_ns_translate_x, set_ns_translate_x);
+	if (error != CSS_OK)
+		return error;
+	error = compute_absolute_length(style, &ex_size.data.length,
+			get_ns_translate_y, set_ns_translate_y);
+	if (error != CSS_OK)
+		return error;
+
+	error = compute_absolute_length(style, &ex_size.data.length,
+			get_ns_radius_tl, set_ns_radius_tl);
+	if (error != CSS_OK)
+		return error;
+	error = compute_absolute_length(style, &ex_size.data.length,
+			get_ns_radius_tr, set_ns_radius_tr);
+	if (error != CSS_OK)
+		return error;
+	error = compute_absolute_length(style, &ex_size.data.length,
+			get_ns_radius_br, set_ns_radius_br);
+	if (error != CSS_OK)
+		return error;
+	error = compute_absolute_length(style, &ex_size.data.length,
+			get_ns_radius_bl, set_ns_radius_bl);
+	if (error != CSS_OK)
+		return error;
+	error = compute_absolute_length(style, &ex_size.data.length,
+			get_ns_bg_size_w, set_ns_bg_size_w);
+	if (error != CSS_OK)
+		return error;
+	error = compute_absolute_length(style, &ex_size.data.length,
+			get_ns_bg_size_h, set_ns_bg_size_h);
+	if (error != CSS_OK)
+		return error;
+	error = compute_absolute_length(style, &ex_size.data.length,
+			get_ns_torigin_x, set_ns_torigin_x);
+	if (error != CSS_OK)
+		return error;
+	error = compute_absolute_length(style, &ex_size.data.length,
+			get_ns_torigin_y, set_ns_torigin_y);
+	if (error != CSS_OK)
+		return error;
+
 	/* Fix up vertical-align */
 	error = compute_absolute_vertical_align(style, &ex_size.data.length);
 	if (error != CSS_OK)
@@ -1352,6 +1659,14 @@ css_error css__compute_absolute_values(const css_computed_style *parent,
 			&ex_size.data.length,
 			get_column_gap,
 			set_column_gap);
+	if (error != CSS_OK)
+		return error;
+
+	/* Fix up row-gap */
+	error = compute_absolute_length(style,
+			&ex_size.data.length,
+			get_row_gap,
+			set_row_gap);
 	if (error != CSS_OK)
 		return error;
 

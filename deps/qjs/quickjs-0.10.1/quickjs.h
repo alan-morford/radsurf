@@ -742,6 +742,8 @@ static inline bool JS_IsModule(JSValueConst v)
 
 JS_EXTERN JSValue JS_Throw(JSContext *ctx, JSValue obj);
 JS_EXTERN JSValue JS_GetException(JSContext *ctx);
+JS_EXTERN void JS_DumpBacktrace(JSContext *ctx, char *out, size_t outlen);
+JS_EXTERN bool JS_NetSurfStackFile(JSContext *ctx, int idx, char *out, size_t outlen);
 JS_EXTERN bool JS_HasException(JSContext *ctx);
 JS_EXTERN bool JS_IsError(JSContext *ctx, JSValueConst val);
 JS_EXTERN bool JS_IsUncatchableError(JSContext* ctx, JSValueConst val);
@@ -918,6 +920,10 @@ JS_EXTERN JSValue JS_EvalThis2(JSContext *ctx, JSValueConst this_obj,
                               const char *input, size_t input_len,
                               JSEvalOptions *options);
 JS_EXTERN JSValue JS_GetGlobalObject(JSContext *ctx);
+JS_EXTERN void JS_NetSurfSetGlobals(JSContext *ctx, JSValueConst global, JSValueConst var);
+JS_EXTERN JSValue JS_NetSurfGetGlobalVar(JSContext *ctx);
+JS_EXTERN void JS_NetSurfSetDynImport(bool (*f)(JSContext *, const char *,
+                                                const char *, JSValueConst *));
 JS_EXTERN int JS_IsInstanceOf(JSContext *ctx, JSValueConst val, JSValueConst obj);
 JS_EXTERN int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
                                 JSAtom prop, JSValueConst val,

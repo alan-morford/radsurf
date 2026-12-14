@@ -6,6 +6,7 @@
  */
 
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <libwapcaplet/libwapcaplet.h>
@@ -23,6 +24,7 @@
 #include "select/propset.h"
 #include "select/font_face.h"
 #include "select/select.h"
+#include "select/vars.h"
 #include "select/strings.h"
 #include "select/unit.h"
 #include "utils/parserutilserror.h"
@@ -59,6 +61,10 @@ struct css_select_ctx {
 
 	/* Interned default style */
 	css_computed_style *default_style;
+
+	/* style sharing: interned replay lists, and this context's serial */
+	uint32_t serial;
+	struct css_replay_list *rp_pool[256];
 };
 
 /**
@@ -106,6 +112,9 @@ static css_error select_from_sheet(css_select_ctx *ctx,
 		css_select_state *state);
 static css_error match_selectors_in_sheet(css_select_ctx *ctx,
 		const css_stylesheet *sheet, css_select_state *state);
+static css_error chain_matches(css_select_ctx *ctx,
+		const css_selector *selector, css_select_state *state,
+		bool *matched, css_pseudo_element *pseudo_out);
 static css_error match_selector_chain(css_select_ctx *ctx,
 		const css_selector *selector, css_select_state *state);
 static css_error match_named_combinator(css_select_ctx *ctx,
@@ -237,6 +246,12 @@ css_error css_select_ctx_create(css_select_ctx **result)
 	c = calloc(sizeof(css_select_ctx), 1);
 	if (c == NULL)
 		return CSS_NOMEM;
+	{
+		static uint32_t next_serial;
+		if (++next_serial == 0)
+			next_serial = 1;
+		c->serial = next_serial;
+	}
 
 	error = css_select_strings_intern(&c->str);
 	if (error != CSS_OK) {
@@ -264,6 +279,14 @@ css_error css_select_ctx_destroy(css_select_ctx *ctx)
 
 	if (ctx->default_style != NULL)
 		css_computed_style_destroy(ctx->default_style);
+
+	for (uint32_t b = 0; b < 256; b++) {
+		while (ctx->rp_pool[b] != NULL) {
+			struct css_replay_list *l = ctx->rp_pool[b];
+			ctx->rp_pool[b] = l->next;
+			free(l);
+		}
+	}
 
 	if (ctx->sheets != NULL) {
 		for (uint32_t index = 0; index < ctx->n_sheets; index++) {
@@ -724,6 +747,7 @@ enum share_candidate_type {
  * \return CSS_OK on success, appropriate error otherwise.
  */
 static css_error css_select_style__get_sharable_node_data_for_candidate(
+		css_select_ctx *ctx,
 		css_select_state *state,
 		void *share_candidate_node,
 		enum share_candidate_type type,
@@ -775,13 +799,17 @@ static css_error css_select_style__get_sharable_node_data_for_candidate(
 
 	}
 
-	/* If the node was affected by attribute or pseudo class rules,
-	 * or had an inline style, it's not a candidate for sharing */
-	if (node_data->flags & (
-			CSS_NODE_FLAGS_TAINT_PSEUDO_CLASS |
-			CSS_NODE_FLAGS_TAINT_ATTRIBUTE |
+	/* If the node was affected by sibling rules or had an inline style
+	 * it's not a candidate for sharing; nor if it was affected by
+	 * attribute or pseudo class rules, unless we know which tests those
+	 * were (replayed below, once the cheap checks pass) */
+	if ((node_data->flags & CSS_NODE_FLAGS_HAS_INLINE_STYLE) ||
+	    ((node_data->flags & (
 			CSS_NODE_FLAGS_TAINT_SIBLING |
-			CSS_NODE_FLAGS_HAS_INLINE_STYLE)) {
+			CSS_NODE_FLAGS_TAINT_PSEUDO_CLASS |
+			CSS_NODE_FLAGS_TAINT_ATTRIBUTE)) &&
+	     (node_data->replay_overflow || node_data->replay == NULL ||
+	      node_data->replay_ctx != ctx->serial))) {
 #ifdef DEBUG_STYLE_SHARING
 		printf("      \t%s\tno share: candidate flags: %s%s%s%s\n",
 				lwc_string_data(state->element.name),
@@ -861,6 +889,29 @@ static css_error css_select_style__get_sharable_node_data_for_candidate(
 		goto cleanup;
 	}
 
+	/* the candidate's attribute / pseudo class / sibling dependent
+	 * selector chains must match this node the same way */
+	if (node_data->replay != NULL) {
+		const struct css_replay_list *l = node_data->replay;
+		uint16_t i;
+		for (i = 0; i < l->nattr; i++) {
+			css_qname q = { NULL, l->attr[i] };
+			bool has = true;
+			if (state->handler->node_has_attribute(state->pw,
+					state->node, &q, &has) != CSS_OK ||
+			    has)
+				goto cleanup;
+		}
+		for (i = 0; i < l->n; i++) {
+			bool m = false;
+			css_pseudo_element pe = CSS_PSEUDO_ELEMENT_NONE;
+			if (chain_matches(ctx, l->sel[i], state, &m, &pe) !=
+					CSS_OK ||
+			    m != (((l->bits[i >> 5] >> (i & 31)) & 1) != 0))
+				goto cleanup;
+		}
+	}
+
 	*sharable_node_data = node_data;
 
 cleanup:
@@ -912,11 +963,12 @@ static css_error css_select_style__get_named_cousin(
  * \return CSS_OK on success or appropriate error otherwise.
  */
 static css_error css_select_style__get_sharable_node_data(
-		void *node, css_select_state *state,
+		css_select_ctx *ctx, void *node, css_select_state *state,
 		struct css_node_data **sharable_node_data)
 {
 	css_error error;
 	enum share_candidate_type type = CANDIDATE_SIBLING;
+	int tries = 0;
 
 	*sharable_node_data = NULL;
 
@@ -971,7 +1023,7 @@ printf("      \t%s\tno share: inline style\n");
 		 * check that candidate node's ID and class won't
 		 * prevent sharing. */
 		error = css_select_style__get_sharable_node_data_for_candidate(
-				state, share_candidate_node,
+				ctx, state, share_candidate_node,
 				type, sharable_node_data);
 		if (error != CSS_OK) {
 			return error;
@@ -982,7 +1034,10 @@ printf("      \t%s\tno share: inline style\n");
 			break;
 		}
 
-		/* Can't share with this; look for another */
+		/* Can't share with this; look for another (only the nearest
+		 * couple: each candidate may cost several chain replays) */
+		if (++tries >= 2)
+			break;
 		node = share_candidate_node;
 	}
 
@@ -998,6 +1053,9 @@ printf("      \t%s\tno share: inline style\n");
 static void css_select__finalise_selection_state(
 		css_select_state *state)
 {
+	if (state->cust != state->cust_inline)
+		free(state->cust);
+
 	if (state->results != NULL) {
 		css_select_results_destroy(state->results);
 	}
@@ -1065,7 +1123,10 @@ static css_error css_select__initialise_selection_state(
 
 	/* Set up the selection state */
 	memset(state, 0, sizeof(*state));
+	state->cust = state->cust_inline;
+	state->cust_alloc = CSS_VAR_CUSTOM_MAX;
 	state->node = node;
+	state->is_root = (parent == NULL);
 	state->media = media;
 	state->unit_ctx = unit_ctx;
 	state->handler = handler;
@@ -1241,6 +1302,77 @@ static css_error css__select_revert_property(
  * the client to store the partially computed style and efficiently
  * update the fully computed style for a node when layout changes.
  */
+/* intern the selection's replay list in the context's pool */
+static const struct css_replay_list *css_select__intern_replay(
+		css_select_ctx *ctx, const css_select_state *state)
+{
+	uint32_t h = 2166136261u, b;
+	uint16_t i, nw = (state->rp_n + 31) / 32;
+	struct css_replay_list *l;
+
+	if (state->rp_n == 0 && state->rp_nattr == 0)
+		return NULL;
+	for (i = 0; i < state->rp_n; i++)
+		h = (h ^ (uint32_t) (uintptr_t) state->rp[i]) * 16777619u;
+	for (i = 0; i < state->rp_nattr; i++)
+		h = (h ^ (uint32_t) (uintptr_t) state->rp_attr[i]) * 16777619u;
+	for (i = 0; i < nw; i++)
+		h = (h ^ state->rp_bits[i]) * 16777619u;
+	b = h & 255;
+	for (l = ctx->rp_pool[b]; l != NULL; l = l->next) {
+		if (l->hash == h && l->n == state->rp_n &&
+		    l->nattr == state->rp_nattr &&
+		    memcmp(l->attr, state->rp_attr,
+				state->rp_nattr * sizeof(l->attr[0])) == 0 &&
+		    memcmp(l->sel, state->rp,
+				state->rp_n * sizeof(l->sel[0])) == 0 &&
+		    memcmp(l->bits, state->rp_bits,
+				nw * sizeof(l->bits[0])) == 0)
+			return l;
+	}
+	l = calloc(1, sizeof(*l) + state->rp_n * sizeof(l->sel[0]));
+	if (l == NULL)
+		return NULL;
+	l->hash = h;
+	l->n = state->rp_n;
+	l->nattr = state->rp_nattr;
+	memcpy(l->attr, state->rp_attr, state->rp_nattr * sizeof(l->attr[0]));
+	memcpy(l->bits, state->rp_bits, nw * sizeof(l->bits[0]));
+	memcpy(l->sel, state->rp, state->rp_n * sizeof(l->sel[0]));
+	l->next = ctx->rp_pool[b];
+	ctx->rp_pool[b] = l;
+	return l;
+}
+
+uint32_t css__mq_gen = 1;
+
+/* exported function documented in select/mq.h */
+void css__mq_cache_update(const css_unit_ctx *unit_ctx,
+		const css_media *media, const css_select_strings *str)
+{
+	static css_media last_media;
+	static css_fixed last_u[5];
+	static const css_computed_style *last_root;
+	static const css_select_strings *last_str;
+	css_fixed u[5];
+
+	u[0] = unit_ctx->viewport_width;
+	u[1] = unit_ctx->viewport_height;
+	u[2] = unit_ctx->font_size_default;
+	u[3] = unit_ctx->font_size_minimum;
+	u[4] = unit_ctx->device_dpi;
+	if (memcmp(&last_media, media, sizeof last_media) != 0 ||
+	    memcmp(last_u, u, sizeof u) != 0 ||
+	    last_root != unit_ctx->root_style || last_str != str) {
+		memcpy(&last_media, media, sizeof last_media);
+		memcpy(last_u, u, sizeof u);
+		last_root = unit_ctx->root_style;
+		last_str = str;
+		if (++css__mq_gen == 0)
+			css__mq_gen = 1;
+	}
+}
+
 css_error css_select_style(css_select_ctx *ctx, void *node,
 		const css_unit_ctx *unit_ctx,
 		const css_media *media, const css_stylesheet *inline_style,
@@ -1263,6 +1395,8 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 	if (error != CSS_OK)
 		return error;
 
+	css__mq_cache_update(unit_ctx, media, &ctx->str);
+
 	error = css_select__initialise_selection_state(
 			&state, node, parent, media, unit_ctx, handler, pw);
 	if (error != CSS_OK)
@@ -1281,7 +1415,8 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 	}
 
 	/* Check if we can share another node's style */
-	error = css_select_style__get_sharable_node_data(node, &state, &share);
+	error = css_select_style__get_sharable_node_data(ctx, node, &state,
+			&share);
 	if (error != CSS_OK) {
 		goto cleanup;
 	} else if (share != NULL) {
@@ -1294,6 +1429,14 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 		printf("style:\t%s\tSHARED!\n",
 				lwc_string_data(state.element.name));
 #endif
+		/* the same tests hold for this node */
+		state.node_data->replay = share->replay;
+		state.node_data->replay_ctx = share->replay_ctx;
+		state.node_data->replay_overflow = share->replay_overflow;
+		state.node_data->flags |= share->flags &
+				(CSS_NODE_FLAGS_TAINT_PSEUDO_CLASS |
+				 CSS_NODE_FLAGS_TAINT_ATTRIBUTE |
+				 CSS_NODE_FLAGS_TAINT_SIBLING);
 		goto complete;
 	}
 #ifdef DEBUG_STYLE_SHARING
@@ -1393,6 +1536,23 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 				goto cleanup;
 		}
 	}
+
+	/* substitute var()s, now that the winning declarations are known */
+	{
+		const css_computed_style *ps = NULL;
+		if (parent != NULL && handler->parent_style != NULL &&
+		    handler->parent_style(pw, node, &ps) != CSS_OK)
+			ps = NULL;
+		error = css__vars_apply(&state, ps);
+		if (error != CSS_OK)
+			goto cleanup;
+	}
+
+	/* keep the chains whose results this node's style depended on */
+	state.node_data->replay_overflow = state.rp_overflow;
+	state.node_data->replay = state.rp_overflow ? NULL :
+			css_select__intern_replay(ctx, &state);
+	state.node_data->replay_ctx = ctx->serial;
 
 	/* Fix up any remaining unset properties. */
 
@@ -2012,6 +2172,11 @@ css_error match_selectors_in_sheet(css_select_ctx *ctx,
 	req.unit_ctx = state->unit_ctx;
 	req.node_bloom = state->node_data->bloom;
 	req.str = &ctx->str;
+	req.node = state->node;
+	req.handler = state->handler;
+	req.pw = state->pw;
+	req.is_root = state->is_root;
+	req.nacache = 0;
 
 	/* Find hash chain that applies to current node */
 	req.qname = state->element;
@@ -2106,6 +2271,25 @@ css_error match_selectors_in_sheet(css_select_ctx *ctx,
 			goto cleanup;
 	}
 
+	/* selectors skipped because the node lacks an attribute depend on
+	 * that: a sibling sharing this style must lack it too */
+	for (i = 0; i < req.nacache; i++) {
+		uint8_t k;
+		if (req.acache[i].has)
+			continue;
+		state->node_data->flags |= CSS_NODE_FLAGS_TAINT_ATTRIBUTE;
+		for (k = 0; k < state->rp_nattr; k++)
+			if (state->rp_attr[k] == req.acache[i].name)
+				break;
+		if (k < state->rp_nattr)
+			continue;
+		if (state->rp_nattr == 8)
+			state->rp_overflow = true;
+		else
+			state->rp_attr[state->rp_nattr++] =
+					req.acache[i].name;
+	}
+
 	error = CSS_OK;
 cleanup:
 	if (class_selectors != NULL)
@@ -2137,88 +2321,130 @@ static void update_reject_cache(css_select_state *state,
 	state->next_reject--;
 }
 
-css_error match_selector_chain(css_select_ctx *ctx,
-		const css_selector *selector, css_select_state *state)
+/* Match combinator s (of the chain starting at selector) and everything to
+ * its left, for node.  A descendant or general sibling combinator whose
+ * nearest candidate leads nowhere tries the next one out. */
+static css_error match_chain_rest(css_select_ctx *ctx,
+		const css_selector *selector, const css_selector *s,
+		void *node, css_select_state *state, bool may_optimise,
+		int *budget, bool *matched)
+{
+	void *from = node;
+	bool first = true;
+	css_error error;
+
+	*matched = false;
+	if (s->data.comb == CSS_COMBINATOR_NONE) {
+		*matched = true;
+		return CSS_OK;
+	}
+
+	may_optimise &= (s->data.comb == CSS_COMBINATOR_ANCESTOR ||
+			 s->data.comb == CSS_COMBINATOR_PARENT);
+
+	for (;;) {
+		void *next_node = NULL;
+		bool rejected_by_cache = false;
+
+		if (s->combinator->data.qname.name != ctx->str.universal) {
+			error = match_named_combinator(ctx, s->data.comb,
+					s->combinator, state, from, &next_node);
+		} else {
+			error = match_universal_combinator(ctx, s->data.comb,
+					s->combinator, state, from,
+					may_optimise, &rejected_by_cache,
+					&next_node);
+		}
+		if (error != CSS_OK)
+			return error;
+
+		if (next_node == NULL) {
+			if (first && may_optimise && s == selector &&
+					rejected_by_cache == false &&
+					s->combinator->data.qname.name ==
+						ctx->str.universal) {
+				update_reject_cache(state, s->data.comb,
+						s->combinator);
+			}
+			return CSS_OK;
+		}
+		first = false;
+
+		error = match_chain_rest(ctx, selector, s->combinator,
+				next_node, state, may_optimise, budget,
+				matched);
+		if (error != CSS_OK || *matched)
+			return error;
+
+		if ((s->data.comb != CSS_COMBINATOR_ANCESTOR &&
+		     s->data.comb != CSS_COMBINATOR_GENERIC_SIBLING) ||
+				--(*budget) <= 0)
+			return CSS_OK;
+		from = next_node;
+	}
+}
+
+/* does the selector chain match the node being selected for? */
+static css_error chain_matches(css_select_ctx *ctx,
+		const css_selector *selector, css_select_state *state,
+		bool *matched, css_pseudo_element *pseudo_out)
 {
 	const css_selector *s = selector;
 	void *node = state->node;
 	const css_selector_detail *detail = &s->data;
 	bool match = false, may_optimise = true;
-	bool rejected_by_cache;
-	css_pseudo_element pseudo;
+	css_pseudo_element pseudo = CSS_PSEUDO_ELEMENT_NONE;
 	css_error error;
 
-#ifdef DEBUG_CHAIN_MATCHING
-	fprintf(stderr, "matching: ");
-	dump_chain(selector);
-	fprintf(stderr, "\n");
-#endif
-
-	/* Match the details of the first selector in the chain.
-	 *
-	 * Note that pseudo elements will only appear as details of
-	 * the first selector in the chain, as the parser will reject
-	 * any selector chains containing pseudo elements anywhere
-	 * else.
-	 */
+	*matched = false;
 	error = match_details(ctx, node, detail, state, &match, &pseudo);
+	if (error != CSS_OK || match == false)
+		return error;
+	{
+		int budget = 512;
+		error = match_chain_rest(ctx, selector, s, node, state,
+				may_optimise, &budget, &match);
+		if (error != CSS_OK)
+			return error;
+	}
+	*matched = match;
+	*pseudo_out = pseudo;
+	return CSS_OK;
+}
+
+css_error match_selector_chain(css_select_ctx *ctx,
+		const css_selector *selector, css_select_state *state)
+{
+	struct css_node_data *nd = state->node_data;
+	uint32_t taint0 = nd->taint_count;
+	bool match = false;
+	css_pseudo_element pseudo = CSS_PSEUDO_ELEMENT_NONE;
+	css_error error;
+
+	error = chain_matches(ctx, selector, state, &match, &pseudo);
 	if (error != CSS_OK)
 		return error;
 
-	/* Details don't match, so reject selector chain */
-	if (match == false)
-		return CSS_OK;
-
-	/* Iterate up the selector chain, matching combinators */
-	do {
-		void *next_node = NULL;
-
-		/* Consider any combinator on this selector */
-		if (s->data.comb != CSS_COMBINATOR_NONE &&
-				s->combinator->data.qname.name !=
-					ctx->str.universal) {
-			/* Named combinator */
-			may_optimise &=
-				(s->data.comb == CSS_COMBINATOR_ANCESTOR ||
-				 s->data.comb == CSS_COMBINATOR_PARENT);
-
-			error = match_named_combinator(ctx, s->data.comb,
-					s->combinator, state, node, &next_node);
-			if (error != CSS_OK)
-				return error;
-
-			/* No match for combinator, so reject selector chain */
-			if (next_node == NULL)
-				return CSS_OK;
-		} else if (s->data.comb != CSS_COMBINATOR_NONE) {
-			/* Universal combinator */
-			may_optimise &=
-				(s->data.comb == CSS_COMBINATOR_ANCESTOR ||
-				 s->data.comb == CSS_COMBINATOR_PARENT);
-
-			error = match_universal_combinator(ctx, s->data.comb,
-					s->combinator, state, node,
-					may_optimise, &rejected_by_cache,
-					&next_node);
-			if (error != CSS_OK)
-				return error;
-
-			/* No match for combinator, so reject selector chain */
-			if (next_node == NULL) {
-				if (may_optimise && s == selector &&
-						rejected_by_cache == false) {
-					update_reject_cache(state, s->data.comb,
-							s->combinator);
-				}
-
-				return CSS_OK;
+	/* the result depended on this node's attributes, pseudo classes or
+	 * siblings: remember it, for sharing the style with a sibling */
+	if (nd->taint_count != taint0 && !state->rp_overflow) {
+		uint16_t i;
+		for (i = 0; i < state->rp_n; i++)
+			if (state->rp[i] == selector)
+				break;
+		if (i == state->rp_n) {
+			if (state->rp_n >= CSS_NODE_REPLAY_MAX) {
+				state->rp_overflow = true;
+			} else {
+				state->rp[i] = selector;
+				if (match)
+					state->rp_bits[i >> 5] |= 1u << (i & 31);
+				state->rp_n++;
 			}
 		}
-
-		/* Details matched, so progress to combining selector */
-		s = s->combinator;
-		node = next_node;
-	} while (s != NULL);
+	}
+	if (match == false)
+		return CSS_OK;
 
 	/* If we got here, then the entire selector chain matched, so cascade */
 	state->current_specificity = selector->specificity;
@@ -2271,6 +2497,7 @@ css_error match_named_combinator(css_select_ctx *ctx, css_combinator type,
 			if (node == state->node) {
 				state->node_data->flags |=
 						CSS_NODE_FLAGS_TAINT_SIBLING;
+				state->node_data->taint_count++;
 			}
 			break;
 		case CSS_COMBINATOR_GENERIC_SIBLING:
@@ -2282,6 +2509,7 @@ css_error match_named_combinator(css_select_ctx *ctx, css_combinator type,
 			if (node == state->node) {
 				state->node_data->flags |=
 						CSS_NODE_FLAGS_TAINT_SIBLING;
+				state->node_data->taint_count++;
 			}
 		case CSS_COMBINATOR_NONE:
 			break;
@@ -2319,8 +2547,9 @@ static inline void add_node_flags(const void *node,
 	 * style has been tainted by particular rules that affect whether the
 	 * node's style can be shared.  We don't care whether the rule matched
 	 * or not, just that such a rule has been considered. */
-	if (node == state->node) {
+	if (node == state->node && flags != CSS_NODE_FLAGS_NONE) {
 		state->node_data->flags |= flags;
+		state->node_data->taint_count++;
 	}
 }
 
@@ -2754,6 +2983,20 @@ bool css__outranks_existing(uint16_t op, bool important, css_select_state *state
 	prop_state *existing = &state->props[op][state->current_pseudo];
 	bool outranks = false;
 
+	/* applying a resolved var() declaration: only the properties it
+	 * won (its own pending entries) */
+	if (state->applying != NULL) {
+		uint16_t k;
+		for (k = 0; k < state->n_pend; k++)
+			if (state->pend[k].blob == state->applying &&
+			    state->pend[k].op == op &&
+			    state->pend[k].pseudo == state->current_pseudo) {
+				existing->explicit_default = explicit_default;
+				return true;
+			}
+		return false;
+	}
+
 	/* Sorting on origin & importance gives the following:
 	 *
 	 *           | UA, - | UA, i | USER, - | USER, i | AUTHOR, - | AUTHOR, i
@@ -2835,6 +3078,15 @@ bool css__outranks_existing(uint16_t op, bool important, css_select_state *state
 				outranks = true;
 			}
 		}
+	}
+
+	if (outranks && state->n_pend > 0) {
+		/* a var() declaration this one replaces is no longer due */
+		uint16_t k;
+		for (k = 0; k < state->n_pend; k++)
+			if (state->pend[k].op == op &&
+			    state->pend[k].pseudo == state->current_pseudo)
+				state->pend[k].blob = NULL;
 	}
 
 	if (outranks) {

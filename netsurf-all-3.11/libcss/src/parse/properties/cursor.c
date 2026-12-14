@@ -6,6 +6,7 @@
  */
 
 #include <string.h>
+#include <strings.h>
 
 #include "bytecode/bytecode.h"
 #include "bytecode/opcodes.h"
@@ -188,8 +189,42 @@ css_error css__parse_cursor(css_language *c,
 					token->idata, c->strings[PROGRESS],
 					&match) == lwc_error_ok && match)) {
 				error=CSS_APPEND(CURSOR_PROGRESS);
+			} else if ((lwc_string_caseless_isequal(
+					token->idata, c->strings[NONE],
+					&match) == lwc_error_ok && match)) {
+				error=CSS_APPEND(CURSOR_NONE);
 			} else {
-				error =  CSS_INVALID;
+				/* the CSS3 keywords */
+				static const struct {
+					const char *name;
+					uint16_t op;
+				} more[] = {
+					{ "context-menu", CURSOR_CONTEXT_MENU },
+					{ "cell", CURSOR_CELL },
+					{ "vertical-text", CURSOR_VERTICAL_TEXT },
+					{ "alias", CURSOR_ALIAS },
+					{ "copy", CURSOR_COPY },
+					{ "no-drop", CURSOR_NO_DROP },
+					{ "not-allowed", CURSOR_NOT_ALLOWED },
+					{ "ew-resize", CURSOR_EW_RESIZE },
+					{ "ns-resize", CURSOR_NS_RESIZE },
+					{ "nesw-resize", CURSOR_NESW_RESIZE },
+					{ "nwse-resize", CURSOR_NWSE_RESIZE },
+					{ "col-resize", CURSOR_COL_RESIZE },
+					{ "row-resize", CURSOR_ROW_RESIZE },
+					{ "all-scroll", CURSOR_ALL_SCROLL },
+				};
+				const char *kw = lwc_string_data(token->idata);
+				size_t kl = lwc_string_length(token->idata), i;
+
+				error = CSS_INVALID;
+				for (i = 0; i < sizeof more / sizeof more[0]; i++) {
+					if (strlen(more[i].name) == kl &&
+					    strncasecmp(more[i].name, kw, kl) == 0) {
+						error = CSS_APPEND(more[i].op);
+						break;
+					}
+				}
 			}
 		}
 

@@ -1,3 +1,6 @@
+#include <time.h>
+#include <malloc.h>
+#include <unistd.h>
 /*
  * Copyright 2012 Vincent Sanders <vince@netsurf-browser.org>
  * Copyright 2015 Daniel Dilverstone <dsilvers@netsurf-browser.org>
@@ -42,7 +45,18 @@
 #include "duktape/polyfill.js.inc"
 
 #include "duktape.h"
+#ifdef NETSURF_JS_QUICKJS
+#include "ns_web.h"
+#include "duktape/modern.js.inc"
+#endif
 #include "dukky.h"
+#include "desktop/gui_internal.h"
+#include "netsurf/misc.h"
+#include "netsurf/browser_window.h"
+#include "netsurf/content.h"
+#include "content/hlcache.h"
+#include "content/handlers/html/private.h"
+#include "content/handlers/html/box.h"
 
 #include <dom/dom.h>
 
@@ -56,13 +70,27 @@
 /**
  * dukky javascript heap
  */
+static void dukky_drain_jobs(void *p);
+
 struct jsheap {
 	duk_context *ctx; /**< duktape base context */
 	duk_uarridx_t next_thread; /**< monotonic thread counter */
 	bool pending_destroy; /**< Whether this heap is pending destruction */
 	unsigned int live_threads; /**< number of live threads */
 	uint64_t exec_start_time;
+	unsigned int exec_budget; /**< ms this run may take (0: default) */
+	bool timed_out; /**< the last run was stopped at its budget */
+	/** script files whose code ran into the time limit on this page:
+	 * a later run with one of them on the stack gets HOT_BUDGET_MS
+	 * (a script that fails at the limit and retries would otherwise
+	 * freeze the page for the whole limit, again and again) */
+	char *hot[8];
+	int n_hot;
+	uint64_t hot_checked;
 };
+
+/* DEBUG: memory reports */
+int dukky_live_threads, dukky_deferred_threads;
 
 /**
  * dukky javascript thread
@@ -464,10 +492,16 @@ dukky_push_node_klass(duk_context *ctx, struct dom_node *node)
 	case DOM_DOCUMENT_NODE:
 		duk_push_string(ctx, PROTO_NAME(DOCUMENT));
 		break;
-	case DOM_ATTRIBUTE_NODE:
-	case DOM_PROCESSING_INSTRUCTION_NODE:
 	case DOM_DOCUMENT_TYPE_NODE:
+		duk_push_string(ctx, PROTO_NAME(DOCUMENTTYPE));
+		break;
 	case DOM_DOCUMENT_FRAGMENT_NODE:
+		duk_push_string(ctx, PROTO_NAME(DOCUMENTFRAGMENT));
+		break;
+	case DOM_PROCESSING_INSTRUCTION_NODE:
+		duk_push_string(ctx, PROTO_NAME(PROCESSINGINSTRUCTION));
+		break;
+	case DOM_ATTRIBUTE_NODE:
 	case DOM_NOTATION_NODE:
 	case DOM_ENTITY_REFERENCE_NODE:
 	case DOM_ENTITY_NODE:
@@ -476,6 +510,34 @@ dukky_push_node_klass(duk_context *ctx, struct dom_node *node)
 		/* Oh bum, just node then */
 		duk_push_string(ctx, PROTO_NAME(NODE));
 	}
+}
+
+/* Elements in the SVG namespace get the page's SVG prototype (modern.js
+ * __nsSVGProto: SVGElement, which inherits Element) */
+static void dukky_node_svg_proto(duk_context *ctx, struct dom_node *node)
+{
+	static const char svgns[] = "http://www.w3.org/2000/svg";
+	dom_node_type t;
+	dom_string *ns = NULL;
+	bool svg;
+
+	if (dom_node_get_node_type(node, &t) != DOM_NO_ERR ||
+	    t != DOM_ELEMENT_NODE)
+		return;
+	if (dom_node_get_namespace(node, &ns) != DOM_NO_ERR || ns == NULL)
+		return;
+	svg = dom_string_byte_length(ns) == sizeof(svgns) - 1 &&
+		memcmp(dom_string_data(ns), svgns, sizeof(svgns) - 1) == 0;
+	dom_string_unref(ns);
+	if (!svg)
+		return;
+	/* ... node */
+	duk_get_global_string(ctx, "__nsSVGProto");
+	/* ... node proto */
+	if (duk_is_object(ctx, -1))
+		duk_set_prototype(ctx, -2);
+	else
+		duk_pop(ctx);
 }
 
 duk_bool_t
@@ -514,7 +576,11 @@ dukky_push_node(duk_context *ctx, struct dom_node *node)
 	/* ... nodeptr */
 	dukky_push_node_klass(ctx, node);
 	/* ... nodeptr klass */
-	return dukky_push_node_stacked(ctx);
+	if (!dukky_push_node_stacked(ctx))
+		return false;
+	/* ... node */
+	dukky_node_svg_proto(ctx, node);
+	return true;
 }
 
 static duk_ret_t
@@ -630,7 +696,10 @@ static void dukky_destroyheap(jsheap *heap)
 	assert(heap->pending_destroy == true);
 	assert(heap->live_threads == 0);
 	NSLOG(dukky, DEBUG, "Destroying duktape javascript context");
+	guit->misc->schedule(-1, dukky_drain_jobs, heap->ctx);
 	duk_destroy_heap(heap->ctx);
+	while (heap->n_hot > 0)
+		free(heap->hot[--heap->n_hot]);
 	free(heap);
 }
 
@@ -667,11 +736,38 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv, jsthread **th
 	duk_get_global_string(heap->ctx, THREAD_MAP); /* ... threads */
 	duk_push_thread(heap->ctx); /* ... threads thread */
 	ret->heap = heap;
+	dukky_live_threads++;
 	ret->ctx = duk_require_context(heap->ctx, -1);
 	ret->thread_idx = heap->next_thread++;
 	duk_put_prop_index(heap->ctx, -2, ret->thread_idx);
 	heap->live_threads++;
 	duk_pop(heap->ctx); /* ... */
+#ifdef NETSURF_JS_QUICKJS
+	if (access("/media/internal/.netsurf/sharedprotos", F_OK) != 0) {	/* DEBUG switch */
+		/* Each page gets its own prototypes.  Shared ones (made once
+		 * per heap) carried whatever a page or modern.js put on them
+		 * into every later page in the window, with functions that
+		 * still pointed at the old document, and kept those old pages
+		 * alive. */
+		uint64_t pt0, pt1;
+		nsu_getmonotonic_ms(&pt0);
+		/* the script time limit counts from the last call: start it
+		 * afresh, or building the prototypes after a quiet spell is
+		 * cut off part way */
+		dukky_reset_start_time(CTX);
+		duk_push_object(CTX);
+		duk_set_global_object(CTX);
+		duk_push_global_object(CTX);
+		duk_push_boolean(CTX, true);
+		duk_put_prop_string(CTX, -2, "protos");
+		duk_put_global_string(CTX, PROTO_MAGIC);
+		dukky_create_prototypes(CTX);
+		nsu_getmonotonic_ms(&pt1);
+		if (duk_qjs_prof_on())
+			fprintf(stderr, "JSTIME prototypes %u ms\n",
+				(unsigned)(pt1 - pt0));
+	}
+#endif
 	duk_push_int(CTX, 0);
 	duk_push_int(CTX, 1);
 	duk_push_int(CTX, 2);
@@ -708,6 +804,15 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv, jsthread **th
 	}
 	/* ..., (generics.js) */
 	if (dukky_pcall(CTX, 0, true) != 0) {
+		{ /* DEBUG */
+			static const char dbg[] = "(function(){var p=Object.getPrototypeOf(globalThis),n=0;try{n=Object.getOwnPropertyNames(p).length}catch(e){}"
+				"return 'win own='+Object.getOwnPropertyNames(globalThis).length+' proto own='+n+' DTL='+typeof globalThis.DOMTokenList+' Node='+typeof globalThis.Node+' doc='+typeof globalThis.document;})()";
+			duk_push_string(CTX, "dbg");
+			if (duk_pcompile_lstring_filename(CTX, DUK_COMPILE_EVAL, dbg, sizeof dbg - 1) == 0 && dukky_pcall(CTX, 0, true) == 0)
+				fprintf(stderr, "POLYFILL-FAIL %s\n", duk_safe_to_string(CTX, -1));
+			duk_pop(CTX);
+			fprintf(stderr, "POLYFILL-FAIL own realm %d\n", duk_qjs_own_realm(CTX));
+		}
 		NSLOG(dukky, CRITICAL, "Unable to run polyfill.js, thread aborted");
 		js_destroythread(ret);
 		return NSERROR_INIT_FAILED;
@@ -743,7 +848,31 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv, jsthread **th
 	duk_put_global_string(CTX, GENERICS_MAGIC);
 	/* ..., Win */
 	duk_del_prop_string(CTX, -1, "NetSurf");
+#ifdef NETSURF_JS_QUICKJS
+	/* native page networking, then the modern web API layer */
+	nsweb_install(CTX);
 	duk_pop(CTX);
+	uint64_t mt0, mt1, mt2;
+	nsu_getmonotonic_ms(&mt0);
+	if (access("/media/internal/.netsurf/nomodern", F_OK) == 0) { /* DEBUG */ } else
+	if (duk_qjs_pcompile_cached(CTX, "modern.js",
+				    (const char *)modern_js, modern_js_len) != 0) {
+		NSLOG(dukky, CRITICAL, "%s", duk_safe_to_string(CTX, -1));
+		NSLOG(dukky, CRITICAL, "Unable to compile modern.js");
+		duk_pop(CTX);
+	} else {
+		nsu_getmonotonic_ms(&mt1);
+		if (dukky_pcall(CTX, 0, true) != 0)
+			NSLOG(dukky, CRITICAL, "Unable to run modern.js");
+		duk_pop(CTX);
+		nsu_getmonotonic_ms(&mt2);
+		if (duk_qjs_prof_on())
+			fprintf(stderr, "JSTIME modern.js load %u run %u ms\n",
+				(unsigned)(mt1 - mt0), (unsigned)(mt2 - mt1));
+	}
+#else
+	duk_pop(CTX);
+#endif
 	/* ... */
 
 	dukky_log_stack_frame(CTX, "New thread created");
@@ -791,6 +920,9 @@ static void dukky_destroythread(jsthread *thread)
 	NSLOG(dukky, DEBUG, "Closing down extant thread %p in heap %p", thread, heap);
 	duk_get_global_string(CTX, MAGIC(closedownThread));
 	dukky_pcall(CTX, 0, true);
+#ifdef NETSURF_JS_QUICKJS
+	nsweb_thread_gone(CTX);
+#endif
 
 	/* Now delete the thread from the heap */
 	duk_get_global_string(heap->ctx, THREAD_MAP); /* ... threads */
@@ -799,11 +931,17 @@ static void dukky_destroythread(jsthread *thread)
 
 	/* We can now free the thread object */
 	free(thread);
+	dukky_live_threads--;
 
 	/* Finally give the heap a chance to clean up */
 	duk_gc(heap->ctx, 0);
 	duk_gc(heap->ctx, DUK_GC_COMPACT);
 	heap->live_threads--;
+#ifdef __webos__
+	/* a page's worth of memory was just freed: hand what we can back
+	 * to the system, which closes apps that hold too much */
+	malloc_trim(0);
+#endif
 
 	/* And if the heap should now go, blow it away */
 	if (heap->pending_destroy == true && heap->live_threads == 0) {
@@ -817,6 +955,8 @@ void js_destroythread(jsthread *thread)
 	thread->pending_destroy = true;
 	if (thread->in_use == 0) {
 		dukky_destroythread(thread);
+	} else {
+		dukky_deferred_threads++;
 	}
 }
 
@@ -833,13 +973,41 @@ static void dukky_leave_thread(jsthread *thread)
 
 	thread->in_use--;
 	if (thread->in_use == 0 && thread->pending_destroy == true) {
+		dukky_deferred_threads--;
 		dukky_destroythread(thread);
 	}
 }
 
+/* a thread's context for a call from outside script (cross-frame
+ * messages): NULL when the thread is going away; pair with
+ * dukky_thread_leave */
+duk_context *dukky_thread_enter(jsthread *thread)
+{
+	if (thread == NULL || thread->pending_destroy)
+		return NULL;
+	dukky_enter_thread(thread);
+	return thread->ctx;
+}
+
+void dukky_thread_leave(jsthread *thread)
+{
+	dukky_leave_thread(thread);
+}
+
+/* set by the front end: true when the user asked to leave the page (a
+ * new address, back, stop...) while its script runs; the script is then
+ * stopped instead of the user waiting for it (React hydration on GitHub
+ * runs ~5 s in one task here) */
+bool (*dukky_user_abort)(void);
+/* set by the front end while the browser is out of sight (card in the
+ * background, screen off): page timers wait until it is back */
+volatile int dukky_page_hidden;
+
+#define HOT_BUDGET_MS 2000
+extern bool duk_qjs_stack_file(int idx, char *out, size_t outlen);
 duk_bool_t dukky_check_timeout(void *udata)
 {
-#define JS_EXEC_TIMEOUT_MS 10000 /* 10 seconds */
+#define JS_EXEC_TIMEOUT_MS 15000 /* framework hydration (MLB) runs ~9 s in one task here */
 	jsheap *heap = (jsheap *) udata;
 	uint64_t now;
 
@@ -849,8 +1017,69 @@ duk_bool_t dukky_check_timeout(void *udata)
 	 * so only test for execution timeout if we've recorded a
 	 * start time.
 	 */
-	return heap->exec_start_time != 0 &&
-			now > (heap->exec_start_time + JS_EXEC_TIMEOUT_MS);
+	if (heap->exec_start_time != 0 && dukky_user_abort != NULL &&
+	    now > heap->exec_start_time + 300) {
+		static uint64_t last;
+		if (now - last >= 50) {
+			last = now;
+			if (dukky_user_abort()) {
+				NSLOG(netsurf, INFO, "script stopped after %d ms: user left the page",
+				      (int)(now - heap->exec_start_time));
+				return true;
+			}
+		}
+	}
+	if (heap->exec_start_time != 0 && heap->n_hot > 0 &&
+	    heap->exec_budget == 0 &&
+	    now > heap->exec_start_time + HOT_BUDGET_MS &&
+	    now - heap->hot_checked >= 100) {
+		char file[512];
+		int idx, i;
+		heap->hot_checked = now;
+		for (idx = 0; idx < 64 &&
+			     duk_qjs_stack_file(idx, file, sizeof file); idx++) {
+			file[strcspn(file, "?#")] = '\0';
+			for (i = 0; i < heap->n_hot; i++) {
+				if (strcmp(heap->hot[i], file) == 0) {
+					NSLOG(netsurf, WARNING, "script stopped after %d ms: %s timed out before on this page",
+					      (int)(now - heap->exec_start_time), file);
+					heap->timed_out = true;
+					return true;
+				}
+			}
+		}
+	}
+	if (heap->exec_start_time != 0 &&
+	    now > heap->exec_start_time + (heap->exec_budget != 0 ?
+			heap->exec_budget : JS_EXEC_TIMEOUT_MS)) {
+		char file[512];
+		int idx;
+		heap->timed_out = true;
+		/* remember the innermost page script running now */
+		for (idx = 0; idx < 64 &&
+			     duk_qjs_stack_file(idx, file, sizeof file); idx++) {
+			if (strncmp(file, "http://", 7) != 0 &&
+			    strncmp(file, "https://", 8) != 0 &&
+			    strncmp(file, "file://", 7) != 0)
+				continue;
+			file[strcspn(file, "?#")] = '\0';
+			if (heap->n_hot < 8) {
+				int i;
+				for (i = 0; i < heap->n_hot; i++)
+					if (strcmp(heap->hot[i], file) == 0)
+						break;
+				if (i == heap->n_hot) {
+					heap->hot[i] = strdup(file);
+					if (heap->hot[i] != NULL)
+						heap->n_hot++;
+				}
+			}
+			NSLOG(netsurf, WARNING, "script hit the time limit in %s", file);
+			break;
+		}
+		return true;
+	}
+	return false;
 }
 
 static void dukky_dump_error(duk_context *ctx)
@@ -864,13 +1093,125 @@ static void dukky_dump_error(duk_context *ctx)
 	/* ..., errobj */
 }
 
-static void dukky_reset_start_time(duk_context *ctx)
+void dukky_reset_start_time(duk_context *ctx)
 {
 	duk_memory_functions funcs;
 	jsheap *heap;
 	duk_get_memory_functions(ctx, &funcs);
 	heap = funcs.udata;
 	(void) nsu_getmonotonic_ms(&heap->exec_start_time);
+	heap->exec_budget = 0;
+	heap->timed_out = false;
+}
+
+/*
+ * Scripts that ran into the time limit.  Such a script (typically an
+ * obfuscated bot detection or fingerprinting script) is stopped there every
+ * time, having blocked the page for the whole limit for nothing; it is
+ * remembered (by host and path, kept across runs) and later given a short
+ * budget instead.  Finishing inside the budget takes it off the list.
+ */
+#define SLOW_SCRIPT_MAX 48
+#define SLOW_SCRIPT_BUDGET_MS 2000
+#ifdef __webos__
+#define SLOW_SCRIPT_FILE "/media/internal/.netsurf/slowscripts"
+#endif
+static char *slow_scripts[SLOW_SCRIPT_MAX];
+static int slow_script_count = -1;
+
+/* the key for a script url: no query or fragment; NULL for inline code */
+static char *slow_script_key(const char *name)
+{
+	size_t n;
+	char *k;
+	if (name == NULL || (strncmp(name, "http://", 7) != 0 &&
+			     strncmp(name, "https://", 8) != 0 &&
+			     strncmp(name, "file://", 7) != 0))
+		return NULL;
+	n = strcspn(name, "?#");
+	if (n > 400)
+		return NULL;
+	k = malloc(n + 1);
+	if (k != NULL) {
+		memcpy(k, name, n);
+		k[n] = '\0';
+	}
+	return k;
+}
+
+static void slow_scripts_load(void)
+{
+	slow_script_count = 0;
+#ifdef SLOW_SCRIPT_FILE
+	FILE *f = fopen(SLOW_SCRIPT_FILE, "r");
+	char line[512];
+	if (f == NULL)
+		return;
+	while (slow_script_count < SLOW_SCRIPT_MAX &&
+	       fgets(line, sizeof line, f) != NULL) {
+		line[strcspn(line, "\r\n")] = '\0';
+		if (line[0] != '\0')
+			slow_scripts[slow_script_count++] = strdup(line);
+	}
+	fclose(f);
+#endif
+}
+
+static void slow_scripts_save(void)
+{
+#ifdef SLOW_SCRIPT_FILE
+	FILE *f = fopen(SLOW_SCRIPT_FILE ".tmp", "w");
+	int i;
+	if (f == NULL)
+		return;
+	for (i = 0; i < slow_script_count; i++)
+		if (slow_scripts[i] != NULL)
+			fprintf(f, "%s\n", slow_scripts[i]);
+	if (fclose(f) == 0)
+		rename(SLOW_SCRIPT_FILE ".tmp", SLOW_SCRIPT_FILE);
+#endif
+}
+
+static int slow_script_find(const char *key)
+{
+	int i;
+	if (slow_script_count < 0)
+		slow_scripts_load();
+	for (i = 0; i < slow_script_count; i++)
+		if (slow_scripts[i] != NULL && strcmp(slow_scripts[i], key) == 0)
+			return i;
+	return -1;
+}
+
+static void slow_script_note(const char *key, bool slow)
+{
+	int i = slow_script_find(key);
+	if (slow && i < 0) {
+		if (slow_script_count == SLOW_SCRIPT_MAX) {
+			/* forget the oldest */
+			free(slow_scripts[0]);
+			memmove(slow_scripts, slow_scripts + 1,
+				(SLOW_SCRIPT_MAX - 1) * sizeof(char *));
+			slow_script_count--;
+		}
+		slow_scripts[slow_script_count++] = strdup(key);
+		NSLOG(netsurf, INFO, "slow script remembered: %s", key);
+		slow_scripts_save();
+	} else if (!slow && i >= 0) {
+		free(slow_scripts[i]);
+		memmove(slow_scripts + i, slow_scripts + i + 1,
+			(slow_script_count - i - 1) * sizeof(char *));
+		slow_script_count--;
+		NSLOG(netsurf, INFO, "slow script forgotten: %s", key);
+		slow_scripts_save();
+	}
+}
+
+static jsheap *dukky_heap_of(duk_context *ctx)
+{
+	duk_memory_functions funcs;
+	duk_get_memory_functions(ctx, &funcs);
+	return funcs.udata;
 }
 
 duk_int_t dukky_pcall(duk_context *ctx, duk_size_t argc, bool reset_timeout)
@@ -879,7 +1220,26 @@ duk_int_t dukky_pcall(duk_context *ctx, duk_size_t argc, bool reset_timeout)
 		dukky_reset_start_time(ctx);
 	}
 
+	uint64_t jt0, jt1;
+	extern unsigned nsweb_find_calls, nsweb_find_nodes, nsweb_find_ms;
+	unsigned fc = nsweb_find_calls, fn = nsweb_find_nodes, fm = nsweb_find_ms;
+	char fname[64] = "";
+	duk_get_prop_string(ctx, -(duk_idx_t)argc - 1, "name");
+	snprintf(fname, sizeof fname, "%s", duk_safe_to_string(ctx, -1));
+	duk_pop(ctx);
+	if (argc > 0 && duk_qjs_prof_on()) {
+		size_t l = strlen(fname);
+		duk_dup(ctx, -(duk_idx_t)argc);
+		snprintf(fname + l, sizeof fname - l, "(%.40s)",
+			 duk_safe_to_string(ctx, -1));
+		duk_pop(ctx);
+	}
+	nsu_getmonotonic_ms(&jt0);
+	clock_t jc0 = clock();
 	duk_int_t ret = duk_pcall(ctx, argc);
+	clock_t jc1 = clock();
+	nsu_getmonotonic_ms(&jt1);
+	if (jt1 - jt0 >= 100 && duk_qjs_prof_on()) fprintf(stderr, "JSTIME callback %s %u ms (cpu %u): nsfind %u calls %u nodes %u ms\n", fname, (unsigned)(jt1 - jt0), (unsigned)((jc1 - jc0) * 1000 / CLOCKS_PER_SEC), nsweb_find_calls - fc, nsweb_find_nodes - fn, nsweb_find_ms - fm);
 	if (ret) {
 		/* Something went wrong calling this... */
 		dukky_dump_error(ctx);
@@ -918,6 +1278,47 @@ void dukky_log_stack_frame(duk_context *ctx, const char * reason)
 
 
 /* exported interface documented in js.h */
+void js_set_current_script(jsthread *thread, struct dom_node *node)
+{
+	if (thread == NULL || thread->pending_destroy)
+		return;
+	/* a stack: a script may run another (inserted inline) script; set
+	 * pushes, NULL pops back to the outer one */
+	dukky_enter_thread(thread);
+	duk_push_global_object(CTX);
+	/* ... global */
+	if (!duk_get_prop_string(CTX, -1, "__nsCurScripts") ||
+	    !duk_is_object(CTX, -1)) {
+		duk_pop(CTX);
+		duk_push_array(CTX);
+		duk_dup(CTX, -1);
+		duk_put_prop_string(CTX, -3, "__nsCurScripts");
+	}
+	/* ... global stack */
+	{
+		duk_size_t n = duk_get_length(CTX, -1);
+		if (node != NULL) {
+			if (!dukky_push_node(CTX, node))
+				duk_push_null(CTX);
+			duk_put_prop_index(CTX, -2, n);
+			n++;
+		} else if (n > 0) {
+			n--;
+			duk_push_uint(CTX, (duk_uint_t) n);
+			duk_put_prop_string(CTX, -2, "length");
+		}
+		if (n > 0)
+			duk_get_prop_index(CTX, -1, n - 1);
+		else
+			duk_push_null(CTX);
+	}
+	/* ... global stack top */
+	duk_put_prop_string(CTX, -3, "__nsCurScript");
+	duk_pop_2(CTX);
+	dukky_leave_thread(thread);
+}
+
+/* exported interface documented in js.h */
 bool
 js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name)
 {
@@ -939,7 +1340,15 @@ js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name)
 	NSLOG(dukky, DEEPDEBUG, "Running %"PRIsizet" bytes from %s", txtlen, name);
 	/* NSLOG(dukky, DEEPDEBUG, "\n%s\n", txt); */
 
+	uint64_t jt0, jt1, jt2;
+	char *slow_key = slow_script_key(name);
+	bool known_slow = false;
+	nsu_getmonotonic_ms(&jt0);
 	dukky_reset_start_time(CTX);
+	if (slow_key != NULL && slow_script_find(slow_key) >= 0) {
+		known_slow = true;
+		dukky_heap_of(CTX)->exec_budget = SLOW_SCRIPT_BUDGET_MS;
+	}
 	if (name != NULL) {
 		duk_push_string(CTX, name);
 	} else {
@@ -950,14 +1359,27 @@ js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name)
 					  (const char *)txt,
 					  txtlen) != 0) {
 		NSLOG(dukky, DEBUG, "Failed to compile JavaScript input");
+		NSLOG(jserrors, WARNING, "Could not compile %.200s (%u bytes): %.*s",
+		      name ? name : "?", (unsigned) txtlen,
+		      (int)(txtlen < 160 ? txtlen : 160), (const char *) txt);
 		goto handle_error;
 	}
 
+	nsu_getmonotonic_ms(&jt1);
 	if (duk_pcall(CTX, 0/*nargs*/) == DUK_EXEC_ERROR) {
+		nsu_getmonotonic_ms(&jt2);
+		if (slow_key != NULL && dukky_heap_of(CTX)->timed_out &&
+		    !known_slow)
+			slow_script_note(slow_key, true);
+		if (duk_qjs_prof_on()) fprintf(stderr, "JSTIME script compile %u run %u ms %u bytes %s (error)\n", (unsigned)(jt1-jt0), (unsigned)(jt2-jt1), (unsigned)txtlen, name ? name : "?");
 		NSLOG(dukky, DEBUG, "Failed to execute JavaScript");
 		goto handle_error;
 	}
 
+	nsu_getmonotonic_ms(&jt2);
+	if (known_slow)
+		slow_script_note(slow_key, false);
+	if (duk_qjs_prof_on()) fprintf(stderr, "JSTIME script compile %u run %u ms %u bytes %s\n", (unsigned)(jt1-jt0), (unsigned)(jt2-jt1), (unsigned)txtlen, name ? name : "?");
 	if (duk_get_top(CTX) == 0) duk_push_boolean(CTX, false);
 	NSLOG(dukky, DEEPDEBUG, "Returning %s",
 	      duk_get_boolean(CTX, 0) ? "true" : "false");
@@ -967,8 +1389,37 @@ js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name)
 handle_error:
 	dukky_dump_error(CTX);
 out:
+	free(slow_key);
 	dukky_leave_thread(thread);
 	return ret;
+}
+
+/* exported interface documented in js.h */
+bool
+js_exec_module(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name)
+{
+#ifdef NETSURF_JS_QUICKJS
+	assert(thread);
+	if (txt == NULL || thread->pending_destroy)
+		return false;
+	dukky_enter_thread(thread);
+	duk_set_top(CTX, 0);
+	duk_push_global_object(CTX);
+	duk_get_prop_string(CTX, -1, "__nsRunModule");
+	if (!duk_is_function(CTX, -1)) {
+		duk_set_top(CTX, 0);
+		dukky_leave_thread(thread);
+		return false;
+	}
+	duk_push_string(CTX, name ? name : "about:blank#module");
+	duk_push_lstring(CTX, (const char *)txt, txtlen);
+	(void) dukky_pcall(CTX, 2, true);
+	duk_set_top(CTX, 0);
+	dukky_leave_thread(thread);
+	return true;
+#else
+	return js_exec(thread, txt, txtlen, name);
+#endif
 }
 
 static const char* dukky_event_proto(dom_event *evt)
@@ -978,7 +1429,7 @@ static const char* dukky_event_proto(dom_event *evt)
 	dom_exception err;
 
 	err = dom_event_get_type(evt, &type);
-	if (err != DOM_NO_ERR) {
+	if (err != DOM_NO_ERR || type == NULL) {
 		goto out;
 	}
 
@@ -991,6 +1442,20 @@ static const char* dukky_event_proto(dom_event *evt)
 	} else if (dom_string_isequal(type, corestring_dom_keypress)) {
 		ret = PROTO_NAME(KEYBOARDEVENT);
 		goto out;
+	} else {
+		/* libdom's mutation events */
+		static const char *const mut[] = { "DOMNodeInserted",
+			"DOMNodeRemoved", "DOMNodeInsertedIntoDocument",
+			"DOMNodeRemovedFromDocument", "DOMAttrModified",
+			"DOMCharacterDataModified", "DOMSubtreeModified" };
+		size_t i, l = dom_string_byte_length(type);
+		for (i = 0; i < sizeof(mut) / sizeof(mut[0]); i++) {
+			if (l == strlen(mut[i]) &&
+			    memcmp(dom_string_data(type), mut[i], l) == 0) {
+				ret = PROTO_NAME(MUTATIONEVENT);
+				goto out;
+			}
+		}
 	}
 
 out:
@@ -1012,6 +1477,31 @@ void dukky_push_event(duk_context *ctx, dom_event *evt)
 	/* ... events eventptr */
 	duk_get_prop(ctx, -2);
 	/* ... events event? */
+	if (duk_is_object(ctx, -1) && !duk_is_function(ctx, -1)) {
+		/* after a dispatch the entry is { __w: WeakRef(wrapper) }:
+		 * reuse the wrapper while script still holds it */
+		if (duk_get_prop_string(ctx, -1, "__w")) {
+			/* ... events entry wref */
+			duk_get_prop_string(ctx, -1, "deref");
+			duk_dup(ctx, -2);
+			if (duk_pcall_method(ctx, 0) != 0) {
+				duk_pop(ctx);
+				duk_push_undefined(ctx);
+			}
+			/* ... events entry wref wrapper? */
+			duk_remove(ctx, -2);
+			duk_remove(ctx, -2);
+			/* ... events wrapper? */
+			if (!duk_is_undefined(ctx, -1)) {
+				/* live again: hold it strongly for this dispatch */
+				duk_push_pointer(ctx, evt);
+				duk_dup(ctx, -2);
+				duk_put_prop(ctx, -4);
+			}
+		} else {
+			duk_pop(ctx);
+		}
+	}
 	if (duk_is_undefined(ctx, -1)) {
 		/* ... events undefined */
 		duk_pop(ctx);
@@ -1083,7 +1573,7 @@ static void dukky_push_handler_code_(duk_context *ctx, dom_string *name,
 	}
 
 	dom_string_unref(onname);
-	duk_push_lstring(ctx, dom_string_data(val), dom_string_length(val));
+	duk_push_lstring(ctx, dom_string_data(val), dom_string_byte_length(val));
 	dom_string_unref(val);
 }
 
@@ -1096,7 +1586,7 @@ bool dukky_get_current_value_of_event_handler(duk_context *ctx,
 	 */
 	duk_get_prop_string(ctx, -1, HANDLER_MAGIC);
 	/* ... node handlers */
-	duk_push_lstring(ctx, dom_string_data(name), dom_string_length(name));
+	duk_push_lstring(ctx, dom_string_data(name), dom_string_byte_length(name));
 	/* ... node handlers name */
 	duk_get_prop(ctx, -2);
 	/* ... node handlers handler? */
@@ -1106,6 +1596,15 @@ bool dukky_get_current_value_of_event_handler(duk_context *ctx,
 		/* ... node */
 		dukky_push_handler_code_(ctx, name, et);
 		/* ... node handlercode? */
+		if (duk_get_length(ctx, -1) == 0) {
+			/* no handler and no onX attribute: the value is null
+			 * (not an empty function, compiled for every event) */
+			duk_pop(ctx);
+			duk_push_null(ctx);
+			duk_insert(ctx, -2);
+			/* ... null node */
+			return true;
+		}
 		/* TODO: If this is null, clean up and propagate */
 		/* ... node handlercode */
 		/** @todo This is entirely wrong, but it's hard to get right */
@@ -1140,7 +1639,42 @@ bool dukky_get_current_value_of_event_handler(duk_context *ctx,
 	return true;
 }
 
+static void dukky_generic_event_handler0(dom_event *evt, void *pw);
+
+/* deferred microtask checkpoint after parser-driven mutation events */
+static void dukky_drain_jobs(void *p)
+{
+	duk_qjs_run_jobs((duk_context *)p);
+}
+
 static void dukky_generic_event_handler(dom_event *evt, void *pw)
+{
+	duk_context *ctx = (duk_context *)pw;
+	dom_string *name = NULL;
+	bool mut = false;
+	/* Mutation events fired while no script is running come from the
+	 * parser (or other native DOM changes).  Draining promise jobs after
+	 * each one ran MutationObserver callbacks once per parsed node, which
+	 * made observers that query the whole document quadratic (CNN never
+	 * finished loading).  Queue the jobs and drain once the parser has
+	 * returned to the main loop, as browsers do per task. */
+	if (dom_event_get_type(evt, &name) == DOM_NO_ERR && name != NULL) {
+		mut = dom_string_byte_length(name) > 3 &&
+			memcmp(dom_string_data(name), "DOM", 3) == 0;
+		dom_string_unref(name);
+	}
+	if (!mut) {
+		dukky_generic_event_handler0(evt, pw);
+		return;
+	}
+	duk_qjs_defer_jobs(ctx, 1);
+	dukky_generic_event_handler0(evt, pw);
+	duk_qjs_defer_jobs(ctx, -1);
+	if (duk_qjs_jobs_pending(ctx))
+		guit->misc->schedule(0, dukky_drain_jobs, duk_qjs_root(ctx));
+}
+
+static void dukky_generic_event_handler0(dom_event *evt, void *pw)
 {
 	duk_context *ctx = (duk_context *)pw;
 	dom_string *name;
@@ -1156,7 +1690,7 @@ static void dukky_generic_event_handler(dom_event *evt, void *pw)
 		NSLOG(dukky, DEBUG, "Unable to find the event name");
 		return;
 	}
-	NSLOG(dukky, DEBUG, "Event's name is %*s", (int)dom_string_length(name),
+	NSLOG(dukky, DEBUG, "Event's name is %*s", (int)dom_string_byte_length(name),
 	      dom_string_data(name));
 	exc = dom_event_get_event_phase(evt, &phase);
 	if (exc != DOM_NO_ERR) {
@@ -1195,34 +1729,21 @@ static void dukky_generic_event_handler(dom_event *evt, void *pw)
 		goto handle_extras;
 	}
 	/* ... handler node */
+	if (!duk_is_function(ctx, -2)) {
+		/* onX set to a non-function: browsers ignore it */
+		duk_pop_2(ctx);
+		goto handle_extras;
+	}
 	dukky_push_event(ctx, evt);
 	/* ... handler node event */
 	dukky_reset_start_time(ctx);
 	if (duk_pcall_method(ctx, 1) != 0) {
 		/* Failed to run the method */
 		/* ... err */
-		NSLOG(dukky, DEBUG,
-		      "OH NOES! An error running a callback.  Meh.");
-		exc = dom_event_stop_immediate_propagation(evt);
-		if (exc != DOM_NO_ERR)
-			NSLOG(dukky, DEBUG,
-			      "WORSE! could not stop propagation");
-		duk_get_prop_string(ctx, -1, "name");
-		duk_get_prop_string(ctx, -2, "message");
-		duk_get_prop_string(ctx, -3, "fileName");
-		duk_get_prop_string(ctx, -4, "lineNumber");
-		duk_get_prop_string(ctx, -5, "stack");
-		/* ... err name message fileName lineNumber stack */
-		NSLOG(dukky, DEBUG, "Uncaught error in JS: %s: %s",
-		      duk_safe_to_string(ctx, -5),
-		      duk_safe_to_string(ctx, -4));
-		NSLOG(dukky, INFO, "              was at: %s line %s",
-		      duk_safe_to_string(ctx, -3),
-		      duk_safe_to_string(ctx, -2));
-		NSLOG(dukky, INFO, "         Stack trace: %s",
-		      duk_safe_to_string(ctx, -1));
-
-		duk_pop_n(ctx, 6);
+		/* report it, as browsers do, and carry on with the
+		 * other listeners */
+		dukky_dump_error(ctx);
+		duk_pop(ctx);
 		/* ... */
 		goto handle_extras;
 	}
@@ -1234,7 +1755,7 @@ static void dukky_generic_event_handler(dom_event *evt, void *pw)
 	duk_pop(ctx);
 handle_extras:
 	/* ... */
-	duk_push_lstring(ctx, dom_string_data(name), dom_string_length(name));
+	duk_push_lstring(ctx, dom_string_data(name), dom_string_byte_length(name));
 	dukky_push_node(ctx, (dom_node *)targ);
 	/* ... type node */
 	if (dukky_event_target_push_listeners(ctx, true)) {
@@ -1246,6 +1767,8 @@ handle_extras:
 	duk_push_array(ctx);
 	/* ... sublisteners copy */
 	idx = 0;
+	{
+	duk_uarridx_t cidx = 0;	/* write index into the copy */
 	while (duk_get_prop_index(ctx, -2, idx)) {
 		/* ... sublisteners copy handler */
 		duk_get_prop_index(ctx, -1, 1);
@@ -1256,12 +1779,15 @@ handle_extras:
 			dukky_shuffle_array(ctx, idx);
 			duk_pop(ctx);
 			/* ... subl copy handler flags */
+			/* the next listener moved down into idx */
+		} else {
+			idx++;
 		}
 		duk_pop(ctx);
 		/* ... sublisteners copy handler */
-		duk_put_prop_index(ctx, -2, idx);
+		duk_put_prop_index(ctx, -2, cidx++);
 		/* ... sublisteners copy */
-		idx++;
+	}
 	}
 	/* ... sublisteners copy undefined */
 	duk_pop(ctx);
@@ -1285,52 +1811,47 @@ handle_extras:
 		flags = (event_listener_flags)duk_get_int(ctx, -1);
 		duk_pop(ctx);
 		/* ... copy handler callback */
+		/* at the target both kinds run (in the order added) */
 		if (((phase == DOM_CAPTURING_PHASE) && !(flags & ELF_CAPTURE)) ||
-		    ((phase != DOM_CAPTURING_PHASE) && (flags & ELF_CAPTURE))) {
+		    ((phase == DOM_BUBBLING_PHASE) && (flags & ELF_CAPTURE))) {
 			duk_pop_2(ctx);
 			/* ... copy */
 			continue;
 		}
 		/* ... copy handler callback */
-		dukky_push_node(ctx, (dom_node *)targ);
-		/* ... copy handler callback node */
+		if (duk_is_function(ctx, -1)) {
+			dukky_push_node(ctx, (dom_node *)targ);
+			/* ... copy handler callback node */
+		} else if (duk_is_object(ctx, -1) &&
+			   duk_get_prop_string(ctx, -1, "handleEvent") &&
+			   duk_is_function(ctx, -1)) {
+			/* an EventListener object: its handleEvent, with
+			 * the object as this */
+			/* ... copy handler obj handleEvent */
+			duk_insert(ctx, -2);
+			/* ... copy handler handleEvent obj */
+		} else {
+			/* neither: nothing to call (browsers report a
+			 * missing handleEvent at dispatch, quietly here) */
+			if (duk_is_object(ctx, -1))
+				duk_pop(ctx);	/* the handleEvent lookup */
+			duk_pop_2(ctx);
+			/* ... copy */
+			continue;
+		}
 		dukky_push_event(ctx, evt);
 		/* ... copy handler callback node event */
 		dukky_reset_start_time(ctx);
 		if (duk_pcall_method(ctx, 1) != 0) {
 			/* Failed to run the method */
 			/* ... copy handler err */
-			NSLOG(dukky, DEBUG,
-			      "OH NOES! An error running a callback.  Meh.");
-			exc = dom_event_stop_immediate_propagation(evt);
-			if (exc != DOM_NO_ERR)
-				NSLOG(dukky, DEBUG,
-				      "WORSE! could not stop propagation");
-			duk_get_prop_string(ctx, -1, "name");
-			duk_get_prop_string(ctx, -2, "message");
-			duk_get_prop_string(ctx, -3, "fileName");
-			duk_get_prop_string(ctx, -4, "lineNumber");
-			duk_get_prop_string(ctx, -5, "stack");
-			/* ... err name message fileName lineNumber stack */
-			NSLOG(dukky, DEBUG, "Uncaught error in JS: %s: %s",
-			      duk_safe_to_string(ctx, -5),
-			      duk_safe_to_string(ctx, -4));
-			NSLOG(dukky, DEBUG,
-			      "              was at: %s line %s",
-			      duk_safe_to_string(ctx, -3),
-			      duk_safe_to_string(ctx, -2));
-			NSLOG(dukky, DEBUG, "         Stack trace: %s",
-			      duk_safe_to_string(ctx, -1));
-
-			duk_pop_n(ctx, 7);
+			dukky_dump_error(ctx);
+			duk_pop_2(ctx);
 			/* ... copy */
 			continue;
 		}
-		/* ... copy handler result */
-		if (duk_is_boolean(ctx, -1) &&
-		    duk_to_boolean(ctx, -1) == 0) {
-			dom_event_prevent_default(evt);
-		}
+		/* ... copy handler result: ignored, as in browsers (only
+		 * on* handlers cancel by returning false) */
 		duk_pop_2(ctx);
 		/* ... copy */
 	}
@@ -1339,6 +1860,14 @@ out:
 	/* ... */
 	dom_node_unref(targ);
 	dom_string_unref(name);
+}
+
+static void dukky_capture_event_handler(dom_event *evt, void *pw)
+{
+	dom_event_flow_phase phase;
+	if (dom_event_get_event_phase(evt, &phase) == DOM_NO_ERR &&
+	    phase == DOM_CAPTURING_PHASE)
+		dukky_generic_event_handler(evt, pw);
 }
 
 void dukky_register_event_listener_for(duk_context *ctx,
@@ -1361,7 +1890,7 @@ void dukky_register_event_listener_for(duk_context *ctx,
 	/* ... node */
 	duk_get_prop_string(ctx, -1, HANDLER_LISTENER_MAGIC);
 	/* ... node handlers */
-	duk_push_lstring(ctx, dom_string_data(name), dom_string_length(name));
+	duk_push_lstring(ctx, dom_string_data(name), dom_string_byte_length(name));
 	/* ... node handlers name */
 	if (duk_has_prop(ctx, -2)) {
 		/* ... node handlers */
@@ -1370,7 +1899,7 @@ void dukky_register_event_listener_for(duk_context *ctx,
 		return;
 	}
 	/* ... node handlers */
-	duk_push_lstring(ctx, dom_string_data(name), dom_string_length(name));
+	duk_push_lstring(ctx, dom_string_data(name), dom_string_byte_length(name));
 	/* ... node handlers name */
 	duk_push_boolean(ctx, true);
 	/* ... node handlers name true */
@@ -1389,15 +1918,31 @@ void dukky_register_event_listener_for(duk_context *ctx,
 	exc = dom_event_listener_create(dukky_generic_event_handler, ctx,
 					&listen);
 	if (exc != DOM_NO_ERR) return;
-	exc = dom_event_target_add_event_listener(
-		ele, name, listen, capture);
+	/* JS listeners of both kinds share this registration, so listen in
+	 * both phases: libdom calls capturing listeners only while capturing
+	 * and the others at the target and while bubbling.  The handler picks
+	 * the JS listeners for the phase. */
+	(void)capture;
+	exc = dom_event_target_add_event_listener(ele, name, listen, false);
+	if (exc == DOM_NO_ERR) {
+		/* libdom also calls capturing listeners at the target; this
+		 * one only acts while capturing so targets see one call */
+		dom_event_listener *cap = NULL;
+		exc = dom_event_listener_create(dukky_capture_event_handler,
+						ctx, &cap);
+		if (exc == DOM_NO_ERR) {
+			exc = dom_event_target_add_event_listener(
+				ele, name, cap, true);
+			dom_event_listener_unref(cap);
+		}
+	}
 	if (exc != DOM_NO_ERR) {
 		NSLOG(dukky, DEBUG,
 		      "Unable to register listener for %p.%*s", ele,
-		      (int)dom_string_length(name), dom_string_data(name));
+		      (int)dom_string_byte_length(name), dom_string_data(name));
 	} else {
 		NSLOG(dukky, DEBUG, "have registered listener for %p.%*s",
-		      ele, (int)dom_string_length(name), dom_string_data(name));
+		      ele, (int)dom_string_byte_length(name), dom_string_data(name));
 	}
 	dom_event_listener_unref(listen);
 }
@@ -1463,7 +2008,10 @@ void dukky_shuffle_array(duk_context *ctx, duk_uarridx_t idx)
 		idx++;
 	}
 	/* ... somearr undefined */
-	duk_del_prop_index(ctx, -2, idx + 1);
+	/* idx is now the last slot, whose value was copied down: drop it
+	 * (upstream deleted idx + 1, which is already empty, so removing a
+	 * listener duplicated the last one and the arrays only grew) */
+	duk_del_prop_index(ctx, -2, idx);
 	duk_pop(ctx);
 }
 
@@ -1555,9 +2103,27 @@ void js_event_cleanup(jsthread *thread, struct dom_event *evt)
 	/* ... */
 	duk_get_global_string(CTX, EVENT_MAGIC);
 	/* ... EVENT_MAP */
-	duk_push_pointer(CTX, evt);
-	/* ... EVENT_MAP eventptr */
-	duk_del_prop(CTX, -2);
+	/* keep only a weak link: script that kept the event object will
+	 * see the same object (and its properties) on the next dispatch */
+	if (duk_get_global_string(CTX, "__nsEvRel") &&
+	    duk_is_function(CTX, -1)) {
+		/* ... EVENT_MAP rel */
+		duk_dup(CTX, -2);
+		duk_push_pointer(CTX, evt);
+		if (duk_pcall(CTX, 2) != 0) {
+			/* drop it, as before */
+			duk_pop(CTX);
+			duk_push_pointer(CTX, evt);
+			duk_del_prop(CTX, -2);
+		} else {
+			duk_pop(CTX);
+		}
+	} else {
+		duk_pop(CTX);
+		duk_push_pointer(CTX, evt);
+		/* ... EVENT_MAP eventptr */
+		duk_del_prop(CTX, -2);
+	}
 	/* ... EVENT_MAP */
 	duk_pop(CTX);
 	/* ... */
@@ -1582,6 +2148,20 @@ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc,
 		/* Swallow non-Window-targetted events quietly */
 		return true;
 
+#ifdef NETSURF_JS_QUICKJS
+	if (strcmp(type, "DOMContentLoaded") == 0) {
+		dukky_enter_thread(thread);
+		duk_get_global_string(CTX, "__nsFireReady");
+		if (duk_is_function(CTX, -1)) {
+			dukky_reset_start_time(CTX);
+			(void) dukky_pcall(CTX, 0, true);
+		}
+		duk_pop(CTX);
+		dukky_leave_thread(thread);
+		return true;
+	}
+#endif
+
 	if (strcmp(type, "load") != 0)
 		/* Swallow non-load events quietly */
 		return true;
@@ -1601,6 +2181,16 @@ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc,
 		return true;
 	}
 	dukky_enter_thread(thread);
+#ifdef NETSURF_JS_QUICKJS
+	/* modern.js: DOMContentLoaded, readyState and addEventListener
+	 * listeners on window; window.onload is still run below */
+	duk_get_global_string(CTX, "__nsFireLoad");
+	if (duk_is_function(CTX, -1)) {
+		dukky_reset_start_time(CTX);
+		(void) dukky_pcall(CTX, 0, true);
+	}
+	duk_pop(CTX);
+#endif
 	/* ... */
 	duk_get_global_string(CTX, HANDLER_MAGIC);
 	/* ... handlers */
@@ -1645,28 +2235,20 @@ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc,
 	/* ... handler Window */
 	dukky_push_event(CTX, evt);
 	/* ... handler Window event */
+	if (!duk_is_function(CTX, -3)) {
+		/* window.onload = null (or another non-function) */
+		duk_pop_3(CTX);
+		js_event_cleanup(thread, evt);
+		dom_event_unref(evt);
+		dukky_leave_thread(thread);
+		return true;
+	}
 	dukky_reset_start_time(CTX);
 	if (duk_pcall_method(CTX, 1) != 0) {
 		/* Failed to run the handler */
 		/* ... err */
-		NSLOG(dukky, DEBUG,
-		      "OH NOES! An error running a handler.  Meh.");
-		duk_get_prop_string(CTX, -1, "name");
-		duk_get_prop_string(CTX, -2, "message");
-		duk_get_prop_string(CTX, -3, "fileName");
-		duk_get_prop_string(CTX, -4, "lineNumber");
-		duk_get_prop_string(CTX, -5, "stack");
-		/* ... err name message fileName lineNumber stack */
-		NSLOG(dukky, DEBUG, "Uncaught error in JS: %s: %s",
-		      duk_safe_to_string(CTX, -5),
-		      duk_safe_to_string(CTX, -4));
-		NSLOG(dukky, DEBUG, "              was at: %s line %s",
-		      duk_safe_to_string(CTX, -3),
-		      duk_safe_to_string(CTX, -2));
-		NSLOG(dukky, DEBUG, "         Stack trace: %s",
-		      duk_safe_to_string(CTX, -1));
-
-		duk_pop_n(CTX, 6);
+		dukky_dump_error(CTX);
+		duk_pop(CTX);
 		/* ... */
 		js_event_cleanup(thread, evt);
 		dom_event_unref(evt);
@@ -1680,4 +2262,54 @@ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc,
 	dom_event_unref(evt);
 	dukky_leave_thread(thread);
 	return true;
+}
+
+
+/* exported interface documented in dukky.h */
+struct dom_document *dukky_frame_document(struct dom_node *element)
+{
+	struct box *box = NULL;
+	struct hlcache_handle *h = NULL;
+	struct content *c;
+
+	if (element == NULL ||
+	    dom_node_get_user_data(element,
+			corestring_dom___ns_key_box_node_data,
+			(void *) &box) != DOM_NO_ERR || box == NULL)
+		return NULL;
+	if (box->iframe != NULL)
+		h = browser_window_get_content(box->iframe);
+	else if (box->object != NULL)
+		h = box->object;
+	if (h == NULL || content_get_type(h) != CONTENT_HTML)
+		return NULL;
+	c = hlcache_handle_get_content(h);
+	if (c == NULL)
+		return NULL;
+	return ((html_content *) c)->document;
+}
+
+
+/* exported interface documented in dukky.h */
+duk_ret_t dukky_throw_dom(duk_context *ctx, int err)
+{
+	static const char *names[] = { "Error", "IndexSizeError",
+		"DOMStringSizeError", "HierarchyRequestError",
+		"WrongDocumentError", "InvalidCharacterError",
+		"NoDataAllowedError", "NoModificationAllowedError",
+		"NotFoundError", "NotSupportedError", "InUseAttributeError",
+		"InvalidStateError", "SyntaxError",
+		"InvalidModificationError", "NamespaceError",
+		"InvalidAccessError", "ValidationError", "TypeMismatchError" };
+	const char *name;
+
+	if (err <= 0 || err >= (int)(sizeof(names) / sizeof(names[0])))
+		return duk_error(ctx, DUK_ERR_ERROR, "DOM error %d", err);
+	name = names[err];
+	duk_get_global_string(ctx, "__nsDOMErr");
+	if (!duk_is_function(ctx, -1))
+		return duk_error(ctx, DUK_ERR_ERROR, "%s", name);
+	duk_push_string(ctx, name);
+	duk_call(ctx, 1);
+	return duk_qjs_throw_top(ctx);
 }

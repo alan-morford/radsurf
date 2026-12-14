@@ -1,0 +1,4 @@
+#!/bin/bash
+NSROOT=${NSROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}; case "$NSROOT" in */tests) NSROOT=${NSROOT%/tests};; esac; . "$NSROOT/scripts/settings.sh"
+# devrelaunch [url] : stop NetSurf (TERM, then KILL), launch it again
+"$NSROOT/tools/dev" "killall netsurf 2>/dev/null; for i in 1 2 3 4 5; do pidof netsurf >/dev/null || break; sleep 1; done; kill -9 \$(pidof netsurf) 2>/dev/null; sleep 1; luna-send -n 1 palm://com.palm.applicationManager/launch '{\"id\":\"com.radsurf.browser\"${1:+,\"params\":{\"target\":\"$1\"}}}' </dev/null >/dev/null"

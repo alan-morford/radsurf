@@ -1,0 +1,9 @@
+<!DOCTYPE html><html><body><form><input type="checkbox" id="c"></form><script>
+var cb=document.getElementById('c'), r=[];
+cb.addEventListener('click', function(e){ r.push('inlistener:' + cb.checked + ':prevented=' + e.defaultPrevented); });
+var ev=new MouseEvent('click',{bubbles:true,cancelable:true});
+var ok=cb.dispatchEvent(ev); r.push('ret=' + ok + ' prevented=' + ev.defaultPrevented + ' after=' + cb.checked);
+cb.checked=true; var ok2=cb.dispatchEvent(new Event('foo',{cancelable:true})); r.push('foo ret=' + ok2 + ' checked=' + cb.checked);
+cb.checked=false; cb.click(); r.push('click->' + cb.checked);
+console.log('CB ' + r.join(' '));
+</script></body></html>

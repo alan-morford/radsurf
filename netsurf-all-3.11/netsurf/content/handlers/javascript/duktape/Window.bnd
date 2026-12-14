@@ -21,6 +21,7 @@ class Window {
 #include "html/html.h"
 #include "html/private.h"
 #include "desktop/gui_internal.h"
+#include "desktop/browser_private.h"
 #include "netsurf/misc.h"
 #include "utils/ring.h"
 #include "netsurf/inttypes.h"
@@ -28,7 +29,9 @@ class Window {
 #define WINDOW_CALLBACKS MAGIC(WindowCallbacks)
 #define HANDLER_MAGIC MAGIC(HANDLER_MAP)
 
-static size_t next_handle = 0;
+/* timer ids are never 0: clearTimeout(undefined) is 0 and must not cancel
+ * the page's first timer (and `if (timer)` must see a real id) */
+static size_t next_handle = 1;
 
 typedef struct window_schedule_s {
 	window_private_t *owner;
@@ -100,6 +103,34 @@ window_call_callback(duk_context *ctx, size_t handle, bool clear_entry)
 }
 
 
+static duk_ret_t window_timer_noop(duk_context *ctx)
+{
+	(void) ctx;
+	return 0;
+}
+
+/* setTimeout/setInterval's first argument as a function: a string is
+ * code (compiled as new Function(code) would be), anything else not
+ * callable does nothing when the timer fires */
+static void window_timer_func(duk_context *ctx)
+{
+	if (duk_get_top(ctx) == 0)
+		duk_push_undefined(ctx);
+	if (duk_is_function(ctx, 0))
+		return;
+	if (duk_is_string(ctx, 0)) {
+		duk_get_global_string(ctx, "Function");
+		duk_dup(ctx, 0);
+		if (duk_pcall(ctx, 1) == 0 && duk_is_function(ctx, -1)) {
+			duk_replace(ctx, 0);
+			return;
+		}
+		duk_pop(ctx);
+	}
+	duk_push_c_function(ctx, window_timer_noop, 0);
+	duk_replace(ctx, 0);
+}
+
 static void
 window_schedule_callback(void *p)
 {
@@ -108,6 +139,24 @@ window_schedule_callback(void *p)
 	NSLOG(dukky, DEEPDEBUG,
 	      "Entered window scheduler callback: %"PRIsizet, priv->handle);
 
+#ifdef __webos__
+	/* nobody can see the page: once it has loaded, hold its timers
+	 * (as browsers do for hidden pages) and look again in a second;
+	 * a page still loading keeps them, as its load may wait on them */
+	{
+		extern volatile int dukky_page_hidden;
+		if (dukky_page_hidden &&
+		    priv->owner->htmlc->base.status == CONTENT_STATUS_DONE) {
+			guit->misc->schedule(1000, window_schedule_callback, priv);
+			return;
+		}
+	}
+	/* the page is not laid out yet: let that finish first */
+	if (html_webos_defer_scripts(priv->owner->htmlc)) {
+		guit->misc->schedule(25, window_schedule_callback, priv);
+		return;
+	}
+#endif
 	priv->running = true;
 	window_call_callback(priv->ctx,
 			     priv->handle,
@@ -448,11 +497,32 @@ getter Window::location()
 		/* location object did not previously exist so create it */
 		duk_pop(ctx);
 
-		duk_push_pointer(ctx, llcache_handle_get_url(priv->htmlc->base.llcache));
+		nsurl *url = llcache_handle_get_url(priv->htmlc->base.llcache);
+		nsurl *furl = NULL;
+		struct browser_window *bw = priv->win;
+
+		/* the fragment the page was asked for ("#id") is part of its
+		 * location, though not of what was fetched */
+		if (bw != NULL && bw->frag_id != NULL &&
+		    ((bw->loading_content != NULL &&
+		      hlcache_handle_get_content(bw->loading_content) ==
+		      (struct content *)priv->htmlc) ||
+		     (bw->loading_content == NULL &&
+		      bw->current_content != NULL &&
+		      hlcache_handle_get_content(bw->current_content) ==
+		      (struct content *)priv->htmlc)) &&
+		    nsurl_refragment(url, bw->frag_id, &furl) == NSERROR_OK) {
+			url = furl;
+		}
+		duk_push_pointer(ctx, url);
 
 		if (dukky_create_object(ctx, PROTO_NAME(LOCATION), 1) != DUK_EXEC_SUCCESS) {
+			if (furl != NULL)
+				nsurl_unref(furl);
 			return duk_error(ctx, DUK_ERR_ERROR, "Unable to create location object");
 		}
+		if (furl != NULL)
+			nsurl_unref(furl);
 		duk_dup(ctx, -1);
 		duk_put_prop_string(ctx, -3, MAGIC(Location));
 	}
@@ -509,18 +579,21 @@ method Window::alert()
 		}
 		msg = duk_safe_to_lstring(ctx, 0, &msg_len);
 		NSLOG(netsurf, INFO, "JS ALERT: %*s", (int)msg_len, msg);
+		fprintf(stderr, "JS alert: %.*s\n", (int)msg_len, msg);
 	}
 	return 0;
 %}
 
 method Window::setTimeout()
 %{
-	duk_idx_t argc = duk_get_top(ctx);
+	duk_idx_t argc;
 	duk_int_t timeout = 10;
 
 	if (priv->closed_down == true) {
 		return 0; /* coerced to undefined */
 	}
+	window_timer_func(ctx);
+	argc = duk_get_top(ctx);
 
 	if (argc >= 2) {
 		timeout = duk_get_int(ctx, 1);
@@ -535,12 +608,14 @@ method Window::setTimeout()
 
 method Window::setInterval()
 %{
-	duk_idx_t argc = duk_get_top(ctx);
+	duk_idx_t argc;
 	duk_int_t timeout = 10;
 
 	if (priv->closed_down == true) {
 		return 0; /* coerced to undefined */
 	}
+	window_timer_func(ctx);
+	argc = duk_get_top(ctx);
 
 	if (argc >= 2) {
 		timeout = duk_get_int(ctx, 1);
@@ -556,7 +631,8 @@ method Window::setInterval()
 method Window::clearTimeout()
 %{
 	duk_int_t handle = duk_get_int(ctx, 0);
-	window_remove_callback_by_handle(ctx, priv, (size_t) handle);
+	if (handle > 0)
+		window_remove_callback_by_handle(ctx, priv, (size_t) handle);
 
 	return 0;
 %}
@@ -564,7 +640,8 @@ method Window::clearTimeout()
 method Window::clearInterval()
 %{
 	duk_int_t handle = duk_get_int(ctx, 0);
-	window_remove_callback_by_handle(ctx, priv, (size_t) handle);
+	if (handle > 0)
+		window_remove_callback_by_handle(ctx, priv, (size_t) handle);
 
 	return 0;
 %}

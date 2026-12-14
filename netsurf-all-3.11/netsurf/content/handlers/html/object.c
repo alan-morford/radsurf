@@ -127,6 +127,35 @@ html_object_done(struct box *box,
 
 
 /**
+ * Relayout the page for objects that have arrived: one for all those
+ * arriving together, and no sooner than reformat_time (three times the
+ * last layout took).  A layout per object took 185 ms each on GitHub,
+ * whose 20 icon copies froze the browser (and its fetches) for seconds.
+ */
+void html_object_reformat_cb(void *p)
+{
+	html_content *c = p;
+	c->object_reformat_pending = false;
+	if (c->base.status == CONTENT_STATUS_READY ||
+	    c->base.status == CONTENT_STATUS_DONE)
+		content__reformat(&c->base, false, c->base.available_width,
+				c->base.available_height);
+}
+
+void html_object_schedule_reformat(html_content *c)
+{
+	uint64_t now;
+	int delay = 0;
+	if (c->object_reformat_pending)
+		return;
+	nsu_getmonotonic_ms(&now);
+	if (c->base.reformat_time > now)
+		delay = (int)(c->base.reformat_time - now);
+	c->object_reformat_pending = true;
+	guit->misc->schedule(delay, html_object_reformat_cb, c);
+}
+
+/**
  * Callback for hlcache_handle_retrieve() for objects with no box.
  */
 static nserror
@@ -152,6 +181,54 @@ html_object_nobox_callback(hlcache_handle *object,
 
 
 /**
+ * Is this object box an <object> element (which has fallback content)?
+ */
+static bool html_object_is_object_element(struct content_html_object *o)
+{
+	dom_html_element_type et;
+	if (o->background || o->box == NULL || o->box->node == NULL)
+		return false;
+	return dom_html_element_get_tag_type(o->box->node, &et) ==
+			DOM_NO_ERR && et == DOM_HTML_ELEMENT_TYPE_OBJECT;
+}
+
+/**
+ * An <object>'s resource failed: show its fallback content.  The element
+ * is marked (box_object reads the mark) and the boxes are rebuilt later.
+ */
+static void html_object_fallback(html_content *c, struct content_html_object *o)
+{
+	void *old = NULL;
+	if (!html_object_is_object_element(o))
+		return;
+	if (dom_node_set_user_data(o->box->node,
+			corestring_dom___ns_key_object_fallback, (void *) 1,
+			NULL, &old) != DOM_NO_ERR || old != NULL)
+		return;
+#ifdef __webos__
+	html_webos_document_changed(c);
+#endif
+}
+
+/* the load/error event of an <img>: once per image, not again when the
+ * box tree is rebuilt and the (cached) image is attached anew */
+static void html_object_img_evt(html_content *c, struct dom_node *node,
+		struct hlcache_handle *object, bool err)
+{
+	void *done = err ? (void *) &html_object_img_evt :
+			(void *) hlcache_handle_get_content(object);
+	void *old = NULL;
+
+	if (dom_node_get_user_data(node, corestring_dom___ns_key_img_evt_data,
+			&old) == DOM_NO_ERR && old == done)
+		return;
+	if (dom_node_set_user_data(node, corestring_dom___ns_key_img_evt_data,
+			done, NULL, &old) != DOM_NO_ERR)
+		return;
+	html_node_evt_queue(c, node, err);
+}
+
+/**
  * Callback for hlcache_handle_retrieve() for objects with a box.
  */
 static nserror
@@ -168,6 +245,8 @@ html_object_callback(hlcache_handle *object,
 
 	switch (event->type) {
 	case CONTENT_MSG_LOADING:
+		if (content_get_http_code(object) >= 400)
+			html_object_fallback(c, o);
 		if (c->base.status != CONTENT_STATUS_LOADING && c->bw != NULL)
 			content_open(object,
 					c->bw, &c->base,
@@ -187,9 +266,7 @@ html_object_callback(hlcache_handle *object,
 			html_object_done(box, object, o->background);
 			if (c->base.status == CONTENT_STATUS_READY ||
 					c->base.status == CONTENT_STATUS_DONE)
-				content__reformat(&c->base, false,
-						c->base.available_width,
-						c->base.available_height);
+				html_object_schedule_reformat(c);
 		}
 		break;
 
@@ -198,6 +275,21 @@ html_object_callback(hlcache_handle *object,
 		NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
 
 		html_object_done(box, object, o->background);
+
+		/* <object>/<embed> elements get a load event */
+		if (!o->background && box->node != NULL &&
+		    content_get_http_code(object) < 400) {
+			dom_html_element_type et = DOM_HTML_ELEMENT_TYPE__COUNT;
+			if (dom_html_element_get_tag_type(box->node, &et) ==
+					DOM_NO_ERR &&
+			    (et == DOM_HTML_ELEMENT_TYPE_OBJECT ||
+			     et == DOM_HTML_ELEMENT_TYPE_EMBED))
+				html_frame_load_queue(c, box->node);
+			/* and <img> ones, for scripts that wait on them
+			 * (placeholders swapped for the loaded image) */
+			else if (et == DOM_HTML_ELEMENT_TYPE_IMG)
+				html_object_img_evt(c, box->node, object, false);
+		}
 
 		if (c->base.status != CONTENT_STATUS_LOADING &&
 				box->flags & REPLACE_DIM) {
@@ -222,6 +314,14 @@ html_object_callback(hlcache_handle *object,
 		break;
 
 	case CONTENT_MSG_ERROR:
+		if (!o->background && box->node != NULL) {
+			dom_html_element_type et;
+			if (dom_html_element_get_tag_type(box->node, &et) ==
+					DOM_NO_ERR &&
+			    et == DOM_HTML_ELEMENT_TYPE_IMG)
+				html_object_img_evt(c, box->node, object, true);
+		}
+		html_object_fallback(c, o);
 		hlcache_handle_release(object);
 
 		o->content = NULL;
@@ -479,9 +579,14 @@ html_object_callback(hlcache_handle *object,
 	     event->type == CONTENT_MSG_DONE ||
 	     event->type == CONTENT_MSG_ERROR)) {
 		/* all objects have arrived */
+		if (c->object_reformat_pending) {
+			guit->misc->schedule(-1, html_object_reformat_cb, c);
+			c->object_reformat_pending = false;
+		}
 		content__reformat(&c->base, false, c->base.available_width,
 				c->base.available_height);
 		content_set_done(&c->base);
+		html_load_event_begin(c);
 	} else if (nsoption_bool(incremental_reflow) &&
 		   event->type == CONTENT_MSG_DONE &&
 		   box != NULL &&
@@ -494,18 +599,22 @@ html_object_callback(hlcache_handle *object,
 		 * 3) the box's dimensions need to change due to being replaced
 		 * 4) the object's parent HTML is ready for reformat,
 		 */
+		/* no sooner than the configured minimum time between
+		 * reformats.  While loading, one too soon is dropped (the
+		 * last object's arrival makes up for it); after DONE nothing
+		 * would, so it is put off instead */
 		uint64_t ms_now;
 		nsu_getmonotonic_ms(&ms_now);
 		if (ms_now > c->base.reformat_time) {
-			/* The time since the previous reformat is
-			 *  more than the configured minimum time
-			 *  between reformats so reformat the page to
-			 *  display newly fetched objects
-			 */
-			content__reformat(&c->base,
-					  false,
+			if (c->object_reformat_pending) {
+				guit->misc->schedule(-1, html_object_reformat_cb, c);
+				c->object_reformat_pending = false;
+			}
+			content__reformat(&c->base, false,
 					  c->base.available_width,
 					  c->base.available_height);
+		} else if (c->base.status == CONTENT_STATUS_DONE) {
+			html_object_schedule_reformat(c);
 		}
 	}
 
@@ -705,6 +814,82 @@ nserror html_object_free_objects(html_content *html)
 }
 
 
+#ifdef __webos__
+/** objects of the layout being replaced, available for reuse */
+static struct content_html_object *html_object_spare = NULL;
+
+/* exported interface documented in html/object.h */
+void html_object_rebox_begin(html_content *c)
+{
+	html_object_spare = c->object_list;
+	c->object_list = NULL;
+	c->num_objects = 0;
+}
+
+/* exported interface documented in html/object.h */
+void html_object_rebox_end(html_content *c, bool commit)
+{
+	struct content_html_object *spare = html_object_spare;
+	html_object_spare = NULL;
+
+	if (!commit) {
+		/* keep everything alive: append old objects again */
+		struct content_html_object **pp = &c->object_list;
+		while (*pp != NULL)
+			pp = &(*pp)->next;
+		*pp = spare;
+		return;
+	}
+	/* release objects the new layout did not take over */
+	while (spare != NULL) {
+		struct content_html_object *victim = spare;
+		spare = victim->next;
+		if (victim->content != NULL) {
+			if (content_get_type(victim->content) == CONTENT_HTML)
+				guit->misc->schedule(-1, html_object_refresh, victim);
+			if (victim->box != NULL &&
+			    content_get_status(victim->content) != CONTENT_STATUS_DONE &&
+			    c->base.active > 0) {
+				c->base.active--;
+			}
+			/* release only, as html_object_free_objects does:
+			 * aborting a fetch other boxes share (map tiles of
+			 * one url) could leave them never drawn */
+			hlcache_handle_release(victim->content);
+		}
+		free(victim);
+	}
+}
+
+/** take over a finished object with this url from the old layout */
+static bool html_object_reuse(html_content *c, nsurl *url, struct box *box,
+		bool background)
+{
+	struct content_html_object **pp, *o;
+
+	if (box == NULL)
+		return false;
+	for (pp = &html_object_spare; (o = *pp) != NULL; pp = &o->next) {
+		if (o->content == NULL || o->box == NULL ||
+		    o->background != background)
+			continue;
+		if (content_get_status(o->content) != CONTENT_STATUS_DONE)
+			continue;
+		if (!nsurl_compare(hlcache_handle_get_url(o->content), url,
+				   NSURL_COMPLETE))
+			continue;
+		*pp = o->next;
+		o->box = box;
+		o->next = c->object_list;
+		c->object_list = o;
+		c->num_objects++;
+		html_object_done(box, o->content, background);
+		return true;
+	}
+	return false;
+}
+#endif
+
 /* exported interface documented in html/object.h */
 bool
 html_fetch_object(html_content *c,
@@ -721,6 +906,12 @@ html_fetch_object(html_content *c,
 	/* If we've already been aborted, don't bother attempting the fetch */
 	if (c->aborted)
 		return true;
+
+#ifdef __webos__
+	if (html_object_spare != NULL &&
+	    html_object_reuse(c, url, box, background))
+		return true;
+#endif
 
 	child.charset = c->encoding;
 	child.quirks = c->base.quirks;

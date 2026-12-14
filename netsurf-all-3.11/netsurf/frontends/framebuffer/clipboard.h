@@ -21,4 +21,7 @@
 
 extern struct gui_clipboard_table *framebuffer_clipboard_table;
 
+/** set the clipboard text without passing it to the system */
+void framebuffer_clipboard_set_local(const char *buffer, size_t length);
+
 #endif

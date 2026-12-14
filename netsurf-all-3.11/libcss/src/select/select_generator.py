@@ -478,6 +478,8 @@ class CSSGroup:
         t.append('uint32_t bits[' + str(len(self.bits_array)) + '];')
         t.append()
         t.append(self.make_value_declaration(for_commented=False))
+        t.append()
+        t.append('struct css_var_map *vars; /* custom properties (var()) */')
 
         t.indent(-1)
         t.append('};')

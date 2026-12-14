@@ -1729,6 +1729,20 @@ css_error parseValue1(css_parser *parser)
 				lwc_string_length(token->idata) == 1 &&
 				(lwc_string_data(token->idata)[0] == ';' ||
 				lwc_string_data(token->idata)[0] == '}')) {
+			/* a custom property may be empty ("--x: ;", the
+			 * "space toggle"): the declaration has no value */
+			const css_token *prop = parserutils_vector_peek(
+					parser->tokens, 0);
+			int32_t pi = 0;
+			while (prop != NULL && prop->type == CSS_TOKEN_S)
+				prop = parserutils_vector_peek(parser->tokens,
+						++pi);
+			if (prop != NULL && prop->type == CSS_TOKEN_IDENT &&
+					lwc_string_length(prop->idata) > 2 &&
+					lwc_string_data(prop->idata)[0] == '-' &&
+					lwc_string_data(prop->idata)[1] == '-')
+				return done(parser);
+
 			/* Parse error */
 			parser->parseError = true;
 

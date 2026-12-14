@@ -83,4 +83,11 @@ nserror html_object_open_objects(struct html_content *html, struct browser_windo
  */
 nserror html_object_abort_objects(struct html_content *html);
 
+#ifdef __webos__
+/** start rebuilding the layout: old objects become reusable */
+void html_object_rebox_begin(struct html_content *c);
+/** finish rebuilding: release (commit) or keep (failure) old objects */
+void html_object_rebox_end(struct html_content *c, bool commit);
+#endif
+
 #endif

@@ -285,6 +285,15 @@ nserror browser_window_get_extents(struct browser_window *bw, bool scaled,
 bool browser_window_has_content(struct browser_window *bw);
 
 /**
+ * Whether a browser window is fetching a new content of its own (a
+ * navigation), as opposed to only its frames or objects loading.
+ *
+ * \param bw The browser window.
+ * \return true if a navigation of this window is in progress.
+ */
+bool browser_window_is_loading(struct browser_window *bw);
+
+/**
  * Get a cache handle for the content within a browser window.
  */
 struct hlcache_handle *browser_window_get_content(struct browser_window *bw);
@@ -513,6 +522,14 @@ void browser_window_page_drag_start(struct browser_window *bw, int x, int y);
  * \return true if Back action is available
  */
 bool browser_window_back_available(struct browser_window *bw);
+
+/**
+ * Step back (delta < 0) or forward through the current page's own history
+ * entries (history.pushState), as Back/Forward do first.
+ *
+ * \return true if the page had such an entry and was told to move.
+ */
+bool browser_window_page_history(struct browser_window *bw, int delta);
 
 
 /**

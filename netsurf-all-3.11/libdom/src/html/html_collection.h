@@ -32,6 +32,9 @@ struct dom_html_collection {
 			/**< The root node of this collection */
 	uint32_t refcnt;
 			/**< Reference counting */
+	/* sequential access cache, valid while _dom_tree_gen is unchanged */
+	uint32_t cache_gen, cache_idx, len_gen, len;
+	struct dom_node_internal *cache_node;	/**< unreffed */
 };
 
 dom_exception _dom_html_collection_create(struct dom_html_document *doc,

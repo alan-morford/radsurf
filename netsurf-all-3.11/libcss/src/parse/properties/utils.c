@@ -365,6 +365,15 @@ static void HSL_to_RGB(css_fixed hue, css_fixed sat, css_fixed lit, uint8_t *r, 
  * Post condition: \a *ctx is updated with the next token to process
  *                 If the input is invalid, then \a *ctx remains unchanged.
  */
+/* quirks mode hashless colours: only the old 3 and 6 digit forms */
+static css_error quirk_hash_colour(lwc_string *data, uint32_t *result)
+{
+	size_t len = lwc_string_length(data);
+	if (len != 3 && len != 6)
+		return CSS_INVALID;
+	return css__parse_hash_colour(data, result);
+}
+
 css_error css__parse_colour_specifier(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		uint16_t *value, uint32_t *result)
@@ -414,7 +423,7 @@ css_error css__parse_colour_specifier(css_language *c,
 
 		error = css__parse_named_colour(c, token->idata, result);
 		if (error != CSS_OK && c->sheet->quirks_allowed) {
-			error = css__parse_hash_colour(token->idata, result);
+			error = quirk_hash_colour(token->idata, result);
 			if (error == CSS_OK)
 				c->sheet->quirks_used = true;
 		}
@@ -427,14 +436,14 @@ css_error css__parse_colour_specifier(css_language *c,
 			goto invalid;
 	} else if (c->sheet->quirks_allowed &&
 			token->type == CSS_TOKEN_NUMBER) {
-		error = css__parse_hash_colour(token->idata, result);
+		error = quirk_hash_colour(token->idata, result);
 		if (error == CSS_OK)
 			c->sheet->quirks_used = true;
 		else
 			goto invalid;
 	} else if (c->sheet->quirks_allowed &&
 			token->type == CSS_TOKEN_DIMENSION) {
-		error = css__parse_hash_colour(token->idata, result);
+		error = quirk_hash_colour(token->idata, result);
 		if (error == CSS_OK)
 			c->sheet->quirks_used = true;
 		else
@@ -889,6 +898,23 @@ css_error css__parse_hash_colour(lwc_string *data, uint32_t *result)
 		g |= charToHex(input[3]);
 		b = (charToHex(input[4]) << 4);
 		b |= charToHex(input[5]);
+	} else if ((len == 4 || len == 8) && isHex(input[0]) &&
+			isHex(input[1]) && isHex(input[2]) &&
+			isHex(input[3]) && (len == 4 || (isHex(input[4]) &&
+			isHex(input[5]) && isHex(input[6]) &&
+			isHex(input[7])))) {
+		/* CSS Color 4: #rgba and #rrggbbaa */
+		if (len == 4) {
+			r = charToHex(input[0]) * 0x11;
+			g = charToHex(input[1]) * 0x11;
+			b = charToHex(input[2]) * 0x11;
+			a = charToHex(input[3]) * 0x11;
+		} else {
+			r = (charToHex(input[0]) << 4) | charToHex(input[1]);
+			g = (charToHex(input[2]) << 4) | charToHex(input[3]);
+			b = (charToHex(input[4]) << 4) | charToHex(input[5]);
+			a = (charToHex(input[6]) << 4) | charToHex(input[7]);
+		}
 	} else
 		return CSS_INVALID;
 

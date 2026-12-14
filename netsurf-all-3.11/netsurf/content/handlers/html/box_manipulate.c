@@ -29,6 +29,7 @@
 #include "utils/errors.h"
 #include "utils/talloc.h"
 #include "utils/nsurl.h"
+#include "utils/corestrings.h"
 #include "netsurf/types.h"
 #include "netsurf/mouse.h"
 #include "desktop/scrollbar.h"
@@ -68,6 +69,16 @@ static int box_talloc_destructor(struct box *b)
 	}
 
 	if (b->node != NULL) {
+		/* the element must not keep pointing at a freed box */
+		void *cur = NULL;
+		if (dom_node_get_user_data(b->node,
+				corestring_dom___ns_key_box_node_data,
+				&cur) == DOM_NO_ERR && cur == b) {
+			void *old = NULL;
+			dom_node_set_user_data(b->node,
+					corestring_dom___ns_key_box_node_data,
+					NULL, NULL, &old);
+		}
 		dom_node_unref(b->node);
 	}
 
@@ -309,6 +320,9 @@ box_handle_scrollbars(struct content *c,
 			if (res != NSERROR_OK) {
 				return res;
 			}
+#ifdef __webos__
+			html_webos_scroll_restore((html_content *)c, box);
+#endif
 		} else  {
 			scrollbar_set_extents(box->scroll_y,
 					      visible_height,
@@ -334,6 +348,9 @@ box_handle_scrollbars(struct content *c,
 			if (res != NSERROR_OK) {
 				return res;
 			}
+#ifdef __webos__
+			html_webos_scroll_restore((html_content *)c, box);
+#endif
 		} else {
 			scrollbar_set_extents(box->scroll_x,
 					visible_width -

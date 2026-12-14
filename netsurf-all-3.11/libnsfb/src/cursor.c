@@ -83,6 +83,10 @@ bool nsfb_cursor_plot(nsfb_t *nsfb, struct nsfb_cursor_s *cursor)
     int sav_size;
     nsfb_bbox_t sclip; /* saved clipping area */
 
+    /* a cursor with no image only tracks the pointer position */
+    if (cursor->pixel == NULL || cursor->bmp_width <= 0)
+        return true;
+
     nsfb->plotter_fns->get_clip(nsfb, &sclip);
     nsfb->plotter_fns->set_clip(nsfb, NULL);
 
@@ -138,6 +142,9 @@ bool nsfb_cursor_plot(nsfb_t *nsfb, struct nsfb_cursor_s *cursor)
 bool nsfb_cursor_clear(nsfb_t *nsfb, struct nsfb_cursor_s *cursor)
 {
 	nsfb_bbox_t sclip; /* saved clipping area */
+
+	if (cursor->sav == NULL || cursor->pixel == NULL)
+		return true;
 
 	nsfb->plotter_fns->get_clip(nsfb, &sclip);
 	nsfb->plotter_fns->set_clip(nsfb, NULL);

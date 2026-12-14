@@ -43,7 +43,7 @@ getter Node::nodeName()
 	dom_string *str = NULL;
 	exc = dom_node_get_node_name(priv->node, &str);
 	if (exc != DOM_NO_ERR) return 0;
-	duk_push_lstring(ctx, dom_string_data(str), dom_string_length(str));
+	duk_push_lstring(ctx, dom_string_data(str), dom_string_byte_length(str));
 	dom_string_unref(str);
 	return 1;
 %}
@@ -55,7 +55,7 @@ getter Node::baseURI()
 	exc = dom_node_get_base(priv->node, &base);
 	if (exc != DOM_NO_ERR) return 0;
 	assert(base != NULL);
-	duk_push_lstring(ctx, dom_string_data(base), dom_string_length(base));
+	duk_push_lstring(ctx, dom_string_data(base), dom_string_byte_length(base));
 	dom_string_unref(base);
 	return 1;
 %}
@@ -204,7 +204,7 @@ getter Node::nodeValue()
 	}
 
 	if (content != NULL) {
-		duk_push_lstring(ctx, dom_string_data(content), dom_string_length(content));
+		duk_push_lstring(ctx, dom_string_data(content), dom_string_byte_length(content));
 		dom_string_unref(content);
 		return 1;
 	}
@@ -236,11 +236,22 @@ getter Node::textContent()
 	}
 
 	if (content != NULL) {
-		duk_push_lstring(ctx, dom_string_data(content), dom_string_length(content));
+		duk_push_lstring(ctx, dom_string_data(content), dom_string_byte_length(content));
 		dom_string_unref(content);
 		return 1;
 	}
-	return 0;
+	{
+		/* empty: "" for elements, text and fragments; null for
+		 * documents and doctypes */
+		dom_node_type t = DOM_ELEMENT_NODE;
+		dom_node_get_node_type(priv->node, &t);
+		if (t == DOM_DOCUMENT_NODE || t == DOM_DOCUMENT_TYPE_NODE)
+			duk_push_null(ctx);
+		else
+			duk_push_string(ctx, "");
+	}
+	return 1;
+
 %}
 
 setter Node::textContent()
@@ -248,7 +259,14 @@ setter Node::textContent()
 	dom_exception exc;
 	dom_string *content;
 	duk_size_t slen;
-	const char *s = duk_safe_to_lstring(ctx, 0, &slen);
+	const char *s;
+	/* textContent = null is the same as "" (WebIDL: nullable) */
+	if (duk_is_null(ctx, 0) || duk_is_undefined(ctx, 0)) {
+		s = "";
+		slen = 0;
+	} else {
+		s = duk_safe_to_lstring(ctx, 0, &slen);
+	}
 	exc = dom_string_create((const uint8_t *)s, slen, &content);
 	if (exc != DOM_NO_ERR) return 0;
 	exc = dom_node_set_text_content(priv->node, content);
@@ -357,7 +375,7 @@ method Node::lookupPrefix()
 	dom_string_unref(ns);
 	if (exc != DOM_NO_ERR) return 0;
 	if (pfx == NULL) return 0;
-	duk_push_lstring(ctx, dom_string_data(pfx), dom_string_length(pfx));
+	duk_push_lstring(ctx, dom_string_data(pfx), dom_string_byte_length(pfx));
 	dom_string_unref(pfx);
 	return 0;
 %}
@@ -374,7 +392,7 @@ method Node::lookupNamespaceURI()
 	dom_string_unref(pfx);
 	if (exc != DOM_NO_ERR) return 0;
 	if (ns == NULL) return 0;
-	duk_push_lstring(ctx, dom_string_data(ns), dom_string_length(ns));
+	duk_push_lstring(ctx, dom_string_data(ns), dom_string_byte_length(ns));
 	dom_string_unref(ns);
 	return 0;
 %}
@@ -406,8 +424,11 @@ method Node::insertBefore()
 
 	dom_node *before = NULL;
 
-	if (duk_get_top(ctx) == 2) {
-		if (!dukky_instanceof(ctx, 1, PROTO_NAME(NODE))) return 0;
+	/* insertBefore(node, null) appends */
+	if (duk_get_top(ctx) >= 2 && !duk_is_null(ctx, 1) && !duk_is_undefined(ctx, 1)) {
+		if (!dukky_instanceof(ctx, 1, PROTO_NAME(NODE)))
+			return duk_error(ctx, DUK_ERR_TYPE_ERROR,
+				"insertBefore: parameter 2 is not of type 'Node'");
 		duk_get_prop_string(ctx, 1, PRIVATE_MAGIC);
 		node_private_t *another = duk_get_pointer(ctx, -1);
 		before = another->node;
@@ -418,7 +439,7 @@ method Node::insertBefore()
 	dom_node *spare;
 
 	err = dom_node_insert_before(priv->node, other->node, before, &spare);
-	if (err != DOM_NO_ERR) return 0;
+	if (err != DOM_NO_ERR) return dukky_throw_dom(ctx, err);
 	dukky_push_node(ctx, spare);
 	dom_node_unref(spare);
 
@@ -438,7 +459,7 @@ method Node::appendChild()
 
 	NSLOG(dukky, DEEPDEBUG, "About to append %p to %p", other->node, priv->node);
 	err = dom_node_append_child(priv->node, other->node, &spare);
-	if (err != DOM_NO_ERR) return 0;
+	if (err != DOM_NO_ERR) return dukky_throw_dom(ctx, err);
 	dukky_push_node(ctx, spare);
 	dom_node_unref(spare);
 
@@ -463,7 +484,7 @@ method Node::replaceChild()
 	dom_node *spare;
 
 	err = dom_node_replace_child(priv->node, other->node, old->node, &spare);
-	if (err != DOM_NO_ERR) return 0;
+	if (err != DOM_NO_ERR) return dukky_throw_dom(ctx, err);
 	dukky_push_node(ctx, spare);
 	dom_node_unref(spare);
 
@@ -482,7 +503,7 @@ method Node::removeChild()
 	dom_node *spare;
 
 	err = dom_node_remove_child(priv->node, other->node, &spare);
-	if (err != DOM_NO_ERR) return 0;
+	if (err != DOM_NO_ERR) return dukky_throw_dom(ctx, err);
 	dukky_push_node(ctx, spare);
 	dom_node_unref(spare);
 

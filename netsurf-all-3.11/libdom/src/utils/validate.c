@@ -97,8 +97,15 @@ static bool is_name_char(uint32_t ch)
  * \param name  The name need to be tested
  * \return true if ::name is valid, false otherwise.
  */
+/* set by the HTML parser while it adds attributes: the HTML syntax allows
+ * names (such as "@click" or "x$lit$") that are not XML Names, and
+ * browsers keep them; only script calls must be validated */
+bool _dom_validate_relaxed = false;
+
 bool _dom_validate_name(dom_string *name)
 {
+	if (_dom_validate_relaxed && name != NULL && dom_string_length(name) > 0)
+		return true;
 	uint32_t ch;
 	size_t clen, slen;
 	parserutils_error err;

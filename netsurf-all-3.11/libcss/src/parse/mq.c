@@ -336,7 +336,7 @@ static css_error mq_parse_range(lwc_string **strings,
 	if (value_or_name->type == CSS_TOKEN_NUMBER &&
 			tokenIsChar(parserutils_vector_peek(vector, *ctx), '/')) {
 		/* ratio */
-		error = mq_parse_ratio(vector, ctx, token, &ratio);
+		error = mq_parse_ratio(vector, ctx, value_or_name, &ratio);
 		if (error != CSS_OK) {
 			return error;
 		}
@@ -399,15 +399,16 @@ static css_error mq_parse_range(lwc_string **strings,
 		return error;
 	}
 	if (name_first) {
-		/* Invert operator */
+		/* "name op value" is "value op' name": mirror the operator
+		 * (features are matched as "value op client-value") */
 		if (op == CSS_MQ_FEATURE_OP_LT) {
-			op = CSS_MQ_FEATURE_OP_GTE;
-		} else if (op == CSS_MQ_FEATURE_OP_LTE) {
 			op = CSS_MQ_FEATURE_OP_GT;
+		} else if (op == CSS_MQ_FEATURE_OP_LTE) {
+			op = CSS_MQ_FEATURE_OP_GTE;
 		} else if (op == CSS_MQ_FEATURE_OP_GT) {
-			op = CSS_MQ_FEATURE_OP_LTE;
-		} else if (op == CSS_MQ_FEATURE_OP_GTE) {
 			op = CSS_MQ_FEATURE_OP_LT;
+		} else if (op == CSS_MQ_FEATURE_OP_GTE) {
+			op = CSS_MQ_FEATURE_OP_LTE;
 		}
 	}
 	result->op = op;
@@ -416,7 +417,8 @@ static css_error mq_parse_range(lwc_string **strings,
 		result->value.data.num_or_ratio = ratio;
 	} else {
 		/* num/dim/ident */
-		error = mq_populate_value(&result->value, name_or_value);
+		error = mq_populate_value(&result->value,
+				name_first ? value_or_name : name_or_value);
 		if (error != CSS_OK) {
 			css__mq_feature_destroy(result);
 			return error;
@@ -1046,6 +1048,11 @@ static css_error mq_parse_media_query(lwc_string **strings,
 
 	consumeWhitespace(vector, ctx);
 
+	/* a comma ends this query; the list parser consumes it */
+	token = parserutils_vector_peek(vector, *ctx);
+	if (token != NULL && tokenIsChar(token, ','))
+		goto finished;
+
 	token = parserutils_vector_iterate(vector, ctx);
 	if (token != NULL) {
 		if (token->type != CSS_TOKEN_IDENT ||
@@ -1119,9 +1126,34 @@ css_error css__mq_parse_media_list(lwc_string **strings,
 	token = parserutils_vector_peek(vector, *ctx);
 	while (token != NULL) {
 		css_mq_query *query = NULL;
+		int32_t start = *ctx;
 
 		error = mq_parse_media_query(strings, vector, ctx, &query);
 		if (error == CSS_INVALID) {
+			/* an invalid query is "not all"; skip to the comma
+			 * that ends it (outside any brackets) */
+			int depth = 0;
+			const css_token *t;
+			*ctx = start;
+			while ((t = parserutils_vector_peek(vector, *ctx)) !=
+					NULL) {
+				if (t->type == CSS_TOKEN_FUNCTION ||
+						tokenIsChar(t, '(') ||
+						tokenIsChar(t, '[') ||
+						tokenIsChar(t, '{')) {
+					depth++;
+				} else if (tokenIsChar(t, ')') ||
+						tokenIsChar(t, ']') ||
+						tokenIsChar(t, '}')) {
+					if (depth > 0)
+						depth--;
+				} else if (depth == 0 && tokenIsChar(t, ',')) {
+					break;
+				}
+				parserutils_vector_iterate(vector, ctx);
+			}
+			css__mq_query_destroy(query);
+			query = NULL;
 			error = css__mq_parse__create_not_all(&query);
 		}
 

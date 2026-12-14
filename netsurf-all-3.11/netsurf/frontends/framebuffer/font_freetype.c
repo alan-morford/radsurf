@@ -18,6 +18,11 @@
  */
 
 #include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <stdbool.h>
+#include <libwapcaplet/libwapcaplet.h>
 
 #include <ft2build.h>
 #include FT_CACHE_H
@@ -34,6 +39,7 @@
 
 #include "framebuffer/gui.h"
 #include "framebuffer/font.h"
+#include "framebuffer/webos.h"
 #include "framebuffer/findfile.h"
 
 /* glyph cache minimum size */
@@ -51,6 +57,8 @@ int ft_load_type;
 /* cache manager faceID data to create freetype faceid on demand */
 typedef struct fb_faceid_s {
         char *fontfile; /* path to font */
+        const unsigned char *mem; /* or the font file in memory (web fonts) */
+        size_t memlen;
         int index; /* index of font */
         int cidx; /* character map index for unicode */
 } fb_faceid_t;
@@ -67,6 +75,9 @@ enum fb_face_e {
 	FB_FACE_MONOSPACE_BOLD,
 	FB_FACE_CURSIVE,
 	FB_FACE_FANTASY,
+#ifdef __webos__
+	FB_FACE_UI,
+#endif
 	FB_FACE_COUNT
 };
 
@@ -88,7 +99,11 @@ ft_face_requester(FTC_FaceID face_id,
         fb_faceid_t *fb_face = (fb_faceid_t *)face_id;
         int cidx;
 
-        error = FT_New_Face(library, fb_face->fontfile, fb_face->index, face); 
+        if (fb_face->mem != NULL)
+                error = FT_New_Memory_Face(library, fb_face->mem,
+                                (FT_Long)fb_face->memlen, fb_face->index, face);
+        else
+                error = FT_New_Face(library, fb_face->fontfile, fb_face->index, face); 
         if (error) {
                 NSLOG(netsurf, INFO, "Could not find font (code %d)", error);
         } else {
@@ -148,7 +163,7 @@ bool fb_font_init(void)
 {
         FT_Error error;
         FT_ULong max_cache_size;
-        FT_UInt max_faces = 6;
+        FT_UInt max_faces = 10;
 	fb_faceid_t *fb_face;
 
         /* freetype library initialise */
@@ -302,6 +317,16 @@ bool fb_font_init(void)
 		fb_faces[FB_FACE_FANTASY] = fb_face;
 	}
 
+#ifdef __webos__
+	/* the webOS system face, for the browser chrome */
+	fb_face = fb_new_face(WEBOS_UI_FONT, "ui.ttf", "ui.ttf");
+	if (fb_face == NULL) {
+		fb_faces[FB_FACE_UI] = fb_faces[FB_FACE_SANS_SERIF];
+	} else {
+		fb_faces[FB_FACE_UI] = fb_face;
+	}
+#endif
+
         
         /* set the default render mode */
         if (nsoption_bool(fb_font_monochrome) == true)
@@ -342,6 +367,147 @@ bool fb_font_finalise(void)
 /**
  * fill freetype scalar
  */
+#ifdef __webos__
+/* ---- web fonts (@font-face), handed over by the page's script ----
+ * Kept for the session (a font is fetched once), newest first; text
+ * whose font-family names one uses it, other text is unaffected. */
+struct fb_webfont {
+	struct fb_webfont *next;
+	char *family;
+	char *url;
+	int weight;
+	bool italic;
+	fb_faceid_t *face;
+};
+static struct fb_webfont *fb_webfonts;
+static size_t fb_webfont_bytes;
+static unsigned int fb_webfont_gen = 1;
+#define FB_WEBFONT_MAX_BYTES (6 * 1024 * 1024)
+
+static fb_faceid_t *fb_webfont_find(const plot_font_style_t *fstyle)
+{
+	static const void *c_fam, *c_first;
+	static int c_weight, c_italic;
+	static unsigned int c_gen;
+	static fb_faceid_t *c_face;
+	lwc_string * const *f;
+	bool italic = (fstyle->flags & (FONTF_ITALIC | FONTF_OBLIQUE)) != 0;
+
+	if (fb_webfonts == NULL || fstyle->families == NULL)
+		return NULL;
+	if (c_gen == fb_webfont_gen && c_fam == (const void *)fstyle->families &&
+	    c_first == (const void *)fstyle->families[0] &&
+	    c_weight == fstyle->weight && c_italic == (int)italic)
+		return c_face;
+	c_face = NULL;
+	for (f = fstyle->families; *f != NULL && c_face == NULL; f++) {
+		const char *n = lwc_string_data(*f);
+		size_t l = lwc_string_length(*f);
+		struct fb_webfont *w, *best = NULL;
+		int bscore = 1 << 30;
+		for (w = fb_webfonts; w != NULL; w = w->next) {
+			int score;
+			if (strlen(w->family) != l || strncasecmp(w->family, n, l) != 0)
+				continue;
+			score = abs(w->weight - fstyle->weight) +
+				(w->italic != italic ? 1000 : 0);
+			if (score < bscore) {
+				bscore = score;
+				best = w;
+			}
+		}
+		if (best != NULL)
+			c_face = best->face;
+	}
+	c_fam = fstyle->families;
+	c_first = fstyle->families[0];
+	c_weight = fstyle->weight;
+	c_italic = italic;
+	c_gen = fb_webfont_gen;
+	return c_face;
+}
+
+static struct fb_webfont *fb_webfont_entry(const char *family, int weight,
+		bool italic, const char *url, fb_faceid_t *face)
+{
+	struct fb_webfont *w = calloc(1, sizeof *w);
+	if (w == NULL)
+		return NULL;
+	w->family = strdup(family);
+	w->url = strdup(url);
+	if (w->family == NULL || w->url == NULL) {
+		free(w->family);
+		free(w->url);
+		free(w);
+		return NULL;
+	}
+	w->weight = weight;
+	w->italic = italic;
+	w->face = face;
+	w->next = fb_webfonts;
+	fb_webfonts = w;
+	fb_webfont_gen++;
+	return w;
+}
+
+/* a font already loaded from url: use it for family too */
+bool fb_webfont_use(const char *family, int weight, bool italic,
+		const char *url)
+{
+	struct fb_webfont *w, *u = NULL;
+	for (w = fb_webfonts; w != NULL; w = w->next) {
+		if (strcmp(w->url, url) == 0) {
+			if (strcasecmp(w->family, family) == 0 &&
+			    w->weight == weight && w->italic == italic) {
+				return true;
+			}
+			u = w;
+		}
+	}
+	if (u == NULL)
+		return false;
+	return fb_webfont_entry(family, weight, italic, url, u->face) != NULL;
+}
+
+/* a new web font file: false when it is not a usable font */
+bool fb_webfont_add(const char *family, int weight, bool italic,
+		const char *url, const unsigned char *data, size_t len)
+{
+	fb_faceid_t *face;
+	FT_Face aface;
+	unsigned char *copy;
+	if (fb_webfont_use(family, weight, italic, url))
+		return true;
+	if (len == 0 || fb_webfont_bytes + len > FB_WEBFONT_MAX_BYTES)
+		return false;
+	copy = malloc(len);
+	face = calloc(1, sizeof *face);
+	if (copy == NULL || face == NULL) {
+		free(copy);
+		free(face);
+		return false;
+	}
+	memcpy(copy, data, len);
+	face->mem = copy;
+	face->memlen = len;
+	face->fontfile = strdup(url);
+	if (FTC_Manager_LookupFace(ft_cmanager, (FTC_FaceID)face, &aface) != 0) {
+		NSLOG(netsurf, INFO, "web font %s: not a usable font", url);
+		FTC_Manager_RemoveFaceID(ft_cmanager, (FTC_FaceID)face);
+		free(face->fontfile);
+		free(copy);
+		free(face);
+		return false;
+	}
+	if (fb_webfont_entry(family, weight, italic, url, face) == NULL)
+		return false;	/* face kept: the cache may hold it */
+	fb_webfont_bytes += len;
+	NSLOG(netsurf, INFO, "web font %s (%s) %u bytes", family, url,
+			(unsigned)len);
+	return true;
+}
+#endif
+
 static void fb_fill_scalar(const plot_font_style_t *fstyle, FTC_Scaler srec)
 {
         int selected_face = FB_FACE_DEFAULT;
@@ -390,7 +556,18 @@ static void fb_fill_scalar(const plot_font_style_t *fstyle, FTC_Scaler srec)
                 }
 	}
 
+#ifdef __webos__
+	if (fstyle->flags & FONTF_WEBOS_UI)
+		selected_face = FB_FACE_UI;
+#endif
         srec->face_id = (FTC_FaceID)fb_faces[selected_face];
+#ifdef __webos__
+	if (!(fstyle->flags & FONTF_WEBOS_UI)) {
+		fb_faceid_t *wf = fb_webfont_find(fstyle);
+		if (wf != NULL)
+			srec->face_id = (FTC_FaceID)wf;
+	}
+#endif
 
 	srec->width = srec->height = (fstyle->size * 64) / PLOT_STYLE_SCALE;
 	srec->pixel = 0;
@@ -413,6 +590,47 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
 
         glyph_index = FTC_CMapCache_Lookup(ft_cmap_cache, srec.face_id,
 			fb_face->cidx, ucs4);
+#ifdef __webos__
+	if (glyph_index == 0 && fb_face->mem != NULL) {
+		/* not in the web font: the usual face for this text */
+		plot_font_style_t fs = *fstyle;
+		fs.families = NULL;
+		fb_fill_scalar(&fs, &srec);
+		fb_face = (fb_faceid_t *)srec.face_id;
+		glyph_index = FTC_CMapCache_Lookup(ft_cmap_cache,
+				srec.face_id, fb_face->cidx, ucs4);
+	}
+#endif
+
+#ifdef __webos__
+	if (glyph_index == 0 && ucs4 >= 0x80) {
+		/* not in the page's fonts: the device's emoji and CJK
+		 * faces, opened when first needed */
+		static const char *const fallback_files[] = {
+			"/usr/share/fonts/CE-Emoji.ttf",
+			"/usr/share/fonts/HeiS_nb.ttf",
+			"/usr/share/fonts/Heisei_Kaku_Gothic_nb.ttf",
+			"/usr/share/fonts/Dotum_nb.ttf",
+		};
+		static fb_faceid_t *fallback[4];
+		static bool tried[4];
+		int f;
+		for (f = 0; f < 4 && glyph_index == 0; f++) {
+			if (!tried[f]) {
+				tried[f] = true;
+				fallback[f] = fb_new_face(fallback_files[f],
+						NULL, NULL);
+			}
+			if (fallback[f] == NULL)
+				continue;
+			glyph_index = FTC_CMapCache_Lookup(ft_cmap_cache,
+					(FTC_FaceID)fallback[f],
+					fallback[f]->cidx, ucs4);
+			if (glyph_index != 0)
+				srec.face_id = (FTC_FaceID)fallback[f];
+		}
+	}
+#endif
 
         error = FTC_ImageCache_LookupScaler(ft_image_cache, 
                                             &srec, 

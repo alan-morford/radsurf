@@ -7,7 +7,17 @@
 content/handlers/javascript/duktape/dukky.c: \
 	$(OBJROOT)/duktape/binding.h \
 	$(OBJROOT)/duktape/generics.js.inc \
-	$(OBJROOT)/duktape/polyfill.js.inc
+	$(OBJROOT)/duktape/polyfill.js.inc \
+	$(OBJROOT)/duktape/modern.js.inc
+
+content/handlers/javascript/duktape/ns_web.c: \
+	$(OBJROOT)/duktape/idb.js.inc
+
+$(OBJROOT)/duktape/idb.js.inc: content/handlers/javascript/duktape/idb.js $(TOOLROOT)/xxd
+	$(Q)$(MKDIR) -p $(OBJROOT)/duktape
+	$(VQ)echo "     XXD: $<"
+	$(Q)$(TOOLROOT)/xxd -i $< $@.tmp
+	$(Q)sed -e 's/content_handlers_javascript_duktape_idb_js/idb_js/' $@.tmp > $@
 
 BINDINGS := $(wildcard content/handlers/javascript/duktape/*.bnd)
 
@@ -19,6 +29,12 @@ $(OBJROOT)/duktape/generics.js.inc: content/handlers/javascript/duktape/generics
 	$(Q)sed -e 's/content_handlers_javascript_duktape_generics_js/generics_js/' $@.tmp > $@
 
 # Generator for the C include representing the polyfill.js
+$(OBJROOT)/duktape/modern.js.inc: content/handlers/javascript/duktape/modern.js $(TOOLROOT)/xxd
+	$(Q)$(MKDIR) -p $(OBJROOT)/duktape
+	$(VQ)echo "     XXD: $<"
+	$(Q)$(TOOLROOT)/xxd -i $< $@.tmp
+	$(Q)sed -e 's/content_handlers_javascript_duktape_modern_js/modern_js/' $@.tmp > $@
+
 $(OBJROOT)/duktape/polyfill.js.inc: content/handlers/javascript/duktape/polyfill.js $(TOOLROOT)/xxd
 	$(Q)$(MKDIR) -p $(OBJROOT)/duktape
 	$(VQ)echo "     XXD: $<"
@@ -55,6 +71,13 @@ S_JAVASCRIPT_BINDING:=$(addprefix $(OBJROOT)/duktape/,$(NSGENBIND_SOURCES))
 
 $(S_JAVASCRIPT_BINDING): $(BINDINGS)
 
+ifeq ($(NETSURF_USE_QUICKJS),YES)
+# QuickJS-NG engine behind the Duktape API (duk_qjs.c)
+S_JAVASCRIPT += content.c duktape/dukky.c duktape/duk_qjs.c duktape/ns_web.c
+CFLAGS += -DNETSURF_JS_QUICKJS
+LDFLAGS += -lqjs -lm
+else
 S_JAVASCRIPT += content.c duktape/dukky.c duktape/duktape.c
 
 CFLAGS += -DDUK_OPT_HAVE_CUSTOM_H
+endif

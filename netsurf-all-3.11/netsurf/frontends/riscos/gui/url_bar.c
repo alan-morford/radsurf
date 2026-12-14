@@ -826,7 +826,7 @@ void ro_gui_url_bar_redraw(struct url_bar *url_bar, wimp_draw *redraw)
 
 			xwimp_plot_icon(&icon);
 		} else {
-			struct content_redraw_data data;
+			struct content_redraw_data data = { 0 };
 			struct redraw_context ctx = {
 				.interactive = true,
 				.background_images = true,
@@ -867,7 +867,7 @@ void ro_gui_url_bar_redraw(struct url_bar *url_bar, wimp_draw *redraw)
 	}
 
 	if (draw_hotlist) {
-		struct content_redraw_data data;
+		struct content_redraw_data data = { 0 };
 		struct redraw_context ctx = {
 			.interactive = true,
 			.background_images = true,

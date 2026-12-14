@@ -1,0 +1,15 @@
+<!DOCTYPE html><html><head>
+<script type="importmap">{"imports": {"util": "./lib/util.js", "lib/": "./lib/"}}</script>
+<script type="module">
+import { add, NAME } from 'util';
+import * as cyc from 'lib/cyc-a.js';
+import def, { reexp } from './lib/re.js';
+console.log('MOD inline add=' + add(2, 3) + ' name=' + NAME + ' cyc=' + cyc.a() + ' def=' + def + ' reexp=' + reexp);
+document.addEventListener('DOMContentLoaded', function () { console.log('MOD DCL seen by module'); });
+const lazy = await import('./lib/lazy.js');
+console.log('MOD dynamic ' + lazy.hello() + ' meta=' + lazy.where);
+document.getElementById('out').textContent = 'modules ok: ' + add(20, 22);
+</script>
+<script type="module" src="lib/ext.js"></script>
+<script nomodule>console.log('MOD nomodule ran (wrong)');</script>
+</head><body><h1 id="out">waiting</h1></body></html>

@@ -44,10 +44,22 @@ typedef struct nscss_select_ctx
 css_stylesheet *nscss_create_inline_style(const uint8_t *data, size_t len,
 		const char *charset, const char *url, bool allow_quirks);
 
+/** A <style> element's sheet, parsed synchronously (no @import). */
+css_stylesheet *nscss_create_sheet_now(const uint8_t *data, size_t len,
+		const char *charset, const char *url, bool allow_quirks);
+
 css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
 		const css_media *media,
 		const css_unit_ctx *unit_len_ctx,
 		const css_stylesheet *inline_style);
+
+/**
+ * Take a node's libcss data off it, so it can be selected again outside
+ * layout (getComputedStyle).  Put it back with nscss_node_data_restore(),
+ * which also frees the data the extra selection left.
+ */
+void *nscss_node_data_detach(dom_node *n);
+void nscss_node_data_restore(dom_node *n, void *saved);
 
 css_computed_style *nscss_get_blank_style(nscss_select_ctx *ctx,
 		const css_unit_ctx *unit_len_ctx,
@@ -58,5 +70,11 @@ css_error named_ancestor_node(void *pw, void *node,
 		const css_qname *qname, void **ancestor);
 
 css_error node_is_visited(void *pw, void *node, bool *match);
+
+#ifdef __webos__
+/** drop libcss's cached per-node selection data under root, so the
+ * document can be restyled from scratch with a new selection context */
+void nscss_webos_clear_node_data(struct dom_node *root);
+#endif
 
 #endif

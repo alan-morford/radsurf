@@ -162,6 +162,9 @@ struct browser_window {
 	bool history_add;
 	/** Internal navigation, do not update URL etc */
 	bool internal_nav;
+	/** the current page's own history entries (pushState) behind and
+	 * ahead of where it is: Back and Forward move through these first */
+	int page_back, page_fwd;
 
 	/** Fragment identifier for current_content. */
 	lwc_string *frag_id;
@@ -293,6 +296,12 @@ nserror browser_window_initialise_common(enum browser_window_create_flags flags,
  * \param bw browser window
  */
 nserror browser_window_destroy_internal(struct browser_window *bw);
+
+/**
+ * Scroll a browser window so the rectangle's top left is at the top left.
+ */
+nserror browser_window_scroll_to_rect(struct browser_window *bw,
+		const struct rect *rect);
 
 /**
  * Get the dimensions of the area a browser window occupies

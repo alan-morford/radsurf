@@ -183,6 +183,7 @@ enum nsfb_control_e {
     NSFB_CONTROL_NONE,
     NSFB_CONTROL_TIMEOUT, /* timeout event */
     NSFB_CONTROL_QUIT, /* surface handler quit event */
+    NSFB_CONTROL_TOUCH2, /* second finger changed, see nsfb_touch2 */
 };
 
 struct nsfb_event_s {
@@ -213,6 +214,13 @@ struct nsfb_event_s {
  * @return If the /a event structure is updated true else false.
  */
 bool nsfb_event(nsfb_t *nsfb, nsfb_event_t *event, int timeout);
+
+/** State of a second touch point (multi-touch surfaces only). */
+struct nsfb_touch_s {
+    int down; /**< non zero while the finger is on the screen */
+    int x, y; /**< last position */
+};
+extern struct nsfb_touch_s nsfb_touch2;
 
 #endif
 

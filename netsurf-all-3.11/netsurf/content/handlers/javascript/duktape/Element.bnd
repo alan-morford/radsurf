@@ -10,6 +10,8 @@
 
 class Element {
 	prologue %{
+#include <stdlib.h>
+#include <string.h>
 #include <utils/corestrings.h>
 #include <dom/bindings/hubbub/parser.h>
 %};
@@ -233,7 +235,7 @@ getter Element::id ()
 		duk_push_lstring(ctx, "", 0);
 	} else {
 		duk_push_lstring(ctx, dom_string_data(idstr),
-				 dom_string_length(idstr));
+				 dom_string_byte_length(idstr));
 		dom_string_unref(idstr);
 	}
 	return 1;
@@ -299,7 +301,7 @@ method Element::getAttribute()
 		duk_push_null(ctx);
 	} else {
 		duk_push_lstring(ctx, dom_string_data(attr_value),
-				 dom_string_length(attr_value));
+				 dom_string_byte_length(attr_value));
 		dom_string_unref(attr_value);
 	}
 	return 1;
@@ -368,7 +370,7 @@ getter Element::className ()
 		duk_push_lstring(ctx, "", 0);
 	} else {
 		duk_push_lstring(ctx, dom_string_data(classstr),
-				 dom_string_length(classstr));
+				 dom_string_byte_length(classstr));
 		dom_string_unref(classstr);
 	}
 	return 1;
@@ -571,5 +573,76 @@ getter Element::attributes()
 		duk_dup(ctx, -1);
 		duk_put_prop_string(ctx, 0, MAGIC(attributes));
 	}
+	return 1;
+%}
+
+getter Element::namespaceURI()
+%{
+	dom_exception exc;
+	dom_string *ns = NULL;
+	exc = dom_node_get_namespace(priv->parent.node, &ns);
+	if (exc != DOM_NO_ERR) return 0;
+	if (ns == NULL) {
+		/* elements of an HTML document made without one */
+		duk_push_string(ctx, "http://www.w3.org/1999/xhtml");
+		return 1;
+	}
+	duk_push_lstring(ctx, dom_string_data(ns), dom_string_byte_length(ns));
+	dom_string_unref(ns);
+	return 1;
+%}
+
+getter Element::prefix()
+%{
+	dom_exception exc;
+	dom_string *p = NULL;
+	exc = dom_node_get_prefix(priv->parent.node, &p);
+	if (exc != DOM_NO_ERR || p == NULL) {
+		duk_push_null(ctx);
+		return 1;
+	}
+	duk_push_lstring(ctx, dom_string_data(p), dom_string_byte_length(p));
+	dom_string_unref(p);
+	return 1;
+%}
+
+getter Element::localName()
+%{
+	dom_exception exc;
+	dom_string *n = NULL, *ns = NULL;
+	bool html;
+	exc = dom_node_get_local_name(priv->parent.node, &n);
+	if (exc != DOM_NO_ERR || n == NULL) return 0;
+	exc = dom_node_get_namespace(priv->parent.node, &ns);
+	html = (exc != DOM_NO_ERR || ns == NULL ||
+		dom_string_isequal(ns, corestring_dom_html_namespace));
+	if (ns != NULL) dom_string_unref(ns);
+	{
+		/* HTML names are stored upper case */
+		size_t i, len = dom_string_byte_length(n);
+		char *buf = malloc(len + 1);
+		if (buf == NULL) {
+			dom_string_unref(n);
+			return 0;
+		}
+		memcpy(buf, dom_string_data(n), len);
+		for (i = 0; html && i < len; i++)
+			if (buf[i] >= 'A' && buf[i] <= 'Z')
+				buf[i] += 'a' - 'A';
+		duk_push_lstring(ctx, buf, len);
+		free(buf);
+	}
+	dom_string_unref(n);
+	return 1;
+%}
+
+getter Element::tagName()
+%{
+	dom_exception exc;
+	dom_string *n = NULL;
+	exc = dom_node_get_node_name(priv->parent.node, &n);
+	if (exc != DOM_NO_ERR || n == NULL) return 0;
+	duk_push_lstring(ctx, dom_string_data(n), dom_string_byte_length(n));
+	dom_string_unref(n);
 	return 1;
 %}

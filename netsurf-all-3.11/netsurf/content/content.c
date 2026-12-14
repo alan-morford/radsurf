@@ -23,6 +23,7 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <nsutils/time.h>
 
@@ -235,7 +236,7 @@ content__init(struct content *c,
 	c->sub_status[0] = 0;
 	c->locked = false;
 	c->total_size = 0;
-	c->http_code = 0;
+	c->http_code = llcache != NULL ? llcache_handle_get_http_code(llcache) : 0;
 
 	c->textsearch.string = NULL;
 	c->textsearch.context = NULL;
@@ -587,7 +588,7 @@ content_scaled_redraw(struct hlcache_handle *h,
 	struct content *c = hlcache_handle_get_content(h);
 	struct redraw_context new_ctx = *ctx;
 	struct rect clip;
-	struct content_redraw_data data;
+	struct content_redraw_data data = { 0 };
 	bool plot_ok = true;
 
 	assert(c != NULL);
@@ -1205,6 +1206,14 @@ int content__get_available_width(struct content *c)
 }
 
 
+/* exported interface documented in netsurf/content.h */
+long content_get_http_code(hlcache_handle *h)
+{
+	struct content *c = hlcache_handle_get_content(h);
+	return c != NULL ? c->http_code : 0;
+}
+
+
 /* exported interface documented in content/content.h */
 const uint8_t *content_get_source_data(hlcache_handle *h, size_t *size)
 {
@@ -1373,6 +1382,9 @@ struct content *content_clone(struct content *c)
 	error = c->handler->clone(c, &nc);
 	if (error != NSERROR_OK)
 		return NULL;
+#ifdef __webos__
+	nc->locked = false;
+#endif
 
 	return nc;
 };
@@ -1437,6 +1449,13 @@ nserror content__clone(const struct content *c, struct content *nc)
 	memcpy(&(nc->sub_status), &(c->sub_status), 80);
 
 	nc->locked = c->locked;
+#ifdef __webos__
+	/* handlers replay conversion for READY/DONE sources, which needs
+	 * the content locked like a first conversion (content_clone unlocks
+	 * again if the handler did not) */
+	if (c->status == CONTENT_STATUS_READY || c->status == CONTENT_STATUS_DONE)
+		nc->locked = true;
+#endif
 	nc->total_size = c->total_size;
 	nc->http_code = c->http_code;
 

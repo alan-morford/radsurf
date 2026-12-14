@@ -27,8 +27,12 @@
  */
 
 #include <string.h>
+#include <strings.h>
+#include <stdlib.h>
 #include <stdbool.h>
 #include <dom/dom.h>
+#include <stdio.h>
+#include <nsutils/base64.h>
 
 #include "utils/nsoption.h"
 #include "utils/corestrings.h"
@@ -49,6 +53,7 @@
 #include "html/box.h"
 #include "html/box_manipulate.h"
 #include "html/box_construct.h"
+#include "css/select.h"
 #include "html/box_special.h"
 #include "html/box_textarea.h"
 #include "html/form_internal.h"
@@ -1059,6 +1064,25 @@ box_iframe(dom_node *n,
 	if (url == NULL)
 		return true;
 
+	/* src="javascript:..." (widget scripts write the frame's document
+	 * themselves): the frame is about:blank, not a failed fetch */
+	{
+		lwc_string *scheme = nsurl_get_component(url, NSURL_SCHEME);
+		bool is_js = false;
+		if (scheme != NULL) {
+			(void) lwc_string_caseless_isequal(scheme,
+					corestring_lwc_javascript, &is_js);
+			lwc_string_unref(scheme);
+		}
+		if (is_js) {
+			nsurl *blank = NULL;
+			nsurl_unref(url);
+			if (nsurl_create("about:blank", &blank) != NSERROR_OK)
+				return true;
+			url = blank;
+		}
+	}
+
 	/* don't include ourself */
 	if (nsurl_compare(content->base_url, url, NSURL_COMPLETE)) {
 		nsurl_unref(url);
@@ -1145,6 +1169,240 @@ box_iframe(dom_node *n,
 }
 
 
+#ifdef __webos__
+/*
+ * Responsive and lazy-loaded image source selection.
+ *
+ * Without JavaScript many sites never fill in src: the real image is in
+ * srcset, a <picture> <source>, or a lazy-load data-* attribute.  Pick
+ * the candidate best suited to the TouchPad's 1024px screen.
+ */
+#define IMGSRC_TARGET_W 800
+
+static char *imgsrc_attr(dom_node *n, const char *name)
+{
+	dom_string *nm = NULL, *v = NULL;
+	char *r = NULL;
+
+	if (dom_string_create((const uint8_t *)name, strlen(name), &nm) !=
+	    DOM_NO_ERR)
+		return NULL;
+	if (dom_element_get_attribute(n, nm, &v) == DOM_NO_ERR && v != NULL) {
+		size_t l = dom_string_byte_length(v);
+		const char *d = dom_string_data(v);
+		while (l > 0 && ascii_is_space(*d)) { d++; l--; }
+		while (l > 0 && ascii_is_space(d[l - 1])) l--;
+		if (l > 0)
+			r = strndup(d, l);
+		dom_string_unref(v);
+	}
+	dom_string_unref(nm);
+	return r;
+}
+
+static bool imgsrc_is_tag(dom_node *n, const char *tag)
+{
+	dom_string *name = NULL;
+	bool r = false;
+	dom_node_type t;
+
+	if (dom_node_get_node_type(n, &t) != DOM_NO_ERR ||
+	    t != DOM_ELEMENT_NODE)
+		return false;
+	if (dom_node_get_node_name(n, &name) == DOM_NO_ERR && name != NULL) {
+		r = strcasecmp(dom_string_data(name), tag) == 0;
+		dom_string_unref(name);
+	}
+	return r;
+}
+
+/* placeholder src values that lazy loaders swap out */
+static bool imgsrc_placeholder(const char *src)
+{
+	if (src == NULL)
+		return true;
+	if (strncasecmp(src, "data:", 5) == 0)
+		return true;
+	if (strstr(src, "placeholder") || strstr(src, "blank.gif") ||
+	    strstr(src, "spacer.gif") || strstr(src, "transparent.gif") ||
+	    strstr(src, "lazy"))
+		return true;
+	return false;
+}
+
+/* choose one URL from a srcset; returns malloced string */
+static char *imgsrc_pick(const char *srcset, int target_w)
+{
+	const char *p = srcset;
+	char *best = NULL;
+	double best_v = 0;
+	bool best_w = false, best_ok = false;
+
+	while (*p) {
+		const char *us, *ue, *ds, *de;
+		double v = 0;
+		bool is_w = false, ok;
+
+		while (*p && (ascii_is_space(*p) || *p == ',')) p++;
+		if (!*p) break;
+		us = p;
+		while (*p && !ascii_is_space(*p)) p++;
+		ue = p;
+		/* a URL may itself end with a comma if no descriptor */
+		if (ue > us && ue[-1] == ',') ue--;
+		while (*p && ascii_is_space(*p)) p++;
+		ds = p;
+		while (*p && *p != ',') p++;
+		de = p;
+		if (de > ds) {
+			char d[32];
+			size_t l = de - ds;
+			if (l >= sizeof(d)) l = sizeof(d) - 1;
+			memcpy(d, ds, l); d[l] = 0;
+			v = strtod(d, NULL);
+			is_w = strchr(d, 'w') != NULL;
+		}
+		if (v <= 0) v = 1;   /* no descriptor = 1x */
+
+		/* prefer: smallest candidate >= target; else the largest */
+		if (is_w)
+			ok = v >= target_w;
+		else
+			ok = v >= 1;
+		if (best == NULL ||
+		    (ok && (!best_ok || v < best_v)) ||
+		    (!ok && !best_ok && v > best_v)) {
+			free(best);
+			best = strndup(us, ue - us);
+			best_v = v; best_w = is_w; best_ok = ok;
+		}
+	}
+	(void)best_w;
+	return best;
+}
+
+static bool imgsrc_type_ok(const char *type)
+{
+	static const char *ok[] = { "image/webp", "image/jpeg", "image/jpg",
+		"image/png", "image/gif", "image/svg+xml", "image/bmp",
+		"image/x-icon", NULL };
+	int i;
+	if (type == NULL)
+		return true;
+	for (i = 0; ok[i]; i++)
+		if (strcasecmp(type, ok[i]) == 0)
+			return true;
+	return false;
+}
+
+/* tiny media query check for a 1024x768 light-mode landscape screen */
+static bool imgsrc_media_ok(const char *media)
+{
+	const char *p;
+	if (media == NULL)
+		return true;
+	if (strstr(media, "dark") || strstr(media, "portrait") ||
+	    strstr(media, "print"))
+		return false;
+	if ((p = strstr(media, "min-width")) != NULL) {
+		p = strchr(p, ':');
+		if (p && strtod(p + 1, NULL) > 1024) return false;
+	}
+	if ((p = strstr(media, "max-width")) != NULL) {
+		p = strchr(p, ':');
+		if (p && strtod(p + 1, NULL) < 1024) return false;
+	}
+	return true;
+}
+
+/**
+ * Work out the URL to fetch for an img element.
+ * \return malloced URL string or NULL
+ */
+char *html_image_source(dom_node *img)
+{
+	char *src = imgsrc_attr(img, "src");
+	char *set, *r = NULL, *w;
+	int target = IMGSRC_TARGET_W;
+	dom_node *parent = NULL;
+
+	w = imgsrc_attr(img, "width");
+	if (w != NULL) {
+		int iw = atoi(w);
+		if (iw > 0 && strchr(w, '%') == NULL)
+			target = iw > 1024 ? 1024 : iw;
+		free(w);
+	}
+
+	/* <picture><source srcset media type> ... <img></picture> */
+	if (dom_node_get_parent_node(img, &parent) == DOM_NO_ERR &&
+	    parent != NULL) {
+		if (imgsrc_is_tag(parent, "picture")) {
+			dom_node *c = NULL, *next;
+			dom_node_get_first_child(parent, &c);
+			while (c != NULL && r == NULL) {
+				if (c == img) {
+					dom_node_unref(c);
+					c = NULL;
+					break;
+				}
+				if (imgsrc_is_tag(c, "source")) {
+					char *t = imgsrc_attr(c, "type");
+					char *m = imgsrc_attr(c, "media");
+					if (imgsrc_type_ok(t) && imgsrc_media_ok(m)) {
+						set = imgsrc_attr(c, "data-srcset");
+						if (set == NULL)
+							set = imgsrc_attr(c, "srcset");
+						if (set != NULL)
+							r = imgsrc_pick(set, target);
+						free(set);
+					}
+					free(t); free(m);
+				}
+				next = NULL;
+				dom_node_get_next_sibling(c, &next);
+				dom_node_unref(c);
+				c = next;
+			}
+			if (c != NULL)
+				dom_node_unref(c);
+		}
+		dom_node_unref(parent);
+	}
+
+	if (r == NULL) {
+		set = imgsrc_attr(img, "data-srcset");
+		if (set == NULL)
+			set = imgsrc_attr(img, "data-lazy-srcset");
+		if (set == NULL)
+			set = imgsrc_attr(img, "srcset");
+		if (set != NULL)
+			r = imgsrc_pick(set, target);
+		free(set);
+		if (r != NULL && strncasecmp(r, "data:", 5) == 0) {
+			free(r);
+			r = NULL;
+		}
+	}
+
+	if (r == NULL && imgsrc_placeholder(src)) {
+		static const char *lazy[] = { "data-src", "data-lazy-src",
+			"data-original", "data-lazy", "data-url",
+			"data-hi-res-src", "data-default-src", NULL };
+		int i;
+		for (i = 0; lazy[i] && r == NULL; i++)
+			r = imgsrc_attr(img, lazy[i]);
+	}
+
+	if (r == NULL)
+		r = src;
+	else
+		free(src);
+	return r;
+}
+#endif
+
+
 /**
  * Embedded image [13.2].
  */
@@ -1193,9 +1451,21 @@ box_image(dom_node *n,
 		box->usemap++;
 
 	/* get image URL */
+#ifdef __webos__
+	{
+		char *isrc = html_image_source(n);
+		if (isrc == NULL)
+			return true;
+		err = dom_string_create((const uint8_t *)isrc, strlen(isrc), &s);
+		free(isrc);
+		if (err != DOM_NO_ERR)
+			return false;
+	}
+#else
 	err = dom_element_get_attribute(n, corestring_dom_src, &s);
 	if (err != DOM_NO_ERR || s == NULL)
 		return true;
+#endif
 
 	if (box_extract_link(content, s, content->base_url, &url) == false) {
 		dom_string_unref(s);
@@ -1227,6 +1497,666 @@ box_image(dom_node *n,
 	return ok;
 }
 
+
+
+/**
+ * Inline <svg> [SVG in HTML].
+ *
+ * The subtree is serialised to an SVG document and shown as an image
+ * (libsvgtiny), the same as <img src="data:image/svg+xml,...">.  Equal
+ * icons give equal URLs, so the image cache shares them.  libsvgtiny has
+ * no currentColor or <use>: currentColor becomes the element's colour and
+ * <use href="#id"> is replaced by a copy of what it points at.
+ */
+#define SVG_MAX_SOURCE (192 * 1024)
+#define SVG_MAX_DEPTH 64
+#define SVG_MAX_USE 6
+
+struct svgbuf {
+	char *d;
+	size_t len, cap;
+	bool fail;
+	char colour[8];
+	int uses;
+	html_content *c;
+	const css_computed_style *root_style;
+	const css_computed_style *cur;	/* style of the element written */
+};
+
+static void svgbuf_add(struct svgbuf *b, const char *s, size_t n)
+{
+	if (b->fail)
+		return;
+	if (b->len + n + 1 > b->cap) {
+		size_t cap = b->cap ? b->cap * 2 : 1024;
+		char *d;
+		while (cap < b->len + n + 1)
+			cap *= 2;
+		if (cap > SVG_MAX_SOURCE) {
+			b->fail = true;
+			return;
+		}
+		d = realloc(b->d, cap);
+		if (d == NULL) {
+			b->fail = true;
+			return;
+		}
+		b->d = d;
+		b->cap = cap;
+	}
+	memcpy(b->d + b->len, s, n);
+	b->len += n;
+	b->d[b->len] = '\0';
+}
+
+static void svgbuf_str(struct svgbuf *b, const char *s)
+{
+	svgbuf_add(b, s, strlen(s));
+}
+
+struct svg_var_find {
+	const char *name;
+	size_t nlen;
+	char val[64];
+	bool found;
+};
+
+static void svg_var_cb(void *pw, const char *name, size_t nlen,
+		const char *value, size_t vlen)
+{
+	struct svg_var_find *f = pw;
+	if (f->found || nlen != f->nlen || memcmp(name, f->name, nlen) != 0)
+		return;
+	while (vlen > 0 && (*value == ' ' || *value == '\t')) {
+		value++;
+		vlen--;
+	}
+	while (vlen > 0 && (value[vlen - 1] == ' ' || value[vlen - 1] == '\t'))
+		vlen--;
+	if (vlen >= sizeof f->val)
+		return;
+	memcpy(f->val, value, vlen);
+	f->val[vlen] = '\0';
+	f->found = true;
+}
+
+/**
+ * var(--name[, fallback]) in an attribute (fill="var(--x)", which
+ * browsers resolve): its value from the element's custom properties.
+ * Returns the length of the var() text at s, 0 if s is none.
+ */
+static size_t svg_var(struct svgbuf *b, const char *s, size_t n,
+		char *out, size_t outlen, int depth)
+{
+	struct svg_var_find f;
+	size_t i, open = 1, nend, fb = 0;
+
+	if (n < 6 || strncmp(s, "var(", 4) != 0)
+		return 0;
+	for (i = 4; i < n && open > 0; i++) {
+		if (s[i] == '(')
+			open++;
+		else if (s[i] == ')')
+			open--;
+		else if (s[i] == ',' && open == 1 && fb == 0)
+			fb = i;
+	}
+	if (open != 0)
+		return 0;
+	/* i: just past the closing bracket */
+	f.name = s + 4;
+	while (f.name < s + i && *f.name == ' ')
+		f.name++;
+	nend = (fb != 0 ? fb : i - 1);
+	while (nend > (size_t) (f.name - s) && s[nend - 1] == ' ')
+		nend--;
+	f.nlen = nend - (f.name - s);
+	f.found = false;
+	out[0] = '\0';
+	if (b->cur != NULL && f.nlen > 2)
+		css_computed_custom_properties(b->cur, svg_var_cb, &f);
+	if (f.found) {
+		if (depth < 4 && svg_var(b, f.val, strlen(f.val), out, outlen,
+				depth + 1) == strlen(f.val))
+			return i;
+		snprintf(out, outlen, "%s", f.val);
+	} else if (fb != 0) {
+		const char *v = s + fb + 1;
+		size_t vl = i - 1 - (fb + 1);
+		while (vl > 0 && *v == ' ') {
+			v++;
+			vl--;
+		}
+		if (depth < 4 && svg_var(b, v, vl, out, outlen, depth + 1) == vl)
+			return i;
+		snprintf(out, outlen, "%.*s", (int) vl, v);
+	}
+	/* unresolved: an empty value, as a browser would make it invalid */
+	return i;
+}
+
+/* XML-escape s; in attribute values, currentColor becomes the colour */
+static void svgbuf_esc(struct svgbuf *b, const char *s, size_t n, bool attr)
+{
+	size_t i, st = 0;
+	char vbuf[64];
+
+	for (i = 0; i < n; i++) {
+		const char *r = NULL;
+		size_t skip = 1;
+		switch (s[i]) {
+		case '&': r = "&amp;"; break;
+		case '<': r = "&lt;"; break;
+		case '>': r = "&gt;"; break;
+		case '"': r = attr ? "&quot;" : NULL; break;
+		case 'v':
+			if (attr && (skip = svg_var(b, s + i, n - i, vbuf,
+					sizeof vbuf, 0)) > 0) {
+				if (strncasecmp(vbuf, "currentcolor", 12) == 0)
+					r = b->colour;
+				else if (strpbrk(vbuf, "\"<>&") != NULL)
+					r = "";
+				else
+					r = vbuf;
+			} else {
+				skip = 1;
+			}
+			break;
+		case 'c': case 'C':
+			if (attr && n - i >= 12 &&
+			    strncasecmp(s + i, "currentcolor", 12) == 0) {
+				r = b->colour;
+				skip = 12;
+			}
+			break;
+		default: break;
+		}
+		if (r != NULL) {
+			svgbuf_add(b, s + st, i - st);
+			svgbuf_str(b, r);
+			st = i + skip;
+			i += skip - 1;
+		}
+	}
+	svgbuf_add(b, s + st, n - st);
+}
+
+static bool svg_name_is(dom_string *n, const char *want)
+{
+	return n != NULL && strcmp(dom_string_data(n), want) == 0;
+}
+
+static dom_string *svg_attr(dom_node *n, const char *name)
+{
+	dom_string *k, *v = NULL;
+	if (dom_string_create((const uint8_t *) name, strlen(name), &k) !=
+			DOM_NO_ERR)
+		return NULL;
+	if (dom_element_get_attribute(n, k, &v) != DOM_NO_ERR)
+		v = NULL;
+	dom_string_unref(k);
+	return v;
+}
+
+/* a length attribute in user units (a plain number or px), else 0 */
+static float svg_len(dom_string *v)
+{
+	char *end;
+	float f;
+	if (v == NULL)
+		return 0;
+	f = strtof(dom_string_data(v), &end);
+	while (*end == ' ')
+		end++;
+	if (f <= 0 || !(*end == '\0' || strcmp(end, "px") == 0))
+		return 0;
+	return f;
+}
+
+static bool svg_viewbox(dom_node *n, float vb[4])
+{
+	dom_string *v = svg_attr(n, "viewBox");
+	const char *p;
+	char *end;
+	int i;
+	if (v == NULL)
+		return false;
+	p = dom_string_data(v);
+	for (i = 0; i < 4; i++) {
+		while (*p == ' ' || *p == ',' || *p == '\t' || *p == '\n')
+			p++;
+		vb[i] = strtof(p, &end);
+		if (end == p)
+			break;
+		p = end;
+	}
+	dom_string_unref(v);
+	return i == 4 && vb[2] > 0 && vb[3] > 0;
+}
+
+static void svg_serialise(struct svgbuf *b, dom_node *n, int depth,
+		bool root, float rw, float rh, const css_computed_style *pst,
+		const css_computed_style *own);
+
+static void svg_children(struct svgbuf *b, dom_node *n, int depth,
+		const css_computed_style *pst)
+{
+	dom_node *c = NULL, *next;
+	if (dom_node_get_first_child(n, &c) != DOM_NO_ERR)
+		return;
+	while (c != NULL && !b->fail) {
+		svg_serialise(b, c, depth + 1, false, 0, 0, pst, NULL);
+		if (dom_node_get_next_sibling(c, &next) != DOM_NO_ERR)
+			next = NULL;
+		dom_node_unref(c);
+		c = next;
+	}
+	if (c != NULL)
+		dom_node_unref(c);
+}
+
+/* the attributes of n, except those in skip (NULL-terminated) */
+static void svg_attrs(struct svgbuf *b, dom_node *n, const char **skip)
+{
+	dom_namednodemap *m = NULL;
+	dom_ulong len = 0, i;
+
+	if (dom_node_get_attributes(n, &m) != DOM_NO_ERR || m == NULL)
+		return;
+	dom_namednodemap_get_length(m, &len);
+	for (i = 0; i < len && !b->fail; i++) {
+		dom_node *a = NULL;
+		dom_string *k = NULL, *v = NULL;
+		const char **sk;
+		bool drop = false;
+
+		if (dom_namednodemap_item(m, i, &a) != DOM_NO_ERR || a == NULL)
+			continue;
+		dom_attr_get_name((dom_attr *) a, &k);
+		dom_attr_get_value((dom_attr *) a, &v);
+		if (k == NULL || v == NULL ||
+		    strncmp(dom_string_data(k), "xmlns", 5) == 0 ||
+		    strncasecmp(dom_string_data(k), "on", 2) == 0)
+			drop = true;
+		for (sk = skip; !drop && sk && *sk; sk++)
+			if (strcmp(dom_string_data(k), *sk) == 0)
+				drop = true;
+		if (!drop) {
+			svgbuf_str(b, " ");
+			svgbuf_add(b, dom_string_data(k), dom_string_length(k));
+			svgbuf_str(b, "=\"");
+			svgbuf_esc(b, dom_string_data(v), dom_string_length(v),
+					true);
+			svgbuf_str(b, "\"");
+		}
+		if (k) dom_string_unref(k);
+		if (v) dom_string_unref(v);
+		dom_node_unref(a);
+	}
+	dom_namednodemap_unref(m);
+}
+
+static void svg_hex(char out[8], css_color col)
+{
+	snprintf(out, 8, "#%06x", (unsigned) (col & 0xffffff));
+}
+
+static bool svg_has_attr(dom_node *n, const char *name)
+{
+	dom_string *v = svg_attr(n, name);
+	if (v == NULL)
+		return false;
+	dom_string_unref(v);
+	return true;
+}
+
+/* CSS fill / stroke for an element of the <svg>: written as attributes
+ * where a rule sets them (CSS beats presentation attributes), or on the
+ * root where it inherits a value from the page and has no attribute */
+static int svg_paint(struct svgbuf *b, dom_node *n,
+		const css_computed_style *st, const css_computed_style *pst,
+		bool root, const char **skip, int nskip)
+{
+	static const char *names[2] = { "fill", "stroke" };
+	int k;
+
+	for (k = 0; k < 2; k++) {
+		css_color col = 0, pcol = 0;
+		uint8_t t, pt = 0;
+		bool differs;
+		char v[8];
+		const char *val;
+
+		t = k == 0 ? css_computed_fill(st, &col) :
+				css_computed_stroke(st, &col);
+		if (t == CSS_FILL_INHERIT || (t == CSS_FILL_COLOR && col == 0))
+			continue;	/* never set */
+		if (pst != NULL)
+			pt = k == 0 ? css_computed_fill(pst, &pcol) :
+					css_computed_stroke(pst, &pcol);
+		differs = pst == NULL || t != pt ||
+				(t == CSS_FILL_COLOR && col != pcol);
+		if (!differs && !(root && !svg_has_attr(n, names[k])))
+			continue;
+		if (t == CSS_FILL_NONE) {
+			val = "none";
+		} else if (t == CSS_FILL_CURRENT_COLOR) {
+			css_color cc = 0;
+			css_computed_color(st, &cc);
+			svg_hex(v, cc);
+			val = v;
+		} else {
+			svg_hex(v, col);
+			val = v;
+		}
+		svgbuf_str(b, " ");
+		svgbuf_str(b, names[k]);
+		svgbuf_str(b, "=\"");
+		svgbuf_str(b, val);
+		svgbuf_str(b, "\"");
+		skip[nskip++] = names[k];
+	}
+	skip[nskip] = NULL;
+	return nskip;
+}
+
+/* <use href="#id" x y width height> -> <g transform> + a copy */
+static void svg_use(struct svgbuf *b, dom_node *n, int depth,
+		const css_computed_style *pst)
+{
+	static const char *skip[] = { "href", "xlink:href", "x", "y",
+		"width", "height", "transform", NULL };
+	dom_string *href = svg_attr(n, "href"), *id = NULL, *t;
+	dom_document *doc = NULL;
+	dom_element *ref = NULL;
+	dom_string *rname = NULL;
+	char tr[128];
+	float x = 0, y = 0;
+
+	if (href == NULL)
+		href = svg_attr(n, "xlink:href");
+	if (href == NULL) {
+		dom_string *k;
+		if (dom_string_create((const uint8_t *) "href", 4, &k) ==
+				DOM_NO_ERR) {
+			if (dom_element_get_attribute_ns(n,
+					dom_namespaces[DOM_NAMESPACE_XLINK],
+					k, &href) != DOM_NO_ERR)
+				href = NULL;
+			dom_string_unref(k);
+		}
+	}
+	if (href == NULL || dom_string_data(href)[0] != '#' ||
+	    b->uses >= SVG_MAX_USE * 64) {
+		if (href) dom_string_unref(href);
+		return;
+	}
+	b->uses++;
+	if (dom_string_create((const uint8_t *) dom_string_data(href) + 1,
+			dom_string_length(href) - 1, &id) == DOM_NO_ERR &&
+	    dom_node_get_owner_document(n, &doc) == DOM_NO_ERR && doc) {
+		dom_document_get_element_by_id(doc, id, &ref);
+	}
+	dom_string_unref(href);
+	if (id) dom_string_unref(id);
+	if (doc) dom_node_unref(doc);
+	if (ref == NULL)
+		return;
+
+	if ((t = svg_attr(n, "x")) != NULL) {
+		x = strtof(dom_string_data(t), NULL); dom_string_unref(t);
+	}
+	if ((t = svg_attr(n, "y")) != NULL) {
+		y = strtof(dom_string_data(t), NULL); dom_string_unref(t);
+	}
+	svgbuf_str(b, "<g");
+	svg_attrs(b, n, skip);
+	snprintf(tr, sizeof tr, " transform=\"translate(%g %g)", x, y);
+	svgbuf_str(b, tr);
+	if ((t = svg_attr(n, "transform")) != NULL) {
+		svgbuf_str(b, " ");
+		svgbuf_esc(b, dom_string_data(t), dom_string_length(t), true);
+		dom_string_unref(t);
+	}
+	dom_node_get_local_name(ref, &rname);
+	if (svg_name_is(rname, "symbol") || svg_name_is(rname, "svg")) {
+		/* a symbol's viewBox is mapped onto the use's size */
+		float vb[4], w = 0, h = 0;
+		if (svg_viewbox((dom_node *) ref, vb)) {
+			if ((t = svg_attr(n, "width")) != NULL) {
+				w = svg_len(t); dom_string_unref(t);
+			}
+			if ((t = svg_attr(n, "height")) != NULL) {
+				h = svg_len(t); dom_string_unref(t);
+			}
+			if (w <= 0) w = vb[2];
+			if (h <= 0) h = vb[3];
+			snprintf(tr, sizeof tr,
+				" scale(%g %g) translate(%g %g)",
+				w / vb[2], h / vb[3], -vb[0], -vb[1]);
+			svgbuf_str(b, tr);
+		}
+		svgbuf_str(b, "\">");
+		svg_children(b, (dom_node *) ref, depth + SVG_MAX_DEPTH / 8, pst);
+	} else {
+		svgbuf_str(b, "\">");
+		svg_serialise(b, (dom_node *) ref, depth + SVG_MAX_DEPTH / 8,
+				false, 0, 0, pst, NULL);
+	}
+	svgbuf_str(b, "</g>");
+	if (rname) dom_string_unref(rname);
+	dom_node_unref(ref);
+}
+
+static void svg_serialise(struct svgbuf *b, dom_node *n, int depth,
+		bool root, float rw, float rh, const css_computed_style *pst,
+		const css_computed_style *own)
+{
+	dom_node_type type;
+	dom_string *name = NULL;
+
+	if (b->fail || depth > SVG_MAX_DEPTH)
+		return;
+	if (dom_node_get_node_type(n, &type) != DOM_NO_ERR)
+		return;
+	if (type == DOM_TEXT_NODE || type == DOM_CDATA_SECTION_NODE) {
+		dom_string *t = NULL;
+		if (dom_characterdata_get_data(n, &t) == DOM_NO_ERR && t) {
+			svgbuf_esc(b, dom_string_data(t), dom_string_length(t),
+					false);
+			dom_string_unref(t);
+		}
+		return;
+	}
+	if (type != DOM_ELEMENT_NODE)
+		return;
+	if (dom_node_get_local_name(n, &name) != DOM_NO_ERR || name == NULL)
+		return;
+	if (svg_name_is(name, "use")) {
+		svg_use(b, n, depth, pst);
+	} else if (!svg_name_is(name, "script") &&
+		   !svg_name_is(name, "foreignObject") &&
+		   !svg_name_is(name, "title") &&
+		   !svg_name_is(name, "desc")) {
+		const char *skip[8];
+		int nskip = 0;
+		css_select_results *res = NULL;
+		const css_computed_style *st = own;
+		char saved[8];
+
+		if (st == NULL && b->c != NULL && pst != NULL) {
+			/* <use> copies select a node again: drop its old
+			 * selection data first (libcss sets it once) */
+			nscss_node_data_restore(n, NULL);
+			res = box_get_style(b->c, pst, b->root_style, n);
+			if (res != NULL)
+				st = res->styles[CSS_PSEUDO_ELEMENT_NONE];
+		}
+		memcpy(saved, b->colour, sizeof saved);
+		if (st != NULL) {
+			css_color cc = 0;
+			css_computed_color(st, &cc);
+			svg_hex(b->colour, cc);
+		}
+		if (root) {
+			skip[nskip++] = "width";
+			skip[nskip++] = "height";
+		}
+		skip[nskip] = NULL;
+		svgbuf_str(b, "<");
+		svgbuf_add(b, dom_string_data(name), dom_string_length(name));
+		if (root) {
+			char wh[160];
+			svgbuf_str(b, " xmlns=\"http://www.w3.org/2000/svg\""
+				" xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
+			snprintf(wh, sizeof wh,
+				" width=\"%g\" height=\"%g\"", rw, rh);
+			svgbuf_str(b, wh);
+		}
+		if (st != NULL)
+			nskip = svg_paint(b, n, st, pst, root, skip, nskip);
+		{
+			const css_computed_style *oc = b->cur;
+			b->cur = st != NULL ? st : pst;
+			svg_attrs(b, n, skip);
+			b->cur = oc;
+		}
+		svgbuf_str(b, ">");
+		svg_children(b, n, depth, st != NULL ? st : pst);
+		svgbuf_str(b, "</");
+		svgbuf_add(b, dom_string_data(name), dom_string_length(name));
+		svgbuf_str(b, ">");
+		memcpy(b->colour, saved, sizeof saved);
+		if (res != NULL)
+			css_select_results_destroy(res);
+	}
+	dom_string_unref(name);
+}
+
+static bool
+box_svg(dom_node *n,
+	html_content *content,
+	struct box *box,
+	bool *convert_children)
+{
+	struct svgbuf b;
+	css_color col = 0xff000000;
+	float vb[4], w, h;
+	bool hasvb;
+	dom_string *t;
+	uint8_t *enc = NULL;
+	size_t enclen = 0;
+	char *src;
+	nsurl *url = NULL;
+	bool ok = true;
+	enum css_width_e wtype;
+	enum css_height_e htype;
+	css_fixed value = 0;
+	css_unit wunit = CSS_UNIT_PX, hunit = CSS_UNIT_PX;
+
+	/* the subtree is the image: never boxes for <path> and the like */
+	*convert_children = false;
+
+	if (box->style == NULL || ns_computed_display(box->style,
+			box_is_root(n)) == CSS_DISPLAY_NONE)
+		return true;
+	if (nsoption_bool(foreground_images) == false)
+		return true;
+
+	memset(&b, 0, sizeof b);
+	css_computed_color(box->style, &col);
+	snprintf(b.colour, sizeof b.colour, "#%06x",
+			(unsigned) (col & 0xffffff));
+
+	/* intrinsic size: the CSS size in px (CSS beats the presentation
+	 * attributes), then the width/height attributes, then the viewBox,
+	 * then 300x150 */
+	w = h = 0;
+	wtype = css_computed_width(box->style, &value, &wunit);
+	if (wtype == CSS_WIDTH_SET && wunit == CSS_UNIT_PX)
+		w = FIXTOFLT(value);
+	htype = css_computed_height(box->style, &value, &hunit);
+	if (htype == CSS_HEIGHT_SET && hunit == CSS_UNIT_PX)
+		h = FIXTOFLT(value);
+	if (w <= 0) {
+		t = svg_attr(n, "width");
+		w = svg_len(t);
+		if (t) dom_string_unref(t);
+	}
+	if (h <= 0) {
+		t = svg_attr(n, "height");
+		h = svg_len(t);
+		if (t) dom_string_unref(t);
+	}
+	hasvb = svg_viewbox(n, vb);
+	if (w <= 0 && h <= 0 && hasvb) {
+		w = vb[2];
+		h = vb[3];
+	}
+	if (w > 0 && h <= 0)
+		h = hasvb ? w * vb[3] / vb[2] : 150;
+	if (h > 0 && w <= 0)
+		w = hasvb ? h * vb[2] / vb[3] : 300;
+	if (w <= 0) w = 300;
+	if (h <= 0) h = 150;
+
+	b.c = content;
+	b.root_style = box->style;
+	{
+		/* the page's style around the <svg>: its parent's box */
+		const css_computed_style *pst = NULL;
+		dom_node *par = NULL;
+		struct box *pb = NULL;
+		if (dom_node_get_parent_node(n, &par) == DOM_NO_ERR &&
+		    par != NULL) {
+			if (dom_node_get_user_data(par,
+				corestring_dom___ns_key_box_node_data,
+				(void *) &pb) == DOM_NO_ERR && pb != NULL &&
+			    pb->node == par)
+				pst = pb->style;
+			dom_node_unref(par);
+		}
+		svg_serialise(&b, n, 0, true, w, h, pst, box->style);
+	}
+	if (b.fail || b.d == NULL) {
+		free(b.d);
+		return true;
+	}
+
+	if (nsu_base64_encode_alloc((const uint8_t *) b.d, b.len,
+			&enc, &enclen) != NSUERROR_OK) {
+		free(b.d);
+		return true;
+	}
+	free(b.d);
+	src = malloc(enclen + 32);
+	if (src == NULL) {
+		free(enc);
+		return false;
+	}
+	memcpy(src, "data:image/svg+xml;base64,", 26);
+	memcpy(src + 26, enc, enclen);
+	src[26 + enclen] = '\0';
+	free(enc);
+
+	if (nsurl_create(src, &url) != NSERROR_OK)
+		url = NULL;
+	free(src);
+	if (url == NULL)
+		return true;
+
+	box->flags |= IS_REPLACED;
+	ok = html_fetch_object(content, url, box, image_types, false);
+	nsurl_unref(url);
+
+	wtype = css_computed_width(box->style, &value, &wunit);
+	htype = css_computed_height(box->style, &value, &hunit);
+	if (wtype == CSS_WIDTH_SET && wunit != CSS_UNIT_PCT &&
+	    htype == CSS_HEIGHT_SET && hunit != CSS_UNIT_PCT)
+		box->flags |= REPLACE_DIM;
+
+	return ok;
+}
 
 /**
  * Form control [17.4].
@@ -1393,6 +2323,9 @@ box_noscript(dom_node *n,
 	/* If scripting is enabled, do not display the contents of noscript */
 	if (content->enable_scripting) {
 		*convert_children = false;
+		/* display: none, as in browsers (an empty box still took a
+		 * place, e.g. as a flex item) */
+		box->type = BOX_NONE;
 	}
 
 	return true;
@@ -1417,6 +2350,16 @@ box_object(dom_node *n,
 	if (box->style && ns_computed_display(box->style,
 			box_is_root(n)) == CSS_DISPLAY_NONE)
 		return true;
+
+	/* its resource failed (network error, HTTP error status, unusable
+	 * type): render the fallback content (the children) instead */
+	{
+		void *failed = NULL;
+		if (dom_node_get_user_data(n,
+				corestring_dom___ns_key_object_fallback,
+				&failed) == DOM_NO_ERR && failed != NULL)
+			return true;
+	}
 
 	if (box_get_attribute(n, "usemap", content->bctx, &box->usemap) ==
 			false)
@@ -1860,6 +2803,27 @@ convert_special_elements(dom_node *node,
 	dom_exception exc;
 	dom_html_element_type tag_type;
 	bool res;
+
+	{
+		/* <svg> in the SVG namespace (other elements of it only get
+		 * here inside an <svg> whose children are not converted) */
+		dom_string *ns = NULL, *ln = NULL;
+		bool is_svg = false;
+		if (dom_node_get_namespace(node, &ns) == DOM_NO_ERR &&
+		    ns != NULL) {
+			if (dom_string_isequal(ns,
+				dom_namespaces[DOM_NAMESPACE_SVG]) &&
+			    dom_node_get_local_name(node, &ln) ==
+				DOM_NO_ERR && ln != NULL) {
+				is_svg = strcmp(dom_string_data(ln),
+						"svg") == 0;
+				dom_string_unref(ln);
+			}
+			dom_string_unref(ns);
+		}
+		if (is_svg)
+			return box_svg(node, content, box, convert_children);
+	}
 
 	exc = dom_html_element_get_tag_type(node, &tag_type);
 	if (exc != DOM_NO_ERR) {

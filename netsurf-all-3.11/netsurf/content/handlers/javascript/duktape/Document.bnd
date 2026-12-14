@@ -135,7 +135,7 @@ method Document::createElement()
 					     &newnode);
 	if (err != DOM_NO_ERR) {
 		dom_string_unref(text_str);
-		return 0; /* coerced to undefined */
+		return dukky_throw_dom(ctx, err);
 	}
 
 	dom_string_unref(text_str);
@@ -154,7 +154,7 @@ method Document::createElementNS()
 	duk_size_t text_len;
 	duk_size_t ns_len;
 	const char *ns = duk_safe_to_lstring(ctx, 0, &ns_len);
-	const char *text = duk_safe_to_lstring(ctx, 0, &text_len);
+	const char *text = duk_safe_to_lstring(ctx, 1, &text_len);
 	dom_string *text_str;
 	dom_string *ns_str;
 
@@ -174,7 +174,7 @@ method Document::createElementNS()
 	if (err != DOM_NO_ERR) {
 		dom_string_unref(ns_str);
 		dom_string_unref(text_str);
-		return 0; /* coerced to undefined */
+		return dukky_throw_dom(ctx, err);
 	}
 
 	dom_string_unref(text_str);
@@ -222,7 +222,10 @@ getter Document::head()
 
 	dom_nodelist_unref(nodes);
 
-	if (retnode == NULL) return 0; /* coerced to undefined */
+	if (retnode == NULL) {
+		duk_push_null(ctx);
+		return 1;
+	}
 
 	dukky_push_node(ctx, retnode);
 
@@ -260,7 +263,8 @@ getter Document::body()
 		return 1;
 	}
 
-	return 0; /* coerced to undefined */
+	duk_push_null(ctx);
+	return 1;
 %}
 
 getter Document::location()
@@ -305,6 +309,23 @@ method Document::getElementById()
 	return 0;
 %}
 
+getter Document::doctype()
+%{
+	dom_exception exc;
+	dom_document_type *dt = NULL;
+
+	exc = dom_document_get_doctype(((node_private_t *)priv)->node, &dt);
+	if (exc != DOM_NO_ERR)
+		return 0;
+	if (dt == NULL) {
+		duk_push_null(ctx);
+		return 1;
+	}
+	dukky_push_node(ctx, (dom_node *)dt);
+	dom_node_unref(dt);
+	return 1;
+%}
+
 getter Document::documentElement()
 %{
 	dom_exception exc;
@@ -317,7 +338,8 @@ getter Document::documentElement()
 	}
 
 	if (element == NULL) {
-		return 0;
+		duk_push_null(ctx);
+		return 1;
 	}
 
 	dukky_push_node(ctx, (dom_node *)element);

@@ -290,6 +290,58 @@ scrollbar_redraw(struct scrollbar *s,
 		return NSERROR_OK;
 	}
 
+#ifdef __webos__
+	/* touch: no arrows or well, just a thin rounded grey bar like the
+	 * webOS browser's scroll indicator, along the far edge */
+	{
+		int t = 5 * (scale > 0 ? scale : 1);
+		int g = 3 * (scale > 0 ? scale : 1);
+		int a0, a1;
+		plot_style_t thumb = {
+			.fill_type = PLOT_OP_TYPE_SOLID,
+			.fill_colour = 0x00979797,
+		};
+
+		if (t < 3)
+			t = 3;
+		if (s->bar_len >= s->length - 2 * SCROLLBAR_WIDTH)
+			return NSERROR_OK;	/* nothing to scroll */
+		a0 = bar_c0;
+		a1 = bar_c1 + 1;
+		if (s->horizontal) {
+			rect.y1 = area.y1 + 1 - g;
+			rect.y0 = rect.y1 - t;
+			rect.x0 = a0 + 1;
+			rect.x1 = a1 - 1;
+			res = ctx->plot->rectangle(ctx, &thumb, &rect);
+			if (res == NSERROR_OK && t > 2) {
+				rect.x0 = a0;
+				rect.x1 = a1;
+				rect.y0++;
+				rect.y1--;
+				res = ctx->plot->rectangle(ctx, &thumb, &rect);
+			}
+		} else {
+			rect.x1 = area.x1 + 1 - g;
+			rect.x0 = rect.x1 - t;
+			rect.y0 = a0 + 1;
+			rect.y1 = a1 - 1;
+			res = ctx->plot->rectangle(ctx, &thumb, &rect);
+			if (res == NSERROR_OK && t > 2) {
+				rect.y0 = a0;
+				rect.y1 = a1;
+				rect.x0++;
+				rect.x1--;
+				res = ctx->plot->rectangle(ctx, &thumb, &rect);
+			}
+		}
+		(void)v;
+		(void)arrow_fill_style;
+		(void)fg_fill_style;
+		return res;
+	}
+#endif
+
 	if (s->horizontal) {
 		/* scrollbar is horizontal */
 

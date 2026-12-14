@@ -357,4 +357,9 @@ dom_exception dom_element_named_parent_node(dom_element *element,
 dom_exception dom_element_parent_node(dom_element *element,
 		dom_element **parent);
 
+/* Number of live element class lists naming this class (compared without
+ * case).  0 is exact: no element anywhere has the class.  UINT32_MAX means
+ * unknown. */
+uint32_t dom_element_class_live_count(lwc_string *name);
+
 #endif

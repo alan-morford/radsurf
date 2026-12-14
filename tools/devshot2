@@ -1,0 +1,26 @@
+#!/bin/bash
+NSROOT=${NSROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}; case "$NSROOT" in */tests) NSROOT=${NSROOT%/tests};; esac; . "$NSROOT/scripts/settings.sh"
+# devshot2 <local.png> : composite system screenshot (status bar, HTML) with the plugin layer (fb1)
+S=${TMPDIR:-/tmp}/devshot2; mkdir -p $S
+"$NSROOT/tools/dev" 'luna-send -n 1 palm://com.palm.systemmanager/takeScreenShot "{\"file\":\"/media/internal/_sys.png\"}" </dev/null >/dev/null; dd if=/dev/fb1 of=/media/internal/_fb1.raw bs=4096 count=768 2>/dev/null'
+N="$NOVACOM"
+timeout 60 "$N" $NOVACOM_DEV get file:///media/internal/_sys.png > $S/_sys.png </dev/null
+timeout 120 "$N" $NOVACOM_DEV get file:///media/internal/_fb1.raw > $S/_fb1.raw </dev/null
+python3 - "$1" ${2:-28} <<PY
+import sys
+from PIL import Image
+sysimg=Image.open('$S/_sys.png').convert('RGB')
+d=open('$S/_fb1.raw','rb').read()
+fb=Image.frombytes('RGBA',(1024,768),d[:1024*768*4],'raw','BGRA')
+top=int(sys.argv[2])
+# fb1 alpha: transparent where HTML shows through
+out=sysimg.copy()
+# the plugin shows in the system shot when HTML is composited over it;
+# when it renders directly the shot is black there: use fb1 only there
+import numpy as np
+a=np.array(out); f=np.array(fb.convert('RGB'))
+blk=(a[top:,:,:].sum(axis=2)==0)
+a[top:,:,:][blk]=f[top:,:,:][blk]
+out=Image.fromarray(a)
+out.save(sys.argv[1])
+PY

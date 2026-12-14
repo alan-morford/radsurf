@@ -187,6 +187,7 @@ struct fbtk_widget_s {
 			int len; /* text length */
 			int width; /* text width in px */
 			int idx_offset; /* caret pos in pixels */
+			bool select_all; /* whole text selected, typing replaces */
 		} text;
 
 		/* application driven widget */

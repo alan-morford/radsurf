@@ -121,7 +121,18 @@ typedef struct plot_font_style {
 	plot_font_flags_t flags; /**< Font flags */
 	colour background; /**< Background colour to blend to, if appropriate */
 	colour foreground; /**< Colour of text */
+	/**
+	 * Size the text's layout was measured at, when it is drawn zoomed
+	 * (0: size). A plotter may place each glyph where the layout put it,
+	 * scaled, so zoomed words keep the spacing they were laid out with.
+	 */
+	plot_style_fixed layout_size;
+	/** PLOT_LAYOUT_KEY(layout_size, size) when layout_size is set (many
+	 * users fill this struct field by field, leaving it undefined) */
+	int layout_key;
 } plot_font_style_t;
+
+#define PLOT_LAYOUT_KEY(ls, s) ((int)(((unsigned)(ls) * 31u + (unsigned)(s)) ^ 0x6E534C53u))
 
 
 /* Darken a colour by taking seven eighths of each channel's intensity */

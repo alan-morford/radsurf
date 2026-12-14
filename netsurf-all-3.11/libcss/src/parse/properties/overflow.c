@@ -13,6 +13,25 @@
 #include "parse/properties/properties.h"
 #include "parse/properties/utils.h"
 
+static int overflow_value(css_language *c, const css_token *token)
+{
+	static const struct { int str; int val; } v[] = {
+		{ VISIBLE, OVERFLOW_VISIBLE }, { HIDDEN, OVERFLOW_HIDDEN },
+		{ CLIP, OVERFLOW_HIDDEN }, { SCROLL, OVERFLOW_SCROLL },
+		{ AUTO, OVERFLOW_AUTO },
+	};
+	size_t i;
+	bool match;
+
+	for (i = 0; i < sizeof(v) / sizeof(v[0]); i++) {
+		if (lwc_string_caseless_isequal(token->idata,
+				c->strings[v[i].str], &match) ==
+				lwc_error_ok && match)
+			return v[i].val;
+	}
+	return -1;
+}
+
 /**
  * Parse overflow shorthand
  *
@@ -35,7 +54,6 @@ css_error css__parse_overflow(css_language *c,
 	css_error error1, error2 = CSS_OK;
 	const css_token *token;
 	enum flag_value flag_value;
-	bool match;
 
 	token = parserutils_vector_iterate(vector, ctx);
 	if ((token == NULL) || ((token->type != CSS_TOKEN_IDENT))) {
@@ -50,41 +68,26 @@ css_error css__parse_overflow(css_language *c,
 				CSS_PROP_OVERFLOW_X);
 		error2 = css_stylesheet_style_flag_value(result, flag_value,
 				CSS_PROP_OVERFLOW_Y);
-
-	} else if ((lwc_string_caseless_isequal(token->idata,
-			c->strings[VISIBLE], &match) == lwc_error_ok &&
-			match)) {
-		error1 = css__stylesheet_style_appendOPV(result,
-				CSS_PROP_OVERFLOW_X, 0, OVERFLOW_VISIBLE);
-		error2 = css__stylesheet_style_appendOPV(result,
-				CSS_PROP_OVERFLOW_Y, 0, OVERFLOW_VISIBLE);
-
-	} else if ((lwc_string_caseless_isequal(token->idata,
-			c->strings[HIDDEN], &match) == lwc_error_ok &&
-			match)) {
-		error1 = css__stylesheet_style_appendOPV(result,
-				CSS_PROP_OVERFLOW_X, 0, OVERFLOW_HIDDEN);
-		error2 = css__stylesheet_style_appendOPV(result,
-				CSS_PROP_OVERFLOW_Y, 0, OVERFLOW_HIDDEN);
-
-	} else if ((lwc_string_caseless_isequal(token->idata,
-			c->strings[SCROLL], &match) == lwc_error_ok &&
-			match)) {
-		error1 = css__stylesheet_style_appendOPV(result,
-				CSS_PROP_OVERFLOW_X, 0, OVERFLOW_SCROLL);
-		error2 = css__stylesheet_style_appendOPV(result,
-				CSS_PROP_OVERFLOW_Y, 0, OVERFLOW_SCROLL);
-
-	} else if ((lwc_string_caseless_isequal(token->idata,
-			c->strings[AUTO], &match) == lwc_error_ok &&
-			match)) {
-		error1 = css__stylesheet_style_appendOPV(result,
-				CSS_PROP_OVERFLOW_X, 0, OVERFLOW_AUTO);
-		error2 = css__stylesheet_style_appendOPV(result,
-				CSS_PROP_OVERFLOW_Y, 0, OVERFLOW_AUTO);
-
 	} else {
-		error1 = CSS_INVALID;
+		/* overflow: <x> [<y>]; clip is treated as hidden */
+		int x = overflow_value(c, token), y = x;
+		const css_token *t2;
+
+		consumeWhitespace(vector, ctx);
+		t2 = parserutils_vector_peek(vector, *ctx);
+		if (t2 != NULL && t2->type == CSS_TOKEN_IDENT &&
+		    overflow_value(c, t2) >= 0) {
+			parserutils_vector_iterate(vector, ctx);
+			y = overflow_value(c, t2);
+		}
+		if (x < 0) {
+			error1 = CSS_INVALID;
+		} else {
+			error1 = css__stylesheet_style_appendOPV(result,
+					CSS_PROP_OVERFLOW_X, 0, x);
+			error2 = css__stylesheet_style_appendOPV(result,
+					CSS_PROP_OVERFLOW_Y, 0, y);
+		}
 	}
 
 	if (error2 != CSS_OK)

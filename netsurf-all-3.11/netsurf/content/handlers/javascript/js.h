@@ -129,6 +129,18 @@ void js_destroythread(jsthread *thread);
 bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name);
 
 /**
+ * Set the element document.currentScript returns (NULL: none), around
+ * running a classic script.
+ */
+void js_set_current_script(jsthread *thread, struct dom_node *node);
+
+/**
+ * Run a module script (type="module"): its imports are fetched and it
+ * runs asynchronously.  name is its URL (a made-up one for inline modules).
+ */
+bool js_exec_module(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name);
+
+/**
  * fire an event at a dom node
  */
 bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc, struct dom_node *target);

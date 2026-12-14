@@ -246,14 +246,20 @@ output_add_method(struct opctx *outc,
                 "\tduk_def_prop(ctx, -3,\n");
         outputf(outc,
                 "\t\t     DUK_DEFPROP_HAVE_VALUE |\n");
+        /* WebIDL operations are writable and configurable: pages and
+         * polyfills replace them */
         outputf(outc,
                 "\t\t     DUK_DEFPROP_HAVE_WRITABLE |\n");
+        outputf(outc,
+                "\t\t     DUK_DEFPROP_WRITABLE |\n");
         outputf(outc,
                 "\t\t     DUK_DEFPROP_HAVE_ENUMERABLE |\n");
         outputf(outc,
                 "\t\t     DUK_DEFPROP_ENUMERABLE |\n");
         outputf(outc,
-                "\t\t     DUK_DEFPROP_HAVE_CONFIGURABLE);\n");
+                "\t\t     DUK_DEFPROP_HAVE_CONFIGURABLE |\n");
+        outputf(outc,
+                "\t\t     DUK_DEFPROP_CONFIGURABLE);\n");
         outputf(outc,
                 "\tduk_pop(ctx);\n\n");
 
@@ -1221,22 +1227,32 @@ output_operation_argument_type_check(
 
         switch (*argument_type) {
         case WEBIDL_TYPE_STRING:
-                /* coerce values to string */
-                outputf(outc,
-                        "\t\tif (!duk_is_string(ctx, %d)) {\n"
-                        "\t\t\tduk_to_string(ctx, %d);\n"
-                        "\t\t}\n", argidx, argidx);
+                /* coerce values to string; a nullable string
+                 * (DOMString?) keeps null and undefined as null */
+                if (webidl_node_find_type(webidl_node_getnode(type_node),
+                                          NULL,
+                                          WEBIDL_NODE_TYPE_TYPE_NULLABLE) != NULL) {
+                        outputf(outc,
+                                "\t\tif (duk_is_undefined(ctx, %d)) {\n"
+                                "\t\t\tduk_push_null(ctx);\n"
+                                "\t\t\tduk_replace(ctx, %d);\n"
+                                "\t\t} else if (!duk_is_string(ctx, %d) && !duk_is_null(ctx, %d)) {\n"
+                                "\t\t\tduk_to_string(ctx, %d);\n"
+                                "\t\t}\n", argidx, argidx, argidx, argidx, argidx);
+                } else {
+                        outputf(outc,
+                                "\t\tif (!duk_is_string(ctx, %d)) {\n"
+                                "\t\t\tduk_to_string(ctx, %d);\n"
+                                "\t\t}\n", argidx, argidx);
+                }
                 break;
 
         case WEBIDL_TYPE_BOOL:
+                /* WebIDL: boolean arguments are ToBoolean(value) */
                 outputf(outc,
-			"\t\tif (!duk_is_boolean(ctx, %d)) {\n"
-			"\t\t\tif (duk_is_number(ctx, %d)) {\n"
-			"\t\t\t\tduk_to_boolean(ctx, %d);\n"
-			"\t\t\t} else {\n"
-			"\t\t\t\treturn duk_error(ctx, DUK_ERR_ERROR, %s_error_fmt_bool_type, %d, \"%s\");\n"
-			"\t\t\t}\n"
-			"\t\t}\n", argidx, argidx, argidx, DLPFX, argidx, argumente->name);
+                        "\t\tif (!duk_is_boolean(ctx, %d)) {\n"
+                        "\t\t\tduk_to_boolean(ctx, %d);\n"
+                        "\t\t}\n", argidx, argidx);
                 break;
 
         case WEBIDL_TYPE_FLOAT:
@@ -1244,11 +1260,13 @@ output_operation_argument_type_check(
         case WEBIDL_TYPE_SHORT:
         case WEBIDL_TYPE_LONG:
         case WEBIDL_TYPE_LONGLONG:
+                /* WebIDL: numeric arguments are ToNumber(value), as in
+                 * browsers (clearTimeout(undefined), setTimeout(f, "10")) */
                 outputf(outc,
                         "\t\tif (!duk_is_number(ctx, %d)) {\n"
-                        "\t\t\treturn duk_error(ctx, DUK_ERR_ERROR, %s_error_fmt_number_type, %d, \"%s\");\n"
+                        "\t\t\tduk_to_number(ctx, %d);\n"
                         "\t\t}\n",
-                        argidx, DLPFX, argidx, argumente->name);
+                        argidx, argidx);
                 break;
 
 

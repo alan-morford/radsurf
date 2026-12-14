@@ -3003,7 +3003,7 @@ treeview_redraw(treeview *tree,
 		const struct redraw_context *ctx)
 {
 	struct redraw_context new_ctx = *ctx;
-	struct content_redraw_data data;
+	struct content_redraw_data data = { 0 };
 	struct rect r;
 	struct rect rect;
 	int render_y = y;

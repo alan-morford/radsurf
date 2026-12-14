@@ -144,6 +144,10 @@ int dbuf_realloc(DynBuf *s, size_t new_size)
 int dbuf_write(DynBuf *s, size_t offset, const void *data, size_t len)
 {
     size_t end;
+    /* after a failed write every later one fails too, so the buffer
+       holds a prefix of what was written and never has holes */
+    if (unlikely(s->error))
+        return -1;
     end = offset + len;
     if (dbuf_realloc(s, end))
         return -1;
@@ -155,6 +159,8 @@ int dbuf_write(DynBuf *s, size_t offset, const void *data, size_t len)
 
 int dbuf_put(DynBuf *s, const void *data, size_t len)
 {
+    if (unlikely(s->error))
+        return -1;
     if (unlikely((s->size + len) > s->allocated_size)) {
         if (dbuf_realloc(s, s->size + len))
             return -1;
@@ -168,6 +174,8 @@ int dbuf_put(DynBuf *s, const void *data, size_t len)
 
 int dbuf_put_self(DynBuf *s, size_t offset, size_t len)
 {
+    if (unlikely(s->error))
+        return -1;
     if (unlikely((s->size + len) > s->allocated_size)) {
         if (dbuf_realloc(s, s->size + len))
             return -1;

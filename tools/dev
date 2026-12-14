@@ -1,0 +1,6 @@
+#!/bin/bash
+NSROOT=${NSROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}; case "$NSROOT" in */tests) NSROOT=${NSROOT%/tests};; esac; . "$NSROOT/scripts/settings.sh"
+# run shell commands on the TouchPad: dev 'cmd'  (or stdin if no args)
+N="$NOVACOM"
+if [ $# -gt 0 ]; then printf '%s\nexit\n' "$*" | timeout ${DEVT:-90} "$N" $NOVACOM_DEV run file:///bin/sh
+else { cat; echo exit; } | timeout ${DEVT:-90} "$N" $NOVACOM_DEV run file:///bin/sh; fi

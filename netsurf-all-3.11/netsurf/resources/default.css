@@ -152,3 +152,42 @@ mark {
 	background: yellow;
 	color: black;
 }
+
+/* Hidden elements (HTML Living Standard, rendering section 15.3.1).
+ * Pages rely on these to keep templates, closed dialogs and the like
+ * off screen; authors can still override them. */
+[hidden], area, base, basefont, datalist, link, meta, noframes, param,
+/* content assigned to a hidden <slot> (shadow trees are light DOM) */
+[data-ns-slot-hidden] { display: none !important; }
+
+rp, template, source, track, input[type=hidden] {
+	display: none;
+}
+
+dialog { display: block; position: absolute; left: 0; right: 0;
+	margin: auto; border: solid; padding: 1em;
+	background-color: #fff; color: #000; }
+dialog:not([open]) { display: none; }
+
+details, summary { display: block; }
+summary { cursor: pointer; }
+summary:before { content: "\25b8  "; }
+details[open] > summary:before { content: "\25be  "; }
+details:not([open]) > * { display: none; }
+details:not([open]) > summary { display: block; }
+
+hgroup, search, menu, legend { display: block; }
+progress, meter { display: inline-block; width: 10em; height: 1em;
+	border: 1px solid #888; background-color: #eee; }
+ruby { display: inline; }
+rt { font-size: 50%; }
+
+/* Text for screen readers only: the conventional class names.  Pages
+ * hide these themselves; this keeps them hidden when a page's rule is
+ * lost (a component stylesheet we could not apply). */
+.sr-only, .visually-hidden, .visuallyhidden, .screen-reader-text,
+.screen-reader-only, .u-visually-hidden, .a11y-hidden, .element-invisible {
+	position: absolute; width: 1px; height: 1px; overflow: hidden;
+	clip: rect(0 0 0 0); white-space: nowrap; margin: -1px; padding: 0;
+	border: 0;
+}

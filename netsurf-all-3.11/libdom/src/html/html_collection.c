@@ -71,6 +71,9 @@ dom_exception _dom_html_collection_initialise(struct dom_html_document *doc,
 	col->ic = ic;
 	col->ctx = ctx;
 	col->refcnt = 1;
+	col->cache_gen = col->len_gen = 0;
+	col->cache_idx = col->len = 0;
+	col->cache_node = NULL;
 
 	return DOM_NO_ERR;
 }
@@ -106,6 +109,32 @@ void _dom_html_collection_destroy(struct dom_html_collection *col)
 /*-----------------------------------------------------------------------*/
 /* Public API */
 
+/* the next node after n in a depth-first walk of the collection's root */
+static inline struct dom_node_internal *col_next(dom_html_collection *col,
+		struct dom_node_internal *n)
+{
+	struct dom_node_internal *parent;
+
+	if (n->first_child != NULL)
+		return n->first_child;
+	if (n == col->root)
+		return NULL;
+	if (n->next != NULL)
+		return n->next;
+	parent = n->parent;
+	while (n != col->root && n == parent->last_child) {
+		n = parent;
+		parent = parent->parent;
+	}
+	return n == col->root ? NULL : n->next;
+}
+
+static inline bool col_match(dom_html_collection *col,
+		struct dom_node_internal *n)
+{
+	return n->type == DOM_ELEMENT_NODE && col->ic(n, col->ctx) == true;
+}
+
 /**
  * Get the length of this dom_html_collection
  *
@@ -116,36 +145,19 @@ void _dom_html_collection_destroy(struct dom_html_collection *col)
 dom_exception dom_html_collection_get_length(dom_html_collection *col,
 		uint32_t *len)
 {
-	struct dom_node_internal *node = col->root;
-	*len = 0;
+	struct dom_node_internal *node;
+	uint32_t l = 0;
 
-	while (node != NULL) {
-		if (node->type == DOM_ELEMENT_NODE && 
-		    col->ic(node, col->ctx) == true)
-			(*len)++;
-
-		/* Depth first iterating */
-		if (node->first_child != NULL) {
-			node = node->first_child;
-		} else if (node->next != NULL) {
-			node = node->next;
-		} else {
-			/* No children and siblings */
-			struct dom_node_internal *parent = node->parent;
-
-			while (node != col->root &&
-					node == parent->last_child) {
-				node = parent;
-				parent = parent->parent;
-			}
-			
-			if (node == col->root)
-				node = NULL;
-			else
-				node = node->next;
-		}
+	if (col->len_gen != 0 && col->len_gen == _dom_tree_gen) {
+		*len = col->len;
+		return DOM_NO_ERR;
 	}
-
+	for (node = col->root; node != NULL; node = col_next(col, node))
+		if (col_match(col, node))
+			l++;
+	col->len = l;
+	col->len_gen = _dom_tree_gen;
+	*len = l;
 	return DOM_NO_ERR;
 }
 
@@ -161,43 +173,39 @@ dom_exception dom_html_collection_item(dom_html_collection *col,
 		uint32_t index, struct dom_node **node)
 {
 	struct dom_node_internal *n = col->root;
-	uint32_t len = 0;
+	uint32_t count = 0;
 
-	while (n != NULL) {
-		if (n->type == DOM_ELEMENT_NODE && 
-		    col->ic(n, col->ctx) == true)
-			len++;
-
-		if (len == index + 1) {
-			dom_node_ref(n);
-			*node = (struct dom_node *) n;
-			return DOM_NO_ERR;
-		}
-
-		/* Depth first iterating */
-		if (n->first_child != NULL) {
-			n = n->first_child;
-		} else if (n->next != NULL) {
-			n = n->next;
-		} else {
-			/* No children and siblings */
-			struct dom_node_internal *parent = n->parent;
-
-			while (n != col->root &&
-					n == parent->last_child) {
-				n = parent;
-				parent = parent->parent;
-			}
-			
-			if (n == col->root)
-				n = NULL;
-			else
-				n = n->next;
+	/* carry on from the last item looked up when nothing has changed */
+	if (col->cache_gen != 0 && col->cache_gen == _dom_tree_gen &&
+			col->cache_node != NULL && index >= col->cache_idx) {
+		n = col->cache_node;
+		count = col->cache_idx;
+		if (index == count)
+			goto found;
+		n = col_next(col, n);
+		count++;
+	}
+	if (col->len_gen != 0 && col->len_gen == _dom_tree_gen &&
+			index >= col->len) {
+		*node = NULL;
+		return DOM_NO_ERR;
+	}
+	for (; n != NULL; n = col_next(col, n)) {
+		if (col_match(col, n)) {
+			if (count == index)
+				goto found;
+			count++;
 		}
 	}
-
 	/* Not find the node */
 	*node = NULL;
+	return DOM_NO_ERR;
+found:
+	col->cache_gen = _dom_tree_gen;
+	col->cache_idx = index;
+	col->cache_node = n;
+	dom_node_ref(n);
+	*node = (struct dom_node *) n;
 	return DOM_NO_ERR;
 }
 

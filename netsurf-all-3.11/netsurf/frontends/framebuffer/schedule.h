@@ -19,6 +19,8 @@
 #ifndef FRAMEBUFFER_SCHEDULE_H
 #define FRAMEBUFFER_SCHEDULE_H
 
+#include <stdbool.h>
+
 /**
  * Schedule a callback.
  *
@@ -39,6 +41,23 @@ nserror framebuffer_schedule(int tival, void (*callback)(void *p), void *p);
  * or -1 for no event.
  */
 int schedule_run(void);
+
+/**
+ * While \a hold returns true only callbacks registered with
+ * schedule_ui_callback run: page work (scripts, timers, relayout, fetch
+ * handling) waits, so a finger scroll or fling is not stuck behind it.
+ */
+void schedule_set_hold(bool (*hold)(void));
+void schedule_ui_callback(void (*callback)(void *p));
+
+/**
+ * Callbacks that may run while a script is paused in its interrupt check:
+ * pure UI work that never calls into page scripts or changes the page.
+ */
+void schedule_script_safe_callback(void (*callback)(void *p));
+
+/** Run the due script-safe callbacks (from a script's interrupt check). */
+void schedule_run_script_safe(void);
 
 void list_schedule(void);
 

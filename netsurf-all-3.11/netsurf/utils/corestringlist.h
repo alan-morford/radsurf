@@ -276,6 +276,7 @@ CORESTRING_DOM_STRING(mouseover);
 CORESTRING_DOM_STRING(mouseup);
 CORESTRING_DOM_STRING(mousewheel);
 CORESTRING_DOM_STRING(name);
+CORESTRING_DOM_STRING(placeholder);
 CORESTRING_DOM_STRING(nohref);
 CORESTRING_DOM_STRING(noresize);
 CORESTRING_DOM_STRING(nowrap);
@@ -365,11 +366,16 @@ CORESTRING_DOM_STRING(sort);
 CORESTRING_DOM_STRING(toggle);
 /* DOM userdata keys, not really CSS */
 CORESTRING_DOM_STRING(__ns_key_box_node_data);
+CORESTRING_DOM_STRING(__ns_key_img_evt_data);
+CORESTRING_DOM_STRING(__ns_key_hidden);
+CORESTRING_DOM_STRING(__ns_key_light);
+CORESTRING_DOM_STRING(__ns_key_shost);
 CORESTRING_DOM_STRING(__ns_key_libcss_node_data);
 CORESTRING_DOM_STRING(__ns_key_file_name_node_data);
 CORESTRING_DOM_STRING(__ns_key_image_coords_node_data);
 CORESTRING_DOM_STRING(__ns_key_html_content_data);
 CORESTRING_DOM_STRING(__ns_key_canvas_node_data);
+CORESTRING_DOM_STRING(__ns_key_object_fallback);
 
 /* unusual DOM strings */
 CORESTRING_DOM_VALUE(text_javascript, "text/javascript");

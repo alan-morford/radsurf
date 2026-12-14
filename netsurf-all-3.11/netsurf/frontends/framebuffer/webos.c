@@ -1,0 +1,1398 @@
+#include <malloc.h>
+/*
+ * Copyright 2026 NetSurf webOS port contributors
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * NetSurf is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; version 2 of the License.
+ *
+ * NetSurf is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+/**
+ * \file
+ * HP/Palm webOS (TouchPad) platform glue for the framebuffer frontend.
+ *
+ * When LunaSysMgr launches a PDK app it runs jailed, with stdout/stderr
+ * going nowhere, the working directory set to the (read only) app
+ * directory and the launch parameters as a JSON string in argv[1].
+ * This file deals with all of that, plus the system on-screen keyboard.
+ */
+
+#ifdef __webos__
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <unistd.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/file.h>
+#include <fcntl.h>
+
+#include <PDL.h>
+
+#include "utils/log.h"
+#include "netsurf/misc.h"
+#include "framebuffer/schedule.h"
+#include "framebuffer/webos.h"
+
+static void webos_install_stage_dump(void);
+static void jsq_push(const char *a0, const char *a1, const char *a2);
+static bool webos_user_abort(void);
+extern bool (*dukky_user_abort)(void);
+static bool js_bridge;
+static int screen_height = 768;
+static char *launch_url = NULL;
+static bool kbd_wanted = false;
+static bool kbd_shown = false;
+static bool kbd_pending = false;
+static bool kbd_manual = false;
+
+/* create a directory and any missing parents */
+static void mkdir_p(const char *path)
+{
+	char tmp[512];
+	char *p;
+
+	snprintf(tmp, sizeof(tmp), "%s", path);
+	for (p = tmp + 1; *p; p++) {
+		if (*p == '/') {
+			*p = 0;
+			mkdir(tmp, 0755);
+			*p = '/';
+		}
+	}
+	mkdir(tmp, 0755);
+}
+
+/**
+ * Pull a string value for key out of a flat JSON object.
+ * Good enough for the launch parameters the system hands us
+ * (e.g. {"target":"http://example.com/"}). Returns malloced string.
+ */
+static char *json_get_string(const char *json, const char *key)
+{
+	char pat[64];
+	const char *p, *s;
+	char *out, *o;
+
+	snprintf(pat, sizeof(pat), "\"%s\"", key);
+	p = strstr(json, pat);
+	if (p == NULL)
+		return NULL;
+	p += strlen(pat);
+	while (*p == ' ' || *p == '\t' || *p == ':')
+		p++;
+	if (*p != '"')
+		return NULL;
+	p++;
+	out = o = malloc(strlen(p) + 1);
+	if (out == NULL)
+		return NULL;
+	for (s = p; *s && *s != '"'; s++) {
+		if (*s == '\\' && s[1] != 0) {
+			s++;
+			switch (*s) {
+			case 'n': *o++ = '\n'; break;
+			case 't': *o++ = '\t'; break;
+			default: *o++ = *s; break;
+			}
+		} else {
+			*o++ = *s;
+		}
+	}
+	*o = 0;
+	if (out[0] == 0) {
+		free(out);
+		return NULL;
+	}
+	return out;
+}
+
+/* exported interface documented in webos.h */
+/* which NetSurf card this process is (0 = the first) */
+int webos_instance;
+
+void webos_early_init(int *pargc, char **argv)
+{
+	char exe[512];
+	ssize_t len;
+	int argc = *pargc;
+	int i, o;
+
+	/* writable per-user data lives on the USB partition, which is
+	 * bind-mounted read/write into the PDK jail.
+	 */
+	mkdir_p(WEBOS_USER_DIR);
+	mkdir_p(WEBOS_USER_DIR "/cache");
+	mkdir_p(WEBOS_DOWNLOAD_DIR);
+
+	/* When launched from the launcher stdout/stderr go nowhere, so
+	 * send them to a log file. When run from a terminal leave them.
+	 */
+	/* each NetSurf card is its own process: the first keeps the usual
+	 * log, others (new cards) get their own */
+	webos_instance = 0;
+	for (i = 0; i < 8; i++) {
+		char lp[64];
+		int fd;
+		snprintf(lp, sizeof lp, WEBOS_USER_DIR "/card%d.lock", i);
+		fd = open(lp, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+		if (fd < 0)
+			break;
+		if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+			webos_instance = i;	/* held until exit */
+			break;
+		}
+		close(fd);
+	}
+	if (!isatty(2)) {
+		char logname[64];
+		FILE *lf;
+		if (webos_instance == 0)
+			snprintf(logname, sizeof logname, WEBOS_USER_DIR "/netsurf.log");
+		else
+			snprintf(logname, sizeof logname, WEBOS_USER_DIR "/netsurf-%d.log",
+				 webos_instance + 1);
+		lf = fopen(logname, "w");
+		if (lf != NULL) {
+			dup2(fileno(lf), 1);
+			dup2(fileno(lf), 2);
+			fclose(lf);
+			setvbuf(stdout, NULL, _IONBF, 0);
+			setvbuf(stderr, NULL, _IONBF, 0);
+		}
+	}
+
+	/* run from the application directory so ./res resolves */
+	len = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+	if (len > 0) {
+		char *slash;
+		exe[len] = 0;
+		slash = strrchr(exe, '/');
+		if (slash != NULL) {
+			*slash = 0;
+			if (chdir(exe) != 0) {
+				fprintf(stderr, "chdir(%s) failed: %s\n",
+					exe, strerror(errno));
+			}
+		}
+	}
+
+	/* The launcher passes a JSON parameter object as an argument.
+	 * Pick out a URL from it (target/url) and remove it from argv so
+	 * the normal command line processing does not see it.
+	 */
+	for (i = 1, o = 1; i < argc; i++) {
+		const char *a = argv[i];
+		while (*a == ' ')
+			a++;
+		if (*a == '{') {
+			char *u = json_get_string(a, "target");
+			if (u == NULL)
+				u = json_get_string(a, "url");
+			if (u != NULL) {
+				free(launch_url);
+				launch_url = u;
+			}
+			continue;
+		}
+		argv[o++] = argv[i];
+	}
+	argv[o] = NULL;
+	*pargc = o;
+
+	webos_install_stage_dump();
+
+	fprintf(stderr, "NetSurf webOS starting, launch url: %s\n",
+		launch_url ? launch_url : "(none)");
+}
+
+/* exported interface documented in webos.h */
+const char *webos_launch_url(void)
+{
+	return launch_url;
+}
+
+/* exported interface documented in webos.h */
+void webos_pdl_init(void)
+{
+	if (PDL_Init(0) != PDL_NOERROR) {
+		fprintf(stderr, "PDL_Init failed: %s\n", PDL_GetError());
+	}
+}
+
+static void webos_keyboard_apply(void *p)
+{
+	bool want = kbd_wanted || kbd_manual;
+
+	kbd_pending = false;
+	if (want == kbd_shown)
+		return;
+	if (js_bridge) {
+		/* the Enyo side focuses the plugin and raises the keyboard */
+		webos_js_call("keyboard", want ? "1" : "0");
+		kbd_shown = want;
+		return;
+	}
+	if (PDL_SetKeyboardState(want ? PDL_TRUE : PDL_FALSE) == PDL_NOERROR) {
+		kbd_shown = want;
+	} else {
+		NSLOG(netsurf, INFO, "PDL_SetKeyboardState: %s",
+		      PDL_GetError());
+		kbd_shown = want;
+	}
+}
+
+/* exported interface documented in webos.h */
+void webos_keyboard_want(bool want)
+{
+	kbd_wanted = want;
+	if (!want)
+		kbd_manual = false;
+	/* Defer so that a caret moving between widgets (remove then
+	 * place) does not make the keyboard bounce.
+	 */
+	if (!kbd_pending) {
+		kbd_pending = true;
+		framebuffer_schedule(100, webos_keyboard_apply, NULL);
+	}
+}
+
+/* exported interface documented in webos.h */
+void webos_keyboard_state(bool shown)
+{
+	/* the user closed (or opened) the keyboard themselves */
+	kbd_shown = shown;
+	if (!shown) {
+		kbd_manual = false;
+	}
+}
+
+/* exported interface documented in webos.h */
+void webos_set_screen_height(int h)
+{
+	screen_height = h;
+}
+
+/* exported interface documented in webos.h */
+int webos_keyboard_top(void)
+{
+	/* the keyboard covers the bottom 290 pixels of the screen */
+	return screen_height - 290;
+}
+
+/* exported interface documented in webos.h */
+void webos_keyboard_toggle(void)
+{
+	kbd_manual = !(kbd_shown);
+	if (!kbd_manual)
+		kbd_wanted = false;
+	webos_keyboard_apply(NULL);
+}
+
+/*
+ * Debug input injection.
+ *
+ * The TouchPad touch screen is not an evdev device, so input cannot be
+ * synthesised from a shell. If WEBOS_USER_DIR/debug-inject exists at
+ * startup, commands written to WEBOS_USER_DIR/inject are turned into SDL
+ * events (one command per line):
+ *   down X Y | move X Y | up X Y | tap X Y | key CHAR | sym N | sleep MS
+ *   text STRING
+ */
+#include <SDL.h>
+#include <signal.h>
+#include "netsurf/browser_window.h"
+#include "netsurf/content.h"
+#include "framebuffer/gui.h"
+
+#define INJECT_FILE WEBOS_USER_DIR "/inject"
+static char *inject_buf = NULL;
+static char *inject_pos = NULL;
+
+static void inject_mouse_f(int type, int x, int y, int finger)
+{
+	SDL_Event e;
+	memset(&e, 0, sizeof(e));
+	if (type == SDL_MOUSEMOTION) {
+		e.type = SDL_MOUSEMOTION;
+		e.motion.x = x;
+		e.motion.y = y;
+		e.motion.state = SDL_BUTTON(1);
+		e.motion.which = finger;
+	} else {
+		e.type = type;
+		e.button.button = SDL_BUTTON_LEFT;
+		e.button.state = (type == SDL_MOUSEBUTTONDOWN) ?
+			SDL_PRESSED : SDL_RELEASED;
+		e.button.x = x;
+		e.button.y = y;
+		e.button.which = finger;
+	}
+	SDL_PushEvent(&e);
+}
+
+/* exported interface documented in webos.h */
+enum webos_input_kind webos_peek_input(int *x, int *y)
+{
+	extern int nsfb_webos_peek(SDL_Event *ev);
+	SDL_Event e;
+
+	if (!nsfb_webos_peek(&e))
+		return WEBOS_INPUT_NONE;
+	switch (e.type) {
+	case SDL_MOUSEMOTION:
+		if (e.motion.which != 0)
+			return WEBOS_INPUT_OTHER;
+		*x = e.motion.x;
+		*y = e.motion.y;
+		return WEBOS_INPUT_MOVE;
+	case SDL_MOUSEBUTTONDOWN:
+	case SDL_MOUSEBUTTONUP:
+		if (e.button.which != 0 || e.button.button != SDL_BUTTON_LEFT)
+			return WEBOS_INPUT_OTHER;
+		*x = e.button.x;
+		*y = e.button.y;
+		return e.type == SDL_MOUSEBUTTONDOWN ?
+				WEBOS_INPUT_DOWN : WEBOS_INPUT_UP;
+	default:
+		return WEBOS_INPUT_OTHER;
+	}
+}
+
+static void inject_mouse(int type, int x, int y)
+{
+	inject_mouse_f(type, x, y, 0);
+}
+
+/* DEBUG: "tdrag x y0 y1 steps ms": a finger drag pushed in real time from
+ * a thread, so it arrives while the main thread is busy (as a real finger
+ * does), unlike the inject lines which wait for the scheduler */
+#include <pthread.h>
+static int tdrag_a[5];
+static void *tdrag_thread(void *p)
+{
+	int x = tdrag_a[0], y0 = tdrag_a[1], y1 = tdrag_a[2];
+	int steps = tdrag_a[3] > 0 ? tdrag_a[3] : 1, ms = tdrag_a[4], i;
+	struct timespec ts;
+	ts.tv_sec = ms / 1000;
+	ts.tv_nsec = (ms % 1000) * 1000000L;
+	inject_mouse_f(SDL_MOUSEBUTTONDOWN, x, y0, 0);
+	for (i = 1; i <= steps; i++) {
+		nanosleep(&ts, NULL);
+		inject_mouse_f(SDL_MOUSEMOTION, x, y0 + (y1 - y0) * i / steps, 0);
+	}
+	inject_mouse_f(SDL_MOUSEBUTTONUP, x, y1, 0);
+	fprintf(stderr, "TDRAG pushed\n");
+	return NULL;
+}
+
+static void inject_key(int sym, int uni)
+{
+	SDL_Event e;
+	memset(&e, 0, sizeof(e));
+	e.type = SDL_KEYDOWN;
+	e.key.state = SDL_PRESSED;
+	e.key.keysym.sym = sym;
+	e.key.keysym.unicode = uni;
+	SDL_PushEvent(&e);
+	e.type = SDL_KEYUP;
+	e.key.state = SDL_RELEASED;
+	SDL_PushEvent(&e);
+}
+
+static bool inject_enabled;
+
+/* while a dialog waits: only "calljs" lines, so a test can answer it */
+static void inject_poll_modal(void)
+{
+	FILE *f;
+	char line[1024];
+	if (!inject_enabled || (f = fopen(INJECT_FILE, "r")) == NULL)
+		return;
+	unlink(INJECT_FILE);
+	while (fgets(line, sizeof line, f) != NULL) {
+		char *sp;
+		line[strcspn(line, "\r\n")] = 0;
+		fprintf(stderr, "inject (modal): %s\n", line);
+		if (strncmp(line, "calljs ", 7) != 0)
+			continue;
+		sp = strchr(line + 7, ' ');
+		if (sp != NULL)
+			*sp++ = 0;
+		webos_js_call(line + 7, sp);
+	}
+	fclose(f);
+}
+
+/* DEBUG: sampling profiler for the C side.  "cprof on" samples the
+ * interrupted pc and lr every 2 ms of CPU time; "cprof off" writes them to
+ * cprof.txt (resolve on the host with addr2line -f -e nsfb). */
+#include <sys/time.h>
+#include <ucontext.h>
+#define CPROF_MAX (400 * 1000)
+static uint32_t *cprof_buf;
+static volatile int cprof_n;
+static void cprof_handler(int sig, siginfo_t *si, void *ucv)
+{
+	ucontext_t *uc = ucv;
+	(void) sig; (void) si;
+	if (cprof_buf != NULL && cprof_n < CPROF_MAX - 2) {
+		cprof_buf[cprof_n] = uc->uc_mcontext.arm_pc;
+		cprof_buf[cprof_n + 1] = uc->uc_mcontext.arm_lr;
+		cprof_n += 2;
+	}
+}
+static void cprof_start(void)
+{
+	struct sigaction sa;
+	struct itimerval it;
+	if (cprof_buf == NULL)
+		cprof_buf = malloc(CPROF_MAX * sizeof(uint32_t));
+	if (cprof_buf == NULL)
+		return;
+	cprof_n = 0;
+	memset(&sa, 0, sizeof sa);
+	sa.sa_sigaction = cprof_handler;
+	sa.sa_flags = SA_SIGINFO | SA_RESTART;
+	sigemptyset(&sa.sa_mask);
+	sigaction(SIGPROF, &sa, NULL);
+	it.it_interval.tv_sec = 0;
+	it.it_interval.tv_usec = 2000;
+	it.it_value = it.it_interval;
+	setitimer(ITIMER_PROF, &it, NULL);
+	fprintf(stderr, "CPROF started\n");
+}
+/* DEBUG: SIGUSR2 writes the samples so far to cprof.txt from the signal
+ * handler itself (works while the main loop is busy); sampling goes on */
+#include <fcntl.h>
+static void cprof_usr2(int sig)
+{
+	char line[24];
+	int fd, i, n = cprof_n;
+	(void) sig;
+	fd = open(WEBOS_USER_DIR "/cprof.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0 || cprof_buf == NULL)
+		return;
+	for (i = 0; i + 1 < n; i += 2) {
+		static const char hx[] = "0123456789abcdef";
+		int k, p = 0;
+		uint32_t v[2] = { cprof_buf[i], cprof_buf[i + 1] };
+		for (k = 0; k < 2; k++) {
+			int b;
+			for (b = 28; b >= 0; b -= 4)
+				line[p++] = hx[(v[k] >> b) & 15];
+			line[p++] = k ? '\n' : ' ';
+		}
+		if (write(fd, line, p) != p)
+			break;
+	}
+	close(fd);
+}
+static void cprof_stop(void)
+{
+	struct itimerval it;
+	FILE *f;
+	int i;
+	memset(&it, 0, sizeof it);
+	setitimer(ITIMER_PROF, &it, NULL);
+	signal(SIGPROF, SIG_IGN);
+	f = fopen(WEBOS_USER_DIR "/cprof.txt", "w");
+	if (f != NULL && cprof_buf != NULL) {
+		for (i = 0; i + 1 < cprof_n; i += 2)
+			fprintf(f, "%x %x\n", cprof_buf[i], cprof_buf[i + 1]);
+		fclose(f);
+	}
+	fprintf(stderr, "CPROF stopped: %d samples\n", cprof_n / 2);
+}
+
+static void inject_poll(void *p)
+{
+	int delay = 100;
+
+	if (inject_buf == NULL) {
+		FILE *f = fopen(INJECT_FILE, "r");
+		if (f != NULL) {
+			long len;
+			fseek(f, 0, SEEK_END);
+			len = ftell(f);
+			fseek(f, 0, SEEK_SET);
+			inject_buf = calloc(1, len + 1);
+			if (inject_buf != NULL &&
+			    fread(inject_buf, 1, len, f) != (size_t)len) {
+				inject_buf[0] = 0;
+			}
+			fclose(f);
+			unlink(INJECT_FILE);
+			inject_pos = inject_buf;
+		}
+	}
+
+	while (inject_buf != NULL) {
+		char line[2048];
+		char *nl;
+		int x, y, n;
+
+		if (*inject_pos == 0) {
+			free(inject_buf);
+			inject_buf = inject_pos = NULL;
+			break;
+		}
+		nl = strchr(inject_pos, '\n');
+		n = nl ? (int)(nl - inject_pos) : (int)strlen(inject_pos);
+		if (n > (int)sizeof(line) - 1)
+			n = sizeof(line) - 1;
+		memcpy(line, inject_pos, n);
+		line[n] = 0;
+		inject_pos = nl ? nl + 1 : inject_pos + strlen(inject_pos);
+
+		fprintf(stderr, "inject: %s\n", line);
+		if (sscanf(line, "down2 %d %d", &x, &y) == 2) {
+			inject_mouse_f(SDL_MOUSEBUTTONDOWN, x, y, 1);
+		} else if (sscanf(line, "move2 %d %d", &x, &y) == 2) {
+			inject_mouse_f(SDL_MOUSEMOTION, x, y, 1);
+		} else if (sscanf(line, "up2 %d %d", &x, &y) == 2) {
+			inject_mouse_f(SDL_MOUSEBUTTONUP, x, y, 1);
+		} else if (sscanf(line, "down %d %d", &x, &y) == 2) {
+			inject_mouse(SDL_MOUSEBUTTONDOWN, x, y);
+		} else if (sscanf(line, "move %d %d", &x, &y) == 2) {
+			inject_mouse(SDL_MOUSEMOTION, x, y);
+		} else if (sscanf(line, "up %d %d", &x, &y) == 2) {
+			inject_mouse(SDL_MOUSEBUTTONUP, x, y);
+		} else if (sscanf(line, "tdrag %d %d %d %d %d", &tdrag_a[0],
+				  &tdrag_a[1], &tdrag_a[2], &tdrag_a[3],
+				  &tdrag_a[4]) == 5) {
+			pthread_t t;
+			if (pthread_create(&t, NULL, tdrag_thread, NULL) == 0)
+				pthread_detach(t);
+		} else if (sscanf(line, "tap %d %d", &x, &y) == 2) {
+			inject_mouse(SDL_MOUSEBUTTONDOWN, x, y);
+			inject_mouse(SDL_MOUSEBUTTONUP, x, y);
+		} else if (sscanf(line, "sym %d", &x) == 1) {
+			inject_key(x, 0);
+		} else if (strncmp(line, "key ", 4) == 0) {
+			inject_key((unsigned char)line[4],
+				   (unsigned char)line[4]);
+		} else if (strncmp(line, "text ", 5) == 0) {
+			char *c;
+			for (c = line + 5; *c; c++)
+				inject_key((unsigned char)*c,
+					   (unsigned char)*c);
+		} else if (strncmp(line, "js ", 3) == 0) {
+			/* js NAME [ARG1 [ARG2]] : as if called from Enyo */
+			char *a[3] = { NULL, NULL, NULL };
+			char *save = NULL;
+			a[0] = strtok_r(line + 3, " ", &save);
+			a[1] = strtok_r(NULL, " ", &save);
+			a[2] = strtok_r(NULL, "", &save);
+			jsq_push(a[0], a[1], a[2]);
+		} else if (strncmp(line, "calljs ", 7) == 0) {
+			char *sp = strchr(line + 7, ' ');
+			if (sp != NULL)
+				*sp++ = 0;
+			webos_js_call(line + 7, sp);
+		} else if (strcmp(line, "cprof on") == 0) {
+			cprof_start();
+		} else if (strcmp(line, "cprof off") == 0) {
+			cprof_stop();
+		} else if (strcmp(line, "mem") == 0) {
+			/* DEBUG: what holds memory now */
+			extern void duk_qjs_mem_report(FILE *f);
+			extern int html_live_contents;
+			extern int dukky_live_threads, dukky_deferred_threads;
+			struct mallinfo mi = mallinfo();
+			fprintf(stderr, "MEM malloc arena %d kB mmap %d kB inuse %d kB free %d kB html contents %d\n",
+				mi.arena / 1024, mi.hblkhd / 1024,
+				mi.uordblks / 1024, mi.fordblks / 1024,
+				html_live_contents);
+			fprintf(stderr, "MEM dukky threads %d (waiting to be destroyed: %d)\n",
+				dukky_live_threads, dukky_deferred_threads);
+			duk_qjs_mem_report(stderr);
+			{
+				extern struct gui_window *window_list;
+				extern void browser_window_debug_state(FILE *f,
+					struct browser_window *bw, int depth);
+				if (window_list != NULL)
+					browser_window_debug_state(stderr,
+						window_list->bw, 0);
+			}
+		} else if (strncmp(line, "jsexec ", 7) == 0) {
+			/* DEBUG: run script in the current page */
+			extern struct gui_window *window_list;
+			if (window_list != NULL)
+				browser_window_exec(window_list->bw, line + 7,
+						strlen(line + 7));
+		} else if (strcmp(line, "dump") == 0) {
+			/* DEBUG: box tree of the current page */
+			extern struct gui_window *window_list;
+			FILE *df = fopen(WEBOS_USER_DIR "/boxdump.txt", "w");
+			if (df != NULL && window_list != NULL)
+				browser_window_debug_dump(window_list->bw, df,
+						CONTENT_DEBUG_RENDER);
+			if (df != NULL)
+				fclose(df);
+		} else if (sscanf(line, "sleep %d", &x) == 1) {
+			delay = x;
+			break;
+		}
+	}
+
+	framebuffer_schedule(delay, inject_poll, NULL);
+}
+
+static void stage_dump(int sig)
+{
+	const char *st = nsfb_webos_stage;
+	(void)sig;
+	if (write(2, "STAGE: ", 7) < 0 ||
+	    write(2, st, strlen(st)) < 0 ||
+	    write(2, "\n", 1) < 0) {
+		return;
+	}
+}
+
+/* Fatal signals: log where it happened (pc, lr, fault address and the
+ * stack words that point into our code, for addr2line -f -e nsfb) before
+ * dying, since there are no core dumps on the device. */
+extern char __executable_start, etext;
+static void crash_hex(char *b, int *n, uint32_t v)
+{
+	int i;
+	for (i = 28; i >= 0; i -= 4)
+		b[(*n)++] = "0123456789abcdef"[(v >> i) & 15];
+}
+/* end of the main stack (from /proc/self/maps at startup) and a log
+ * that survives the relaunch truncating netsurf.log */
+static uintptr_t crash_stack_end;
+static int crash_fd = -1;
+static void crash_write(const char *b, int n)
+{
+	if (write(2, b, n) < 0) {
+		/* ignore */
+	}
+	if (crash_fd >= 0 && write(crash_fd, b, n) < 0) {
+		/* ignore */
+	}
+}
+static void crash_handler(int sig, siginfo_t *si, void *ucv)
+{
+	ucontext_t *uc = ucv;
+	uint32_t *sp = (uint32_t *) uc->uc_mcontext.arm_sp;
+	uint32_t lo = (uint32_t) (uintptr_t) &__executable_start;
+	uint32_t hi = (uint32_t) (uintptr_t) &etext;
+	char b[160];
+	int n = 0, i, found = 0;
+
+	memcpy(b + n, "CRASH sig ", 10); n += 10;
+	crash_hex(b, &n, sig);
+	memcpy(b + n, " pc ", 4); n += 4;
+	crash_hex(b, &n, uc->uc_mcontext.arm_pc);
+	memcpy(b + n, " lr ", 4); n += 4;
+	crash_hex(b, &n, uc->uc_mcontext.arm_lr);
+	memcpy(b + n, " addr ", 6); n += 6;
+	crash_hex(b, &n, (uint32_t) (uintptr_t) si->si_addr);
+	b[n++] = '\n';
+	crash_write(b, n);
+	n = 0;
+	memcpy(b + n, "CRASH stack", 11); n += 11;
+	for (i = 0; i < 4096 && found < 48; i++) {
+		uint32_t w = sp[i];
+		if (w >= lo && w < hi) {
+			b[n++] = ' ';
+			crash_hex(b, &n, w);
+			found++;
+			if (n > 140) {
+				b[n++] = '\n';
+				crash_write(b, n);
+				n = 0;
+				memcpy(b + n, "CRASH stack", 11); n += 11;
+			}
+		}
+		/* stop at the end of the stack (reading past it faults) */
+		if (crash_stack_end == 0 ||
+		    (uintptr_t) &sp[i + 1] >= crash_stack_end)
+			break;
+	}
+	b[n++] = '\n';
+	crash_write(b, n);
+	{
+		extern void duk_qjs_dump_compiling(void);
+		duk_qjs_dump_compiling();
+	}
+	signal(sig, SIG_DFL);
+	raise(sig);
+}
+
+/* a normal exit says so, to tell it from the process being killed */
+static void webos_exit_note(void)
+{
+	static const char m[] = "EXIT normal\n";
+	if (write(2, m, sizeof m - 1) < 0)
+		return;
+}
+
+static void webos_install_stage_dump(void)
+{
+	static char altstack[16384];
+	stack_t ss;
+	struct sigaction sa;
+	int sigs[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
+	unsigned i;
+
+	signal(SIGUSR1, stage_dump);
+	atexit(webos_exit_note);
+
+	/* where the main stack ends, for the crash handler's walk */
+	{
+		FILE *m = fopen("/proc/self/maps", "r");
+		char line[256];
+		while (m != NULL && fgets(line, sizeof line, m) != NULL) {
+			unsigned long a, e;
+			if (strstr(line, "[stack]") != NULL &&
+			    sscanf(line, "%lx-%lx", &a, &e) == 2) {
+				crash_stack_end = e;
+				break;
+			}
+		}
+		if (m != NULL)
+			fclose(m);
+	}
+	crash_fd = open(WEBOS_USER_DIR "/crash.log",
+			O_WRONLY | O_CREAT | O_APPEND, 0644);
+
+	ss.ss_sp = altstack;
+	ss.ss_size = sizeof altstack;
+	ss.ss_flags = 0;
+	sigaltstack(&ss, NULL);
+	memset(&sa, 0, sizeof sa);
+	sa.sa_sigaction = crash_handler;
+	sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
+	sigemptyset(&sa.sa_mask);
+	for (i = 0; i < sizeof sigs / sizeof sigs[0]; i++)
+		sigaction(sigs[i], &sa, NULL);
+}
+
+
+/*
+ * Hybrid (Enyo app + plugin) bridge.
+ *
+ * NetSurf runs as the plugin of a small Enyo application so that the
+ * system status bar and the application menu are available, as in the
+ * stock browser. The Enyo side calls the handlers registered here (on a
+ * PDL thread); they only queue the request, which the main loop then
+ * carries out. The plugin calls back into JavaScript with PDL_CallJS.
+ */
+#include <pthread.h>
+#include <unistd.h>
+#include <nsutils/time.h>
+#include <dirent.h>
+#include "utils/nsoption.h"
+#include "utils/nsurl.h"
+#include "netsurf/url_db.h"
+#include "netsurf/cookie_db.h"
+#include "content/urldb.h"
+#include "content/llcache.h"
+#include "desktop/searchweb.h"
+
+struct webos_jscmd {
+	struct webos_jscmd *next;
+	char *arg[3];
+};
+
+static pthread_mutex_t jsq_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct webos_jscmd *jsq_head = NULL, *jsq_tail = NULL;
+static char *prefs_json = NULL;
+
+static void jsq_push(const char *a0, const char *a1, const char *a2)
+{
+	struct webos_jscmd *c = calloc(1, sizeof(*c));
+	SDL_Event e;
+
+	if (c == NULL)
+		return;
+	c->arg[0] = strdup(a0 ? a0 : "");
+	c->arg[1] = strdup(a1 ? a1 : "");
+	c->arg[2] = strdup(a2 ? a2 : "");
+	pthread_mutex_lock(&jsq_lock);
+	if (jsq_tail != NULL)
+		jsq_tail->next = c;
+	else
+		jsq_head = c;
+	jsq_tail = c;
+	pthread_mutex_unlock(&jsq_lock);
+
+	/* wake the main loop */
+	memset(&e, 0, sizeof(e));
+	e.type = SDL_USEREVENT;
+	SDL_PushEvent(&e);
+}
+
+/* JS: plugin.command(name, arg1, arg2) */
+static PDL_bool js_command(PDL_JSParameters *p)
+{
+	int n = PDL_GetNumJSParams(p);
+	jsq_push(n > 0 ? PDL_GetJSParamString(p, 0) : "",
+		 n > 1 ? PDL_GetJSParamString(p, 1) : "",
+		 n > 2 ? PDL_GetJSParamString(p, 2) : "");
+	PDL_JSReply(p, "ok");
+	return PDL_TRUE;
+}
+
+/* ---- page dialogs (alert/confirm/prompt) ---- */
+
+static pthread_mutex_t dlg_lock = PTHREAD_MUTEX_INITIALIZER;
+static int dlg_state;		/* 0 idle, 1 waiting, 2 answered */
+static bool dlg_ok;
+static char *dlg_text;
+
+/* JS: plugin.dialogResult(ok "1"/"0", text) */
+/* JS: the card has handled "ready" and shows the plugin: presenting is
+ * safe from now on (a hybrid gets no SDL_VIDEOEXPOSE; presenting before
+ * this can block in Palm's SDL for good) */
+static PDL_bool js_shown(PDL_JSParameters *p)
+{
+	SDL_Event e;
+
+	(void) p;
+	if (nsfb_webos_present_gate_ms != 0) {
+		nsfb_webos_present_gate_ms = 0;
+		memset(&e, 0, sizeof(e));
+		e.type = SDL_USEREVENT;	/* wake the main loop to present */
+		SDL_PushEvent(&e);
+	}
+	return PDL_TRUE;
+}
+
+/* the card went out of sight ("0") or came back ("1") */
+static PDL_bool js_visible(PDL_JSParameters *p)
+{
+	extern volatile int dukky_page_hidden;
+	int hidden = PDL_GetNumJSParams(p) > 0 &&
+		strcmp(PDL_GetJSParamString(p, 0), "0") == 0;
+	if (hidden != dukky_page_hidden)
+		fprintf(stderr, "card %s\n", hidden ? "hidden" : "visible");
+	dukky_page_hidden = hidden;
+	return PDL_TRUE;
+}
+
+static PDL_bool js_dialog_result(PDL_JSParameters *p)
+{
+	int n = PDL_GetNumJSParams(p);
+	pthread_mutex_lock(&dlg_lock);
+	if (dlg_state == 1) {
+		dlg_ok = n > 0 && strcmp(PDL_GetJSParamString(p, 0), "1") == 0;
+		free(dlg_text);
+		dlg_text = strdup(n > 1 ? PDL_GetJSParamString(p, 1) : "");
+		dlg_state = 2;
+	}
+	pthread_mutex_unlock(&dlg_lock);
+	PDL_JSReply(p, "ok");
+	return PDL_TRUE;
+}
+
+static void dlg_json_str(char *out, size_t outlen, const char *s, size_t max)
+{
+	size_t o = 0, n = 0;
+	if (outlen < 3) return;
+	out[o++] = '"';
+	for (; *s && o + 8 < outlen && n < max; s++, n++) {
+		unsigned char c = *s;
+		if (c == '"' || c == '\\') { out[o++] = '\\'; out[o++] = c; }
+		else if (c == '\n') { out[o++] = '\\'; out[o++] = 'n'; }
+		else if (c < 0x20) { o += snprintf(out + o, outlen - o, "\\u%04x", c); }
+		else out[o++] = c;
+	}
+	out[o++] = '"';
+	out[o] = 0;
+}
+
+/* exported interface documented in webos.h */
+bool webos_js_dialog(const char *kind, const char *msg, const char *def,
+		     char **out)
+{
+	char *json, km[32], *mm, *dm;
+	size_t ml = strlen(msg) * 6 + 16, dl = strlen(def) * 6 + 16;
+	uint64_t t0, now;
+	bool ok;
+	SDL_Event saved[64];
+	int nsaved = 0, i;
+
+	*out = NULL;
+	if (!js_bridge || dlg_state != 0)
+		return false;
+	mm = malloc(ml); dm = malloc(dl);
+	json = malloc(ml + dl + 128);
+	if (mm == NULL || dm == NULL || json == NULL) {
+		free(mm); free(dm); free(json);
+		return false;
+	}
+	dlg_json_str(km, sizeof km, kind, 16);
+	dlg_json_str(mm, ml, msg, 4000);
+	dlg_json_str(dm, dl, def, 1000);
+	sprintf(json, "{\"kind\":%s,\"message\":%s,\"value\":%s}", km, mm, dm);
+	pthread_mutex_lock(&dlg_lock);
+	dlg_state = 1;
+	pthread_mutex_unlock(&dlg_lock);
+	webos_js_call("jsDialog", json);
+	free(json); free(mm); free(dm);
+
+	/* modal: wait for the answer (handlers run on a PDL thread) */
+	nsu_getmonotonic_ms(&t0);
+	for (;;) {
+		int st;
+		pthread_mutex_lock(&dlg_lock);
+		st = dlg_state;
+		pthread_mutex_unlock(&dlg_lock);
+		if (st == 2)
+			break;
+		nsu_getmonotonic_ms(&now);
+		if (now - t0 > 10 * 60 * 1000)
+			break;
+		/* PDL delivers plugin->JS calls while SDL events are polled;
+		 * keep input events to put back after the dialog */
+		{
+			SDL_Event ev;
+			while (SDL_PollEvent(&ev)) {
+				if (nsaved < (int)(sizeof saved / sizeof saved[0]) &&
+				    ev.type != SDL_USEREVENT)
+					saved[nsaved++] = ev;
+			}
+		}
+		inject_poll_modal();
+		usleep(20000);
+	}
+	pthread_mutex_lock(&dlg_lock);
+	ok = dlg_state == 2 && dlg_ok;
+	if (ok) {
+		*out = dlg_text;
+		dlg_text = NULL;
+	}
+	free(dlg_text);
+	dlg_text = NULL;
+	dlg_state = 0;
+	pthread_mutex_unlock(&dlg_lock);
+	for (i = 0; i < nsaved; i++)
+		SDL_PushEvent(&saved[i]);
+	return true;
+}
+
+/* JS: plugin.getPrefs() -> JSON string */
+static PDL_bool js_get_prefs(PDL_JSParameters *p)
+{
+	pthread_mutex_lock(&jsq_lock);
+	PDL_JSReply(p, prefs_json ? prefs_json : "{}");
+	pthread_mutex_unlock(&jsq_lock);
+	return PDL_TRUE;
+}
+
+/* append a JSON string literal */
+static void json_str(char **buf, size_t *len, size_t *cap, const char *s)
+{
+	char tmp[8];
+	const char *c;
+	size_t need = strlen(s) * 6 + 3;
+
+	if (*len + need >= *cap) {
+		char *n = realloc(*buf, *cap + need + 256);
+		if (n == NULL)
+			return;
+		*buf = n;
+		*cap += need + 256;
+	}
+	(*buf)[(*len)++] = '"';
+	for (c = s; *c; c++) {
+		unsigned char ch = *c;
+		if (ch == '"' || ch == '\\') {
+			(*buf)[(*len)++] = '\\';
+			(*buf)[(*len)++] = ch;
+		} else if (ch < 0x20) {
+			snprintf(tmp, sizeof(tmp), "\\u%04x", ch);
+			memcpy(*buf + *len, tmp, 6);
+			*len += 6;
+		} else {
+			(*buf)[(*len)++] = ch;
+		}
+	}
+	(*buf)[(*len)++] = '"';
+	(*buf)[*len] = 0;
+}
+
+static void json_raw(char **buf, size_t *len, size_t *cap, const char *s)
+{
+	size_t l = strlen(s);
+	if (*len + l + 1 >= *cap) {
+		char *n = realloc(*buf, *cap + l + 256);
+		if (n == NULL)
+			return;
+		*buf = n;
+		*cap += l + 256;
+	}
+	memcpy(*buf + *len, s, l + 1);
+	*len += l;
+}
+
+/* rebuild the preferences JSON handed to the Enyo preferences view */
+static void webos_prefs_refresh(void)
+{
+	char *buf = NULL;
+	size_t len = 0, cap = 0;
+	char tmp[256];
+	ssize_t it = 0;
+	const char *name;
+	bool first = true;
+
+	snprintf(tmp, sizeof(tmp),
+		 "{\"enableJavascript\":%s,"
+		 "\"loadImages\":%s,\"blockAds\":%s,\"doNotTrack\":%s,"
+		 "\"mobileSites\":%s,"
+		 "\"fontSize\":%d,\"searchProvider\":%d,\"providers\":[",
+		 nsoption_bool(enable_javascript) ? "true" : "false",
+		 nsoption_bool(foreground_images) ? "true" : "false",
+		 nsoption_bool(block_advertisements) ? "true" : "false",
+		 nsoption_bool(do_not_track) ? "true" : "false",
+		 nsoption_bool(webos_mobile_ua) ? "true" : "false",
+		 nsoption_int(font_size),
+		 nsoption_int(search_provider));
+	json_raw(&buf, &len, &cap, tmp);
+	while ((it = search_web_iterate_providers(it, &name)) != -1) {
+		if (!first)
+			json_raw(&buf, &len, &cap, ",");
+		first = false;
+		json_str(&buf, &len, &cap, name);
+	}
+	json_raw(&buf, &len, &cap, "]}");
+
+	pthread_mutex_lock(&jsq_lock);
+	free(prefs_json);
+	prefs_json = buf;
+	pthread_mutex_unlock(&jsq_lock);
+}
+
+static void webos_prefs_save(void)
+{
+	nsoption_write(WEBOS_USER_DIR "/Choices", NULL, NULL);
+	webos_prefs_refresh();
+}
+
+/* clearing private data */
+struct cookie_ref { struct cookie_ref *next; char *d, *p, *n; };
+static struct cookie_ref *cookie_refs;
+
+static bool collect_cookie(const struct cookie_data *c)
+{
+	struct cookie_ref *r = calloc(1, sizeof(*r));
+	if (r == NULL)
+		return false;
+	r->d = strdup(c->domain);
+	r->p = strdup(c->path);
+	r->n = strdup(c->name);
+	r->next = cookie_refs;
+	cookie_refs = r;
+	return true;
+}
+
+static bool reset_visit(nsurl *url, const struct url_data *data)
+{
+	(void)data;
+	urldb_reset_url_visit_data(url);
+	return true;
+}
+
+static void webos_clear(const char *what)
+{
+	if (strcmp(what, "cookies") == 0) {
+		cookie_refs = NULL;
+		urldb_iterate_cookies(collect_cookie);
+		while (cookie_refs != NULL) {
+			struct cookie_ref *r = cookie_refs;
+			cookie_refs = r->next;
+			urldb_delete_cookie(r->d, r->p, r->n);
+			free(r->d); free(r->p); free(r->n); free(r);
+		}
+		urldb_save_cookies(nsoption_charp(cookie_jar));
+	} else if (strcmp(what, "history") == 0) {
+		urldb_iterate_entries(reset_visit);
+		urldb_save(WEBOS_USER_DIR "/URLs");
+	} else if (strcmp(what, "cache") == 0) {
+		FILE *f;
+		llcache_clean(true);
+		/* the disk cache is in use; empty it at the next start */
+		f = fopen(WEBOS_USER_DIR "/cache.clear", "w");
+		if (f != NULL)
+			fclose(f);
+	}
+}
+
+static void rm_tree(const char *path)
+{
+	DIR *d = opendir(path);
+	struct dirent *e;
+	char sub[1024];
+	struct stat st;
+
+	if (d == NULL) {
+		unlink(path);
+		return;
+	}
+	while ((e = readdir(d)) != NULL) {
+		if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+			continue;
+		snprintf(sub, sizeof(sub), "%s/%s", path, e->d_name);
+		if (lstat(sub, &st) == 0 && S_ISDIR(st.st_mode))
+			rm_tree(sub);
+		else
+			unlink(sub);
+	}
+	closedir(d);
+	rmdir(path);
+}
+
+static void webos_set_pref(const char *name, const char *value)
+{
+	bool b = (strcmp(value, "true") == 0 || strcmp(value, "1") == 0);
+	bool relayout = false;
+
+	if (strcmp(name, "enableJavascript") == 0) {
+		nsoption_set_bool(enable_javascript, b);
+		webos_gui_site_refresh();
+	} else if (strcmp(name, "loadImages") == 0) {
+		nsoption_set_bool(foreground_images, b);
+		nsoption_set_bool(background_images, b);
+	} else if (strcmp(name, "blockAds") == 0) {
+		nsoption_set_bool(block_advertisements, b);
+	} else if (strcmp(name, "doNotTrack") == 0) {
+		nsoption_set_bool(do_not_track, b);
+	} else if (strcmp(name, "mobileSites") == 0) {
+		nsoption_set_bool(webos_mobile_ua, b);
+	} else if (strcmp(name, "fontSize") == 0) {
+		int v = atoi(value);
+		if (v >= 80 && v <= 300) {
+			nsoption_set_int(font_size, v);
+			relayout = true;
+		}
+	} else if (strcmp(name, "searchProvider") == 0) {
+		nsoption_set_int(search_provider, atoi(value));
+		search_web_select_provider(atoi(value));
+	} else {
+		return;
+	}
+	webos_prefs_save();
+	if (relayout)
+		webos_gui_reload();
+}
+
+/* exported interface documented in webos.h */
+/* exported interface documented in webos.h */
+bool webos_is_start_page(const char *url)
+{
+	size_t n, e = sizeof("/res/welcome.html") - 1;
+
+	if (url == NULL || strncmp(url, "file://", 7) != 0)
+		return false;
+	n = strlen(url);
+	return n > e && strcmp(url + n - e, "/res/welcome.html") == 0;
+}
+
+void webos_page_loaded(const char *url, const char *title)
+{
+	char *buf = NULL;
+	size_t len = 0, cap = 0;
+
+	if (url == NULL || webos_is_start_page(url))
+		return;	/* (the start page is not history) */
+	json_str(&buf, &len, &cap, "");	/* allocate */
+	len = 0;
+	if (buf == NULL)
+		return;
+	buf[len++] = '{';
+	buf[len] = 0;
+	json_str(&buf, &len, &cap, "url");
+	if (buf != NULL) { buf[len++] = ':'; buf[len] = 0; }
+	json_str(&buf, &len, &cap, url);
+	if (buf != NULL) { buf[len++] = ','; buf[len] = 0; }
+	json_str(&buf, &len, &cap, "title");
+	if (buf != NULL) { buf[len++] = ':'; buf[len] = 0; }
+	json_str(&buf, &len, &cap, title != NULL ? title : "");
+	if (buf == NULL || len + 2 >= cap) {
+		free(buf);
+		return;
+	}
+	buf[len++] = '}';
+	buf[len] = 0;
+	webos_js_call("pageLoaded", buf);
+	free(buf);
+}
+
+/* exported interface documented in webos.h */
+void webos_js_call(const char *fn, const char *arg)
+{
+	const char *params[1];
+
+	if (!js_bridge)
+		return;
+	params[0] = arg ? arg : "";
+	if (PDL_CallJS(fn, params, 1) != PDL_NOERROR) {
+		NSLOG(netsurf, INFO, "PDL_CallJS(%s): %s", fn, PDL_GetError());
+	}
+}
+
+/* exported interface documented in webos.h */
+bool webos_is_hybrid(void)
+{
+	return js_bridge;
+}
+
+/* exported interface documented in webos.h */
+void webos_js_init(void)
+{
+	if (PDL_IsPlugin() != PDL_TRUE) {
+		webos_prefs_refresh();
+		return;
+	}
+	PDL_RegisterJSHandler("command", js_command);
+	dukky_user_abort = webos_user_abort;
+	PDL_RegisterJSHandler("getPrefs", js_get_prefs);
+	PDL_RegisterJSHandler("dialogResult", js_dialog_result);
+	PDL_RegisterJSHandler("shown", js_shown);
+	PDL_RegisterJSHandler("visible", js_visible);
+	if (PDL_JSRegistrationComplete() != PDL_NOERROR) {
+		fprintf(stderr, "PDL_JSRegistrationComplete: %s\n",
+			PDL_GetError());
+		return;
+	}
+	js_bridge = true;
+	webos_prefs_refresh();
+	webos_js_call("ready", "");
+	fprintf(stderr, "hybrid bridge ready\n");
+}
+
+static void webos_run_command(char **a)
+{
+	NSLOG(netsurf, INFO, "js command %s(%s, %s)", a[0], a[1], a[2]);
+	if (strcmp(a[0], "navigate") == 0) {
+		webos_gui_navigate(a[1]);
+	} else if (strcmp(a[0], "setPref") == 0) {
+		webos_set_pref(a[1], a[2]);
+	} else if (strcmp(a[0], "clear") == 0) {
+		webos_clear(a[1]);
+	} else if (strcmp(a[0], "paste") == 0) {
+		webos_gui_paste(a[1]);
+	} else if (strcmp(a[0], "editMenu") == 0) {
+		webos_gui_edit_menu(a[1]);
+	} else if (strcmp(a[0], "saveImage") == 0) {
+		webos_gui_save_image(a[1], a[2]);
+	} else if (strcmp(a[0], "reader") == 0) {
+		webos_gui_reader();
+	} else if (strcmp(a[0], "report") == 0) {
+		webos_gui_report();
+	} else if (strcmp(a[0], "siteJs") == 0) {
+		webos_gui_toggle_site_js();
+	} else if (strcmp(a[0], "cancelDownload") == 0) {
+		webos_download_cancel(atoi(a[1]));
+	} else if (strcmp(a[0], "keyboard") == 0) {
+		webos_keyboard_state(strcmp(a[1], "shown") == 0);
+	}
+}
+
+/* the page's script is stopped when the user leaves the page meanwhile
+ * (dukky_check_timeout): a new address waiting in the command queue, or
+ * a tap on back/forward/stop/reload waiting in SDL's event queue */
+static bool webos_user_abort(void)
+{
+	struct webos_jscmd *c;
+	SDL_Event ev[16];
+	bool nav = false;
+	int i, n;
+
+	pthread_mutex_lock(&jsq_lock);
+	for (c = jsq_head; c != NULL && !nav; c = c->next)
+		nav = strcmp(c->arg[0], "navigate") == 0;
+	pthread_mutex_unlock(&jsq_lock);
+	if (nav)
+		return true;
+	/* debug injection (tests) stands in for both: peek, don't consume */
+	if (inject_enabled) {
+		FILE *f = fopen(INJECT_FILE, "r");
+		if (f != NULL) {
+			char line[1024];
+			int x, y;
+			while (!nav && fgets(line, sizeof line, f) != NULL)
+				nav = strncmp(line, "js navigate ", 12) == 0 ||
+				      (sscanf(line, "tap %d %d", &x, &y) == 2 &&
+				       webos_gui_toolbar_nav_hit(x, y));
+			fclose(f);
+			if (nav)
+				return true;
+		}
+	}
+	n = SDL_PeepEvents(ev, 16, SDL_PEEKEVENT,
+			   SDL_EVENTMASK(SDL_MOUSEBUTTONDOWN));
+	for (i = 0; i < n; i++)
+		if (ev[i].button.button == SDL_BUTTON_LEFT &&
+		    webos_gui_toolbar_nav_hit(ev[i].button.x, ev[i].button.y))
+			return true;
+	return false;
+}
+
+/* exported interface documented in webos.h */
+void webos_js_poll(void)
+{
+	struct webos_jscmd *list, *c;
+
+	if (jsq_head == NULL)
+		return;
+	pthread_mutex_lock(&jsq_lock);
+	list = jsq_head;
+	jsq_head = jsq_tail = NULL;
+	pthread_mutex_unlock(&jsq_lock);
+	while (list != NULL) {
+		c = list;
+		list = c->next;
+		webos_run_command(c->arg);
+		free(c->arg[0]); free(c->arg[1]); free(c->arg[2]);
+		free(c);
+	}
+}
+
+/* exported interface documented in webos.h */
+void webos_user_options(void)
+{
+	/* user preferences, written by the preferences view */
+	nsoption_read(WEBOS_USER_DIR "/Choices", NULL);
+	if (access(WEBOS_USER_DIR "/cache.clear", F_OK) == 0) {
+		rm_tree(WEBOS_USER_DIR "/cache");
+		mkdir_p(WEBOS_USER_DIR "/cache");
+		unlink(WEBOS_USER_DIR "/cache.clear");
+	}
+}
+
+/* exported interface documented in webos.h */
+void webos_debug_init(void)
+{
+
+	if (access(WEBOS_USER_DIR "/cprof-start", F_OK) == 0) {
+		signal(SIGUSR2, cprof_usr2);
+		cprof_start();
+	}
+	if (access(WEBOS_USER_DIR "/debug-inject", F_OK) == 0) {
+		fprintf(stderr, "debug input injection enabled\n");
+		unlink(INJECT_FILE);
+		inject_enabled = true;
+		schedule_ui_callback(inject_poll);
+		framebuffer_schedule(500, inject_poll, NULL);
+	}
+}
+
+#endif

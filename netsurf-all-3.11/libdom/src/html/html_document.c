@@ -70,6 +70,7 @@
 #include "core/attr.h"
 #include "core/string.h"
 #include "utils/namespace.h"
+#include <dom/dom.h>
 #include "utils/utils.h"
 
 static const struct dom_html_document_vtable html_document_vtable = {
@@ -545,6 +546,14 @@ _dom_html_document_create_element_internal(
 		return exc;
 
 	params.type = _dom_html_document_get_element_type(html, params.name);
+
+	/* only HTML element names are case-folded: others (SVG, MathML,
+	 * script-made namespaces) keep their case */
+	if (namespace != NULL && dom_string_isequal(namespace,
+			dom_namespaces[DOM_NAMESPACE_HTML]) == false) {
+		dom_string_unref(params.name);
+		params.name = dom_string_ref(in_tag_name);
+	}
 	params.doc = html;
 	params.namespace = namespace;
 	params.prefix = prefix;

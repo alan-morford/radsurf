@@ -23,6 +23,8 @@ struct dom_html_input_element {
 	bool default_value_set; /**< Whether default_value has been set */
 	bool checked; /**< Whether the element has been checked by a click */
 	bool checked_set;
+	dom_string *value; /**< The value, once set (dirty value) */
+	bool value_set;
 };
 
 /* Create a dom_html_input_element object */

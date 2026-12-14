@@ -1,0 +1,4 @@
+#!/bin/bash
+NSROOT=${NSROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}; case "$NSROOT" in */tests) NSROOT=${NSROOT%/tests};; esac; . "$NSROOT/scripts/settings.sh"
+# devclose : close every NetSurf card (hybrid web app)
+"$NSROOT/tools/dev" 'for P in $(luna-send -n 1 palm://com.palm.applicationManager/running "{}" </dev/null | grep -o "\"com.radsurf.browser\", \"processid\": \"[0-9]*\"" | grep -o "[0-9]*\"$" | tr -d "\""); do luna-send -n 1 palm://com.palm.applicationManager/close "{\"processId\":\"$P\"}" </dev/null >/dev/null; done; for i in 1 2 3 4 5 6; do pidof netsurf >/dev/null || break; sleep 1; done; kill -9 $(pidof netsurf) 2>/dev/null; true'

@@ -444,6 +444,151 @@ fetch_fdset(fd_set *read_fd_set,
 	return NSERROR_OK;
 }
 
+/* Ad and tracker hosts (and their subdomains).  Their scripts are the
+ * slowest part of news and sports pages on this hardware and they keep
+ * pages from ever finishing loading.  Only subresources are refused:
+ * following a link to one of these hosts still works. */
+static const char *const fetch_block_hosts[] = {
+	"doubleclick.net", "googlesyndication.com", "googleadservices.com",
+	"googletagservices.com", "adservice.google.com",
+	"google-analytics.com", "googletagmanager.com", "imasdk.googleapis.com",
+	"amazon-adsystem.com", "adnxs.com", "adsrvr.org", "criteo.com",
+	"criteo.net", "rubiconproject.com", "pubmatic.com", "openx.net",
+	"casalemedia.com", "indexww.com", "3lift.com", "sharethrough.com",
+	"teads.tv", "33across.com", "smartadserver.com", "yieldmo.com",
+	"sonobi.com", "gumgum.com", "media.net", "taboola.com", "outbrain.com",
+	"mgid.com", "revcontent.com", "zemanta.com", "nativo.com",
+	"moatads.com", "doubleverify.com", "adsafeprotected.com",
+	"scorecardresearch.com", "quantserve.com", "quantcount.com",
+	"chartbeat.com", "chartbeat.net", "hotjar.com", "optimizely.com",
+	"krxd.net", "bluekai.com", "demdex.net", "everesttech.net",
+	"permutive.com", "permutive.app", "liadm.com", "bat.bing.com",
+	"connect.facebook.net", "ads-twitter.com", "analytics.twitter.com",
+	"ads.linkedin.com", "px.ads.linkedin.com", "nr-data.net",
+	"js-agent.newrelic.com", "browser-intake-datadoghq.com",
+	"datadoghq-browser-agent.com", "ads.yahoo.com", "advertising.com",
+	"adform.net", "bidswitch.net", "contextweb.com", "lijit.com",
+	"sovrn.com", "id5-sync.com", "crwdcntrl.net", "tapad.com",
+	"agkn.com", "mathtag.com", "turn.com", "rlcdn.com", "exelator.com",
+	"adsymptotic.com",
+	NULL
+};
+
+bool fetch_host_blocked(nsurl *url)
+{
+	lwc_string *host;
+	const char *h;
+	size_t hl;
+	int i;
+	bool hit = false;
+
+	if (!nsoption_bool(block_ad_hosts))
+		return false;
+	host = nsurl_get_component(url, NSURL_HOST);
+	if (host == NULL)
+		return false;
+	h = lwc_string_data(host);
+	hl = lwc_string_length(host);
+	for (i = 0; fetch_block_hosts[i] != NULL && !hit; i++) {
+		size_t bl = strlen(fetch_block_hosts[i]);
+		if (hl < bl || strncasecmp(h + hl - bl,
+				fetch_block_hosts[i], bl) != 0)
+			continue;
+		hit = (hl == bl || h[hl - bl - 1] == '.');
+	}
+	lwc_string_unref(host);
+	return hit;
+}
+
+
+/* Video players.  Nothing plays here (media elements refuse play()), yet
+ * a page's player libraries, streams and embedded players are among the
+ * heaviest things it loads: megabytes of script that run for minutes on
+ * this hardware.  Refused as subresources: player libraries by name,
+ * stream and video files, and video hosts when embedded by another site
+ * (visiting the host itself still works). */
+static const char *const fetch_media_hosts[] = {
+	"youtube.com", "youtube-nocookie.com", "googlevideo.com",
+	"player.vimeo.com", "vimeo.com", "players.brightcove.net",
+	"brightcove.net", "brightcove.com", "brightcovecdn.com",
+	"jwplayer.com", "jwpcdn.com", "jwpsrv.com", "jwplatform.com",
+	"jwpltx.com", "dailymotion.com", "dmcdn.net", "dmxleo.com",
+	"vidible.tv", "connatix.com", "anyclip.com", "primis.tech",
+	"aniview.com", "ex.co", "playbuzz.com", "kaltura.com", "kaltura.net",
+	"ooyala.com", "jwplayer.net", "springserve.com", "spotxchange.com",
+	"vidazoo.com", "minutemedia-prebid.com", "stream.mux.com",
+	"wistia.com", "wistia.net", "streamable.com", "twitch.tv",
+	NULL
+};
+static const char *const fetch_media_paths[] = {
+	"/hls.js", "/hls.min.js", "/hls.light", "hls.mjs", "/dash.all",
+	"dash.mediaplayer", "shaka-player", "/video.js", "/video.min.js",
+	"/video.es.js", "videojs", "jwplayer", "/betamax", "mux-player",
+	"/plyr.", "mediaelement-and-player", "flowplayer", "/clappr",
+	"/videoplayer", "/video-player", "/video_player", "bitmovinplayer",
+	"/iframe_api", "/player_api", "www-widgetapi",
+	NULL
+};
+static const char *const fetch_media_exts[] = {
+	".m3u8", ".mpd", ".mp4", ".m4s", ".webm", ".m4v", ".mov", ".ogv",
+	NULL
+};
+
+static bool host_ends(const char *h, size_t hl, const char *b)
+{
+	size_t bl = strlen(b);
+	if (hl < bl || strncasecmp(h + hl - bl, b, bl) != 0)
+		return false;
+	return hl == bl || h[hl - bl - 1] == '.';
+}
+
+static bool fetch_media_blocked(nsurl *url, nsurl *referer)
+{
+	lwc_string *host, *path, *rhost = NULL;
+	const char *h, *p;
+	size_t hl, pl;
+	int i;
+	bool hit = false;
+
+	if (!nsoption_bool(block_media_players))
+		return false;
+
+	path = nsurl_get_component(url, NSURL_PATH);
+	if (path != NULL) {
+		p = lwc_string_data(path);
+		pl = lwc_string_length(path);
+		for (i = 0; fetch_media_exts[i] != NULL && !hit; i++) {
+			size_t el = strlen(fetch_media_exts[i]);
+			hit = pl > el && strncasecmp(p + pl - el,
+					fetch_media_exts[i], el) == 0;
+		}
+		for (i = 0; fetch_media_paths[i] != NULL && !hit; i++)
+			hit = strcasestr(p, fetch_media_paths[i]) != NULL;
+		lwc_string_unref(path);
+		if (hit)
+			return true;
+	}
+
+	host = nsurl_get_component(url, NSURL_HOST);
+	if (host == NULL)
+		return false;
+	h = lwc_string_data(host);
+	hl = lwc_string_length(host);
+	if (referer != NULL)
+		rhost = nsurl_get_component(referer, NSURL_HOST);
+	for (i = 0; fetch_media_hosts[i] != NULL && !hit; i++) {
+		if (!host_ends(h, hl, fetch_media_hosts[i]))
+			continue;
+		/* a video site's own pages load its own player */
+		hit = rhost == NULL || !host_ends(lwc_string_data(rhost),
+				lwc_string_length(rhost), fetch_media_hosts[i]);
+	}
+	if (rhost != NULL)
+		lwc_string_unref(rhost);
+	lwc_string_unref(host);
+	return hit;
+}
+
 /* exported interface documented in content/fetch.h */
 nserror
 fetch_start(nsurl *url,
@@ -460,6 +605,15 @@ fetch_start(nsurl *url,
 {
 	struct fetch *fetch;
 	lwc_string *scheme;
+
+	if (!verifiable && fetch_host_blocked(url)) {
+		NSLOG(fetch, INFO, "blocked %s", nsurl_access(url));
+		return NSERROR_NO_FETCH_HANDLER;
+	}
+	if (!verifiable && fetch_media_blocked(url, referer)) {
+		NSLOG(fetch, INFO, "blocked media %s", nsurl_access(url));
+		return NSERROR_NO_FETCH_HANDLER;
+	}
 
 	fetch = calloc(1, sizeof (*fetch));
 	if (fetch == NULL) {

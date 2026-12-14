@@ -28,6 +28,7 @@
 
 #include "framebuffer/gui.h"
 #include "framebuffer/fbtk.h"
+#include "framebuffer/webos.h"
 #include "framebuffer/image_data.h"
 
 #include "widget.h"
@@ -52,6 +53,11 @@ fb_redraw_bitmap(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		/* transparent polygon filling isnt working so fake it */
 		nsfb_plot_rectangle_fill(nsfb, &bbox, widget->bg);
 	}
+#ifdef __webos__
+	else if (widget->bg == FBTK_CHROME_BG) {
+		webos_chrome_paint(nsfb, &bbox);
+	}
+#endif
 
 	/* plot the image */
 	nsfb_plot_bitmap(nsfb,

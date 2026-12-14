@@ -543,8 +543,10 @@ knockout_plot_rectangle(const struct redraw_context *ctx,
 			return NSERROR_OK;
 		}
 
-		/* fills both knock out and get knocked out */
-		knockout_calculate(ctx, kx0, ky0, kx1, ky1, NULL);
+		/* fills both knock out and get knocked out; a see-through
+		 * fill (top byte set: 255 - alpha) hides nothing under it */
+		if ((pstyle->fill_colour >> 24) == 0)
+			knockout_calculate(ctx, kx0, ky0, kx1, ky1, NULL);
 		knockout_boxes[knockout_box_cur].bbox = *rect;
 		knockout_boxes[knockout_box_cur].deleted = false;
 		knockout_boxes[knockout_box_cur].child = NULL;
@@ -921,6 +923,24 @@ knockout_plot_bitmap(const struct redraw_context *ctx,
 }
 
 
+/* rounded clipping reads and writes the target directly: flush first */
+static nserror
+knockout_plot_rounded_clip(const struct redraw_context *ctx,
+		const struct rect *box, const float *radii, bool begin)
+{
+	nserror res;
+	if (real_plot.rounded_clip == NULL)
+		return NSERROR_OK;
+	res = knockout_plot_flush(ctx);
+	if (res != NSERROR_OK)
+		return res;
+	res = real_plot.rounded_clip(ctx, box, radii, begin);
+	/* the flush reset the clip: restore it */
+	knockout_plot_clip(ctx, &clip_cur);
+	return res;
+}
+
+
 /**
  * Start of a group of objects.
  *
@@ -1023,4 +1043,5 @@ const struct plotter_table knockout_plotters = {
 	.flush = knockout_plot_flush,
 	.path = knockout_plot_path,
 	.option_knockout = true,
+	.rounded_clip = knockout_plot_rounded_clip,
 };

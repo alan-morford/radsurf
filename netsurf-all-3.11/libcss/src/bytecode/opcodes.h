@@ -196,6 +196,29 @@ enum op_color {
 	COLOR_SET			= 0x0080
 };
 
+enum op_aspect_ratio {
+	ASPECT_RATIO_AUTO		= 0x0000,
+	ASPECT_RATIO_SET		= 0x0080
+};
+
+enum op_ns_translate {
+	NS_TRANSLATE_SET		= 0x0080
+};
+
+enum op_fill {
+	FILL_TRANSPARENT		= 0x0000,
+	FILL_CURRENT_COLOR		= 0x0001,
+	FILL_NONE			= 0x0002,
+	FILL_SET			= 0x0080
+};
+
+enum op_stroke {
+	STROKE_TRANSPARENT		= 0x0000,
+	STROKE_CURRENT_COLOR		= 0x0001,
+	STROKE_NONE			= 0x0002,
+	STROKE_SET			= 0x0080
+};
+
 enum op_column_count {
 	COLUMN_COUNT_AUTO		= 0x0000,
 	COLUMN_COUNT_SET		= 0x0080
@@ -209,6 +232,24 @@ enum op_column_fill {
 enum op_column_gap {
 	COLUMN_GAP_NORMAL		= 0x0000,
 	COLUMN_GAP_SET			= 0x0080
+};
+
+enum op_grid_raw {
+	GRID_RAW_NONE			= 0x0000,
+	GRID_RAW_SET			= 0x0080
+};
+
+enum op_object_fit {
+	OBJECT_FIT_FILL			= 0x0000,
+	OBJECT_FIT_CONTAIN		= 0x0001,
+	OBJECT_FIT_COVER		= 0x0002,
+	OBJECT_FIT_NONE			= 0x0003,
+	OBJECT_FIT_SCALE_DOWN		= 0x0004
+};
+
+enum op_row_gap {
+	ROW_GAP_NORMAL			= 0x0000,
+	ROW_GAP_SET			= 0x0080
 };
 
 enum op_column_rule_color {
@@ -306,7 +347,22 @@ enum op_cursor {
 	CURSOR_TEXT			= 0x000d,
 	CURSOR_WAIT			= 0x000e,
 	CURSOR_HELP			= 0x000f,
-	CURSOR_PROGRESS			= 0x0010
+	CURSOR_PROGRESS			= 0x0010,
+	CURSOR_NONE			= 0x0011,
+	CURSOR_CONTEXT_MENU		= 0x0012,
+	CURSOR_CELL			= 0x0013,
+	CURSOR_VERTICAL_TEXT		= 0x0014,
+	CURSOR_ALIAS			= 0x0015,
+	CURSOR_COPY			= 0x0016,
+	CURSOR_NO_DROP			= 0x0017,
+	CURSOR_NOT_ALLOWED		= 0x0018,
+	CURSOR_EW_RESIZE		= 0x0019,
+	CURSOR_NS_RESIZE		= 0x001a,
+	CURSOR_NESW_RESIZE		= 0x001b,
+	CURSOR_NWSE_RESIZE		= 0x001c,
+	CURSOR_COL_RESIZE		= 0x001d,
+	CURSOR_ROW_RESIZE		= 0x001e,
+	CURSOR_ALL_SCROLL		= 0x001f
 };
 
 enum op_direction {
@@ -334,7 +390,8 @@ enum op_display {
 	DISPLAY_FLEX			= 0x0010,
 	DISPLAY_INLINE_FLEX		= 0x0011,
 	DISPLAY_GRID			= 0x0012,
-	DISPLAY_INLINE_GRID		= 0x0013
+	DISPLAY_INLINE_GRID		= 0x0013,
+	DISPLAY_CONTENTS		= 0x0014
 };
 
 enum op_elevation {
@@ -833,7 +890,8 @@ enum op_widows {
 enum op_width {
 	WIDTH_SET			= 0x0080,
 
-	WIDTH_AUTO			= 0x0000
+	WIDTH_AUTO			= 0x0000,
+	WIDTH_FIT_CONTENT		= 0x0001
 };
 
 enum op_word_spacing {

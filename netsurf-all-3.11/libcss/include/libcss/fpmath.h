@@ -57,7 +57,16 @@ css_subtract_fixed(const css_fixed x, const css_fixed y) {
 
 static inline css_fixed
 css_divide_fixed(const css_fixed x, const css_fixed y) {
-	int64_t xx = ((int64_t)x * (1 << CSS_RADIX_POINT)) / y;
+	int64_t xx;
+
+	/* 32-bit when it fits: 64-bit division is a slow libgcc call on
+	 * ARM cores without a divide instruction */
+	if (x > -(1 << (30 - CSS_RADIX_POINT)) &&
+	    x < (1 << (30 - CSS_RADIX_POINT)) && y != -1)
+		return (css_fixed)(((int32_t)x * (1 << CSS_RADIX_POINT)) /
+				(int32_t)y);
+
+	xx = ((int64_t)x * (1 << CSS_RADIX_POINT)) / y;
 
 	if (xx < INT_MIN)
 		xx = INT_MIN;

@@ -32,4 +32,8 @@
  */
 bool convert_special_elements(dom_node *node, html_content *content, struct box *box, bool *convert_children);
 
+#ifdef __webos__
+char *html_image_source(dom_node *img);
+#endif
+
 #endif

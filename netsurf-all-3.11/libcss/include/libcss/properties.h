@@ -140,6 +140,45 @@ enum css_properties_e {
 	CSS_PROP_ORDER				= 0x07b,
 	CSS_PROP_FILL_OPACITY			= 0x07c,
 	CSS_PROP_STROKE_OPACITY			= 0x07d,
+	CSS_PROP_ROW_GAP			= 0x07e,
+	CSS_PROP_OBJECT_FIT			= 0x07f,
+	CSS_PROP_GRID_TEMPLATE_COLUMNS	= 0x080,
+	CSS_PROP_GRID_TEMPLATE_ROWS	= 0x081,
+	CSS_PROP_GRID_TEMPLATE_AREAS	= 0x082,
+	CSS_PROP_GRID_AUTO_COLUMNS	= 0x083,
+	CSS_PROP_GRID_AUTO_ROWS	= 0x084,
+	CSS_PROP_GRID_AUTO_FLOW	= 0x085,
+	CSS_PROP_GRID_COLUMN_START	= 0x086,
+	CSS_PROP_GRID_COLUMN_END	= 0x087,
+	CSS_PROP_GRID_ROW_START	= 0x088,
+	CSS_PROP_GRID_ROW_END	= 0x089,
+	CSS_PROP_JUSTIFY_ITEMS	= 0x08a,
+	CSS_PROP_JUSTIFY_SELF	= 0x08b,
+	CSS_PROP_FILL		= 0x08c,
+	CSS_PROP_STROKE		= 0x08d,
+	/* internal: a declaration using var(), resolved when cascading, and
+	 * a custom property (--name) definition */
+	/* transform's translation (the only part laid out) */
+	CSS_PROP_NS_TRANSLATE_X	= 0x08e,
+	CSS_PROP_NS_TRANSLATE_Y	= 0x08f,
+	CSS_PROP_ASPECT_RATIO	= 0x090,
+	/* border-radius (horizontal) and background-size, as lengths */
+	CSS_PROP_NS_RADIUS_TL	= 0x091,
+	CSS_PROP_NS_RADIUS_TR	= 0x092,
+	CSS_PROP_NS_RADIUS_BR	= 0x093,
+	CSS_PROP_NS_RADIUS_BL	= 0x094,
+	CSS_PROP_NS_BG_SIZE_W	= 0x095,
+	CSS_PROP_NS_BG_SIZE_H	= 0x096,
+	/* a linear gradient background, in a compact form (see language.c) */
+	CSS_PROP_NS_GRADIENT	= 0x097,
+	/* the first outer box-shadow, compact: "x y blur spread aarrggbb" */
+	CSS_PROP_NS_SHADOW	= 0x098,
+	CSS_PROP_X_VARDECL	= 0x099,
+	CSS_PROP_X_CUSTOM	= 0x09a,
+	/* transform's rotation (degrees) and transform-origin */
+	CSS_PROP_NS_ROTATE	= 0x09b,
+	CSS_PROP_NS_TORIGIN_X	= 0x09c,
+	CSS_PROP_NS_TORIGIN_Y	= 0x09d,
 
 	CSS_N_PROPERTIES
 };
@@ -414,7 +453,22 @@ enum css_cursor_e {
 	CSS_CURSOR_TEXT				= 0x0e,
 	CSS_CURSOR_WAIT				= 0x0f,
 	CSS_CURSOR_HELP				= 0x10,
-	CSS_CURSOR_PROGRESS			= 0x11
+	CSS_CURSOR_PROGRESS			= 0x11,
+	CSS_CURSOR_NONE				= 0x12,
+	CSS_CURSOR_CONTEXT_MENU		= 0x13,
+	CSS_CURSOR_CELL			= 0x14,
+	CSS_CURSOR_VERTICAL_TEXT		= 0x15,
+	CSS_CURSOR_ALIAS			= 0x16,
+	CSS_CURSOR_COPY			= 0x17,
+	CSS_CURSOR_NO_DROP			= 0x18,
+	CSS_CURSOR_NOT_ALLOWED		= 0x19,
+	CSS_CURSOR_EW_RESIZE		= 0x1a,
+	CSS_CURSOR_NS_RESIZE		= 0x1b,
+	CSS_CURSOR_NESW_RESIZE		= 0x1c,
+	CSS_CURSOR_NWSE_RESIZE		= 0x1d,
+	CSS_CURSOR_COL_RESIZE		= 0x1e,
+	CSS_CURSOR_ROW_RESIZE		= 0x1f,
+	CSS_CURSOR_ALL_SCROLL		= 0x20
 };
 
 enum css_direction_e {
@@ -444,13 +498,35 @@ enum css_display_e {
 	CSS_DISPLAY_FLEX			= 0x11,
 	CSS_DISPLAY_INLINE_FLEX			= 0x12,
 	CSS_DISPLAY_GRID			= 0x13,
-	CSS_DISPLAY_INLINE_GRID			= 0x14
+	CSS_DISPLAY_INLINE_GRID			= 0x14,
+	CSS_DISPLAY_CONTENTS			= 0x15
 };
 
 enum css_empty_cells_e {
 	CSS_EMPTY_CELLS_INHERIT			= 0x0,
 	CSS_EMPTY_CELLS_SHOW			= 0x1,
 	CSS_EMPTY_CELLS_HIDE			= 0x2
+};
+
+/* fill / stroke (SVG paint): a colour of 0 (transparent black) is "never
+ * set" -- the SVG attributes then apply */
+enum css_ns_translate_e {
+	CSS_NS_TRANSLATE_INHERIT	= 0x0,
+	CSS_NS_TRANSLATE_SET		= 0x1
+};
+
+enum css_fill_e {
+	CSS_FILL_INHERIT		= 0x0,
+	CSS_FILL_COLOR			= 0x1,
+	CSS_FILL_NONE			= 0x2,
+	CSS_FILL_CURRENT_COLOR		= 0x3
+};
+
+enum css_stroke_e {
+	CSS_STROKE_INHERIT		= 0x0,
+	CSS_STROKE_COLOR		= 0x1,
+	CSS_STROKE_NONE			= 0x2,
+	CSS_STROKE_CURRENT_COLOR	= 0x3
 };
 
 enum css_fill_opacity_e {
@@ -787,6 +863,34 @@ enum css_right_e {
 	CSS_RIGHT_AUTO				= 0x2
 };
 
+/* grid properties: computed value is the declaration's text (NULL for the
+ * initial value); NetSurf's layout parses it */
+enum css_grid_raw_e {
+	CSS_GRID_RAW_INHERIT			= 0x0,
+	CSS_GRID_RAW_SET			= 0x1
+};
+
+enum css_object_fit_e {
+	CSS_OBJECT_FIT_INHERIT			= 0x0,
+	CSS_OBJECT_FIT_FILL			= 0x1,
+	CSS_OBJECT_FIT_CONTAIN			= 0x2,
+	CSS_OBJECT_FIT_COVER			= 0x3,
+	CSS_OBJECT_FIT_NONE			= 0x4,
+	CSS_OBJECT_FIT_SCALE_DOWN		= 0x5
+};
+
+enum css_row_gap_e {
+	CSS_ROW_GAP_INHERIT			= CSS_COLUMN_GAP_INHERIT,
+	CSS_ROW_GAP_SET				= CSS_COLUMN_GAP_SET,
+	CSS_ROW_GAP_NORMAL			= CSS_COLUMN_GAP_NORMAL
+};
+
+enum css_aspect_ratio_e {
+	CSS_ASPECT_RATIO_INHERIT		= 0x0,
+	CSS_ASPECT_RATIO_AUTO			= 0x1,
+	CSS_ASPECT_RATIO_SET			= 0x2
+};
+
 enum css_stroke_opacity_e {
 	CSS_STROKE_OPACITY_INHERIT		= 0x0,
 	CSS_STROKE_OPACITY_SET			= 0x1
@@ -883,7 +987,9 @@ enum css_widows_e {
 enum css_width_e {
 	CSS_WIDTH_INHERIT			= 0x0,
 	CSS_WIDTH_SET				= 0x1,
-	CSS_WIDTH_AUTO				= 0x2
+	CSS_WIDTH_AUTO				= 0x2,
+	/* internal: fit-content / max-content (see css_computed_width) */
+	CSS_WIDTH_FIT_CONTENT			= 0x3
 };
 
 enum css_word_spacing_e {

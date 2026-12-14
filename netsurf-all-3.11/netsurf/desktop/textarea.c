@@ -120,6 +120,7 @@ struct textarea {
 	struct textarea_utf8 password;	/**< Text for obscured display */
 
 	struct textarea_utf8 *show;	/**< Points at .text or .password */
+	char *placeholder;	/**< Hint shown while empty, or NULL */
 
 	struct {
 		int line;		/**< Line caret is on */
@@ -1871,6 +1872,7 @@ struct textarea *textarea_create(const textarea_flags flags,
 		return NULL;
 	}
 
+	ret->placeholder = NULL;
 	ret->callback = callback;
 	ret->data = data;
 
@@ -1987,7 +1989,24 @@ void textarea_destroy(struct textarea *ta)
 
 	free(ta->text.data);
 	free(ta->lines);
+	free(ta->placeholder);
 	free(ta);
+}
+
+
+/* exported interface, documented in textarea.h */
+void textarea_set_placeholder(struct textarea *ta, const char *text,
+		size_t len)
+{
+	free(ta->placeholder);
+	ta->placeholder = NULL;
+	if (text == NULL || len == 0)
+		return;
+	ta->placeholder = malloc(len + 1);
+	if (ta->placeholder == NULL)
+		return;
+	memcpy(ta->placeholder, text, len);
+	ta->placeholder[len] = '\0';
 }
 
 
@@ -2262,6 +2281,27 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 	}
 
 	plot_style_fill_bg.fill_colour = ta->sel_fstyle.background;
+
+	/* placeholder: the text colour faded toward the background */
+	if (ta->placeholder != NULL && ta->text.len <= 1) {
+		colour fg = ta->fstyle.foreground;
+		colour b = ta->fstyle.background != NS_TRANSPARENT ?
+				ta->fstyle.background : bg;
+		colour mix = 0;
+		int sh;
+		for (sh = 0; sh < 24; sh += 8) {
+			unsigned int cf = (fg >> sh) & 0xff, cb = (b >> sh) & 0xff;
+			mix |= ((cf * 45 + cb * 55) / 100) << sh;
+		}
+		fstyle = ta->fstyle;
+		fstyle.size = fsize;
+		fstyle.foreground = mix;
+		ctx->plot->clip(ctx, &r);
+		ctx->plot->text(ctx, &fstyle,
+				x + ta->border_width + ta->pad_left - ta->scroll_x,
+				y + text_y_offset_baseline - ta->scroll_y,
+				ta->placeholder, strlen(ta->placeholder));
+	}
 
 	for (line = line0;
 	     (line <= line1) &&	(y + line * ta->line_height <= r.y1 + ta->scroll_y);

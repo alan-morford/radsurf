@@ -7,6 +7,7 @@
 
 #include <assert.h>
 #include <string.h>
+#include <strings.h>
 
 #include "treebuilder/modes.h"
 #include "treebuilder/internal.h"
@@ -112,6 +113,21 @@ static hubbub_error aa_clone_and_replace_entries(
 		hubbub_treebuilder *treebuilder,
 		formatting_list_entry *element);
 
+
+/* HTML void elements missing from the element table */
+static bool is_void_unknown(const hubbub_tag *tag)
+{
+	static const char *const names[] = { "source", "track" };
+	size_t i;
+
+	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		size_t l = strlen(names[i]);
+		if (tag->name.len == l && strncasecmp(
+				(const char *) tag->name.ptr, names[i], l) == 0)
+			return true;
+	}
+	return false;
+}
 
 /**
  * Handle tokens in "in body" insertion mode
@@ -400,6 +416,10 @@ hubbub_error process_start_tag(hubbub_treebuilder *treebuilder,
 			type == TD || type == TFOOT || type == TH ||
 			type == THEAD || type == TR) {
 		/** \todo parse error */
+	} else if (type == UNKNOWN && is_void_unknown(&token->data.tag)) {
+		/* "source", "track": void elements this table predates
+		 * (inserted and closed at once, like "param") */
+		err = insert_element(treebuilder, &token->data.tag, false);
 	} else {
 		err = process_phrasing_in_body(treebuilder, token);
 	}

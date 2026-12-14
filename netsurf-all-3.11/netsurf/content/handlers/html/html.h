@@ -58,8 +58,11 @@ struct plot_font_style;
 struct html_stylesheet {
 	struct dom_node *node; /**< dom node associated with sheet */
 	struct hlcache_handle *sheet;
+	/** previous version of a changed <style>, used until sheet is done */
+	struct hlcache_handle *old_sheet;
 	bool modified;
 	bool unused;
+	bool removed;	/**< element no longer in the document */
 };
 
 
@@ -84,6 +87,9 @@ struct html_script {
 	bool ready_exec;
 	bool async;
 	bool defer;
+	bool module;	/**< type="module" (run by js_exec_module) */
+	struct dom_node *node;	/**< the element (external scripts), for its
+				 * load and error events */
 };
 
 
@@ -178,6 +184,13 @@ struct content_html_frames *html_get_frameset(struct hlcache_handle *h);
  * used by core browser
  */
 struct content_html_iframe *html_get_iframe(struct hlcache_handle *h);
+
+/**
+ * A child iframe window of an HTML content finished loading: queue the
+ * load event at its element.
+ */
+void html_iframe_loaded(struct hlcache_handle *parent,
+		struct browser_window *child);
 
 /**
  * obtain html base target from handle

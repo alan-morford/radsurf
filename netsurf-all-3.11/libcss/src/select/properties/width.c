@@ -17,6 +17,15 @@
 css_error css__cascade_width(uint32_t opv, css_style *style,
 		css_select_state *state)
 {
+	/* fit-content / max-content: a type of its own, no length */
+	if (hasFlagValue(opv) == false &&
+			getValue(opv) == WIDTH_FIT_CONTENT) {
+		if (css__outranks_existing(getOpcode(opv), isImportant(opv),
+				state, getFlagValue(opv)))
+			return set_width(state->computed,
+					CSS_WIDTH_FIT_CONTENT, 0, CSS_UNIT_PX);
+		return CSS_OK;
+	}
 	return css__cascade_length_auto(opv, style, state, set_width);
 }
 

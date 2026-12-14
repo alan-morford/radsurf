@@ -104,6 +104,12 @@ NSOPTION_INTEGER(disc_cache_age, 28)
 /** Whether to block advertisements */
 NSOPTION_BOOL(block_advertisements, false)
 
+/** refuse subresource fetches to known ad and tracker hosts */
+NSOPTION_BOOL(block_ad_hosts, true)
+
+/** refuse video players, their streams and third-party video embeds */
+NSOPTION_BOOL(block_media_players, true)
+
 /** Disable website tracking, see	                
  * http://www.w3.org/Submission/2011/SUBM-web-tracking-protection-20110224/#dnt-uas */
 NSOPTION_BOOL(do_not_track, false)
@@ -134,6 +140,11 @@ NSOPTION_INTEGER(expire_url, 28)
 
 /** Default font family */
 NSOPTION_INTEGER(font_default, PLOT_FONT_FAMILY_SANS_SERIF)
+
+#ifdef __webos__
+/** webOS: ask sites for their mobile version */
+NSOPTION_BOOL(webos_mobile_ua, false)
+#endif
 
 /** ca-bundle location */
 NSOPTION_STRING(ca_bundle, NULL)

@@ -107,6 +107,9 @@ dom_exception dom_html_input_element_set_tab_index(
 dom_exception dom_html_input_element_get_type(
 	dom_html_input_element *input, dom_string **type);
 
+dom_exception dom_html_input_element_set_type(
+	dom_html_input_element *input, dom_string *type);
+
 dom_exception dom_html_input_element_get_use_map(
 	dom_html_input_element *input, dom_string **use_map);
 

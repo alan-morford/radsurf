@@ -24,6 +24,7 @@
 #include <assert.h>
 #include <limits.h>
 #include <string.h>
+#include <math.h>
 #include <stdlib.h>
 
 #include <svgtiny.h>
@@ -166,7 +167,8 @@ svg_redraw_internal(struct content *c,
 		    const struct rect *clip,
 		    const struct redraw_context *ctx,
 		    float scale,
-		    colour background_colour)
+		    colour background_colour,
+		    const struct content_redraw_data *data)
 {
 	svg_content *svg = (svg_content *) c;
 	float transform[6];
@@ -185,6 +187,25 @@ svg_redraw_internal(struct content *c,
 	transform[3] = (float) height / (float) c->height;
 	transform[4] = x;
 	transform[5] = y;
+
+	if (data != NULL && data->rotate != 0) {
+		/* rotate about (rot_ox, rot_oy): p' = R (p - o) + o */
+		float rad = data->rotate * 0.017453293f;
+		float cs = cosf(rad), sn = sinf(rad);
+		float ox = data->rot_ox, oy = data->rot_oy;
+		float a = transform[0], b = transform[1];
+		float cc = transform[2], d = transform[3];
+		float e = transform[4] - ox, f = transform[5] - oy;
+		/* snap quarter turns so lines stay crisp */
+		if (fabsf(cs) < 1e-4f) cs = 0;
+		if (fabsf(sn) < 1e-4f) sn = 0;
+		transform[0] = cs * a - sn * b;
+		transform[1] = sn * a + cs * b;
+		transform[2] = cs * cc - sn * d;
+		transform[3] = sn * cc + cs * d;
+		transform[4] = cs * e - sn * f + ox;
+		transform[5] = sn * e + cs * f + oy;
+	}
 
 #define BGR(c) ((c) == svgtiny_TRANSPARENT ? NS_TRANSPARENT :		\
 		((svgtiny_RED((c))) |					\
@@ -256,7 +277,7 @@ static bool svg_redraw(struct content *c, struct content_redraw_data *data,
 		return svg_redraw_internal(c, x, y,
 				data->width, data->height,
 				clip, ctx, data->scale,
-				data->background_colour);
+				data->background_colour, data);
 	} else {
 		/* Tiled redraw required.  SVG repeats to extents of clip
 		 * rectangle, in x, y or both directions */
@@ -284,7 +305,7 @@ static bool svg_redraw(struct content *c, struct content_redraw_data *data,
 				if (!svg_redraw_internal(c, x, y,
 						data->width, data->height,
 						clip, ctx, data->scale,
-						data->background_colour)) {
+						data->background_colour, NULL)) {
 					return false;
 				}
 			}

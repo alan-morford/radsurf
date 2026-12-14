@@ -110,6 +110,8 @@ const css_border_color_func border_color_funcs[4] = {
 	[LEFT]   = css_computed_border_left_color,
 };
 
+static bool layout_replaced_is_compressible(struct box *b);
+
 /* forward declaration to break cycles */
 static void layout_minmax_block(
 		struct box *block,
@@ -268,6 +270,7 @@ static void layout_minmax_table(struct box *table,
 	enum css_width_e wtype;
 	css_fixed value = 0;
 	css_unit unit = CSS_UNIT_PX;
+	bool fixed_layout;
 
 	/* check if the widths have already been calculated */
 	if (table->max_width != UNKNOWN_MAX_WIDTH)
@@ -279,6 +282,18 @@ static void layout_minmax_table(struct box *table,
 		return;
 	}
 	col = table->col;
+
+	/* table-layout: fixed (with a width) sizes columns from the table's
+	 * width, not from what the cells hold: cell content must not force
+	 * such a table wider than its container */
+	{
+		css_fixed fv;
+		css_unit fu;
+		fixed_layout = css_computed_table_layout(table->style) ==
+				CSS_TABLE_LAYOUT_FIXED &&
+				css_computed_width(table->style, &fv, &fu) ==
+				CSS_WIDTH_SET;
+	}
 
 	/* start with 0 except for fixed-width columns */
 	for (i = 0; i != table->columns; i++) {
@@ -322,7 +337,7 @@ static void layout_minmax_table(struct box *table,
 			continue;
 
 		/* update column min, max widths using cell widths */
-		if (col[i].min < cell->min_width)
+		if (col[i].min < cell->min_width && !fixed_layout)
 			col[i].min = cell->min_width;
 		if (col[i].max < cell->max_width)
 			col[i].max = cell->max_width;
@@ -353,7 +368,7 @@ static void layout_minmax_table(struct box *table,
 		min += (cell->columns - 1) * border_spacing_h;
 
 		/* distribute extra min to spanned columns */
-		if (min < cell->min_width) {
+		if (min < cell->min_width && !fixed_layout) {
 			if (flexible_columns == 0) {
 				extra = 1 + (cell->min_width - min) /
 						cell->columns;
@@ -782,7 +797,7 @@ layout_minmax_line(struct box *first,
 						INTTOFIX(1), CSS_UNIT_EM));
 		}
 
-		if (min < width && !box_has_percentage_max_width(b))
+		if (min < width && !layout_replaced_is_compressible(b))
 			min = width;
 		if (width > 0)
 			max += width;
@@ -869,6 +884,88 @@ layout_minmax_inline_container(struct box *inline_container,
  * \post  block->min_width and block->max_width filled in,
  *        0 <= block->min_width <= block->max_width
  */
+/**
+ * A replaced element sized by percentage (width:100%, max-width:100%) can
+ * shrink to its container, so it adds nothing to the container's minimum
+ * width (CSS Sizing 3, "compressible replaced elements").  Otherwise a large
+ * image in a responsive layout forces everything around it wider than the
+ * screen.
+ */
+static bool layout_replaced_is_compressible(struct box *b)
+{
+	css_fixed value = 0;
+	css_unit unit = CSS_UNIT_PX;
+
+	if (b->style == NULL)
+		return false;
+	if (box_has_percentage_max_width(b))
+		return true;
+	return css_computed_width(b->style, &value, &unit) ==
+			CSS_WIDTH_SET && unit == CSS_UNIT_PCT;
+}
+
+
+/**
+ * A flex item's contribution to its row container's intrinsic widths.
+ *
+ * The item's own min/max widths are its content's (the flex algorithm
+ * shrinks it down to those), but a fixed width is what it contributes to
+ * the container's size: an empty 18px icon makes an inline-flex 18px wide.
+ */
+static void layout_flex_item_contribution(struct box *child,
+		const html_content *content, int *cmin, int *cmax)
+{
+	css_fixed width = 0, value = 0;
+	css_unit wunit = CSS_UNIT_PX, unit = CSS_UNIT_PX;
+	int fixed = 0, w;
+	float frac = 0;
+	bool border_box;
+
+	if (child->style == NULL ||
+	    css_computed_width(child->style, &width, &wunit) !=
+			CSS_WIDTH_SET || wunit == CSS_UNIT_PCT)
+		return;
+	if (css_computed_flex_basis(child->style, &value, &unit) ==
+			CSS_FLEX_BASIS_SET)
+		return;
+
+	w = FIXTOINT(css_unit_len2device_px(child->style,
+			&content->unit_len_ctx, width, wunit));
+	if (css_computed_min_width(child->style, &value, &unit) ==
+			CSS_MIN_WIDTH_SET && unit != CSS_UNIT_PCT) {
+		int v = FIXTOINT(css_unit_len2device_px(child->style,
+				&content->unit_len_ctx, value, unit));
+		if (w < v)
+			w = v;
+	}
+	if (css_computed_max_width(child->style, &value, &unit) ==
+			CSS_MAX_WIDTH_SET && unit != CSS_UNIT_PCT) {
+		int v = FIXTOINT(css_unit_len2device_px(child->style,
+				&content->unit_len_ctx, value, unit));
+		if (v >= 0 && w > v)
+			w = v;
+	}
+
+	border_box = css_computed_box_sizing(child->style) ==
+			CSS_BOX_SIZING_BORDER_BOX;
+	calculate_mbp_width(&content->unit_len_ctx, child->style, LEFT,
+			true, !border_box, !border_box, &fixed, &frac);
+	calculate_mbp_width(&content->unit_len_ctx, child->style, RIGHT,
+			true, !border_box, !border_box, &fixed, &frac);
+	w += fixed;
+	if (w < 0)
+		w = 0;
+	*cmin = *cmax = w;
+}
+
+
+/* exported interface documented in layout_internal.h */
+void layout_grid_item_contribution(struct box *child,
+		const html_content *content, int *cmin, int *cmax)
+{
+	layout_flex_item_contribution(child, content, cmin, cmax);
+}
+
 static void layout_minmax_block(
 		struct box *block,
 		const struct gui_layout_table *font_func,
@@ -888,6 +985,7 @@ static void layout_minmax_block(
 	bool using_min_border_box = false;
 	bool using_max_border_box = false;
 	bool child_has_height = false;
+	int flex_items = 0;
 
 	assert(block->type == BOX_BLOCK ||
 			block->type == BOX_FLEX ||
@@ -921,6 +1019,9 @@ static void layout_minmax_block(
 		block->flags |= NEED_MIN;
 	} else if (block->parent && (block->parent->type == BOX_FLEX)) {
 		/* box is flex item */
+		block->flags |= NEED_MIN;
+	} else if (block->style && css_computed_width_fit_content(block->style)) {
+		/* width: fit-content shrinks to fit */
 		block->flags |= NEED_MIN;
 	}
 
@@ -960,6 +1061,29 @@ static void layout_minmax_block(
 			max = html_get_box_tree(block->object)->max_width;
 		} else {
 			min = max = content_get_width(block->object);
+			/* a sized image is that size, also as a flex item
+			 * (whose fixed width is not applied below): its
+			 * natural size would otherwise set its minimum */
+			if (lh__box_is_flex_item(block) && block->style != NULL) {
+				int iw = content_get_width(block->object);
+				int ih = content_get_height(block->object);
+				if (wtype == CSS_WIDTH_SET && wunit != CSS_UNIT_PCT) {
+					min = max = FIXTOINT(css_unit_len2device_px(
+						block->style, &content->unit_len_ctx,
+						width, wunit));
+				} else if (wtype != CSS_WIDTH_SET &&
+					   htype == CSS_HEIGHT_SET &&
+					   hunit != CSS_UNIT_PCT && ih > 0) {
+					int h = FIXTOINT(css_unit_len2device_px(
+						block->style, &content->unit_len_ctx,
+						height, hunit));
+					min = max = (int)((long long)h * iw / ih);
+				}
+				if (min < 0)
+					min = max = 0;
+			}
+			if (layout_replaced_is_compressible(block))
+				min = 0;
 		}
 
 		block->flags |= HAS_HEIGHT;
@@ -1014,16 +1138,35 @@ static void layout_minmax_block(
 			}
 
 			if (lh__box_is_flex_container(block) &&
+			    !layout_box_is_grid(block) &&
 			    lh__flex_main_is_horizontal(block)) {
+				/* the column gap goes between items */
+				int gap = 0;
+				if (flex_items++ > 0 && block->style != NULL) {
+					css_fixed len = 0;
+					css_unit unit = CSS_UNIT_PX;
+					if (css_computed_column_gap(block->style,
+							&len, &unit) ==
+							CSS_COLUMN_GAP_SET &&
+					    unit != CSS_UNIT_PCT)
+						gap = FIXTOINT(css_unit_len2device_px(
+							block->style, &content->unit_len_ctx,
+							len, unit));
+				}
+				int cmin = child->min_width;
+				int cmax = child->max_width;
+				layout_flex_item_contribution(child, content,
+						&cmin, &cmax);
+				max += gap;
 				if (block->style != NULL &&
 				    css_computed_flex_wrap(block->style) ==
 						CSS_FLEX_WRAP_NOWRAP) {
-					min += child->min_width;
+					min += cmin + gap;
 				} else {
-					if (min < child->min_width)
-						min = child->min_width;
+					if (min < cmin)
+						min = cmin;
 				}
-				max += child->max_width;
+				max += cmax;
 
 			} else {
 				if (min < child->min_width)
@@ -1035,6 +1178,12 @@ static void layout_minmax_block(
 			if (child_has_height)
 				block->flags |= HAS_HEIGHT;
 		}
+	}
+
+	if (layout_box_is_grid(block) && !block->object) {
+		/* the tracks' sizes, not the widest item */
+		layout_grid_minmax(block, (html_content *) content,
+				&min, &max);
 	}
 
 	if (max < min) {
@@ -1148,6 +1297,32 @@ static void layout_minmax_block(
  * \param  max_neg_margin  updated to to maximum negative margin encountered
  * \return  next box that current margin collapses to, or NULL if none.
  */
+/**
+ * Whether an in-flow box has a height of its own (aspect-ratio, or a
+ * positive height or min-height): it is not empty, so margins cannot
+ * collapse through it (CSS 2.1 8.3.1), whatever it contains.
+ */
+static bool layout_box_has_own_height(const struct box *box)
+{
+	css_fixed v = 0;
+	css_unit u = CSS_UNIT_PX;
+
+	if (box->style == NULL || box->type != BOX_BLOCK ||
+	    css_computed_position(box->style) == CSS_POSITION_ABSOLUTE ||
+	    css_computed_position(box->style) == CSS_POSITION_FIXED)
+		return false;
+	if (css_computed_aspect_ratio(box->style, &v) ==
+			CSS_ASPECT_RATIO_SET && v > 0)
+		return true;
+	if (css_computed_height(box->style, &v, &u) == CSS_HEIGHT_SET &&
+	    u != CSS_UNIT_PCT && v > 0)
+		return true;
+	if (ns_computed_min_height(box->style, &v, &u) == CSS_MIN_HEIGHT_SET &&
+	    u != CSS_UNIT_PCT && v > 0)
+		return true;
+	return false;
+}
+
 static struct box*
 layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
 			 struct box *box,
@@ -1156,6 +1331,8 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
 			 int *max_pos_margin,
 			 int *max_neg_margin)
 {
+	struct box *start = box;
+
 	assert(block != NULL);
 
 	while (box != NULL) {
@@ -1187,6 +1364,8 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
 			/* Check whether box is the box current margin collapses
 			 * to */
 			if (box->flags & MAKE_HEIGHT ||
+					box->type == BOX_FLEX ||
+					box->type == BOX_TABLE ||
 					box->border[TOP].width ||
 					box->padding[TOP] ||
 					(box->style &&
@@ -1200,18 +1379,36 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
 		}
 
 
-		/* Find next box */
+		/* Find next box (an absolutely positioned box is out of
+		 * flow: its contents and margins never collapse with ours) */
 		if (box->type == BOX_BLOCK && !box->object && box->children &&
 				box->style &&
+				css_computed_position(box->style) !=
+					CSS_POSITION_ABSOLUTE &&
+				css_computed_position(box->style) !=
+					CSS_POSITION_FIXED &&
 				css_computed_overflow_y(box->style) ==
 				CSS_OVERFLOW_VISIBLE) {
 			/* Down into children. */
 			box = box->children;
 		} else {
+			/* a box with a height of its own ends the collapse */
+			if (layout_box_has_own_height(box))
+				return box;
 			if (!box->next) {
 				/* No more siblings:
 				 * Go up to first ancestor with a sibling. */
 				do {
+					/* leaving a box with a height of its own,
+					 * entered by this search (the start box or
+					 * inside it): the margin stays with it */
+					struct box *p = box->parent, *a;
+					for (a = p; a != NULL && a != block &&
+							a != start; a = a->parent)
+						;
+					if (a == start && p != block &&
+					    layout_box_has_own_height(p))
+						return p;
 					/* Apply bottom margin */
 					if (*max_pos_margin <
 							box->margin[BOTTOM])
@@ -1233,11 +1430,17 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
 				}
 			}
 
-			/* Apply bottom margin */
-			if (*max_pos_margin < box->margin[BOTTOM])
-				*max_pos_margin = box->margin[BOTTOM];
-			else if (*max_neg_margin < -box->margin[BOTTOM])
-				*max_neg_margin = -box->margin[BOTTOM];
+			/* Apply bottom margin (in-flow boxes only) */
+			if (box->style == NULL ||
+			    (css_computed_position(box->style) !=
+					CSS_POSITION_ABSOLUTE &&
+			     css_computed_position(box->style) !=
+					CSS_POSITION_FIXED)) {
+				if (*max_pos_margin < box->margin[BOTTOM])
+					*max_pos_margin = box->margin[BOTTOM];
+				else if (*max_neg_margin < -box->margin[BOTTOM])
+					*max_neg_margin = -box->margin[BOTTOM];
+			}
 
 			/* To next sibling. */
 			box = box->next;
@@ -1519,8 +1722,37 @@ layout_block_find_dimensions(const css_unit_ctx *unit_len_ctx,
 				min_width, max_width, min_height, max_height);
 	}
 
+	if (width == AUTO && style != NULL && box->object == NULL &&
+			css_computed_width_fit_content(style) &&
+			box->max_width != UNKNOWN_MAX_WIDTH) {
+		/* width: fit-content (max-content): shrink-to-fit, as a
+		 * float (CSS 2.1 10.3.5); auto margins then centre it */
+		int fixed = 0;
+		float frac = 0;
+		int avail = available_width - lm - rm;
+		/* min/max widths include margins (layout_minmax_block) */
+		calculate_mbp_width(unit_len_ctx, style, LEFT,
+				true, true, true, &fixed, &frac);
+		calculate_mbp_width(unit_len_ctx, style, RIGHT,
+				true, true, true, &fixed, &frac);
+		width = min(max(box->min_width, avail), box->max_width);
+		width -= fixed + (int)(frac * available_width);
+		if (width < 0)
+			width = 0;
+	}
 	box->width = layout_solve_width(box, available_width, width, lm, rm,
 			max_width, min_width);
+	if (height == AUTO) {
+		/* aspect-ratio: the height follows the width */
+		int ah = layout_aspect_height(box, box->width);
+		if (ah != AUTO) {
+			if (max_height >= 0 && ah > max_height)
+				ah = max_height;
+			if (min_height > 0 && ah < min_height)
+				ah = min_height;
+			height = ah;
+		}
+	}
 	box->height = height;
 
 	if (margin[TOP] == AUTO)
@@ -2306,7 +2538,14 @@ static bool layout_block_object(struct box *block)
 	      hlcache_handle_get_url(block->object), block->width);
 
 	if (content_can_reformat(block->object)) {
-		content_reformat(block->object, false, block->width, 1);
+		/* an HTML object is laid out to its width (its height
+		 * follows); an image (SVG) is drawn into its box: give it
+		 * the box's height too, or it is fitted into one pixel */
+		int h = 1;
+		if (content_get_type(block->object) != CONTENT_HTML &&
+				block->height != AUTO && block->height > 0)
+			h = block->height;
+		content_reformat(block->object, false, block->width, h);
 	} else {
 		/* Non-HTML objects */
 		/* this case handled already in
@@ -2726,6 +2965,240 @@ static int line_height(
  * \param  content  memory pool for any new boxes
  * \return  true on success, false on memory exhaustion
  */
+
+#define LAYOUT_NO_BASELINE INT_MIN
+
+/** text ascent of an inline/text box of the given height (its line height) */
+static int layout_text_ascent(const css_unit_ctx *ctx, const struct box *b)
+{
+	int fs = FIXTOINT(css_unit_len2device_px(b->style, ctx, INTTOFIX(1),
+			CSS_UNIT_EM));
+	return (b->height - fs) / 2 + (fs * 4) / 5;
+}
+
+/**
+ * First baseline of a box, relative to its padding edge (its x, y), or
+ * LAYOUT_NO_BASELINE.  An approximation of CSS 2.1 10.8.1: the baseline
+ * of the first line box (or replaced inline: its bottom edge) found in
+ * flow order, descending only a few levels.
+ */
+static int layout_box_baseline(const css_unit_ctx *ctx, const struct box *b,
+		int depth)
+{
+	const struct box *c;
+
+	if (depth > 8)
+		return LAYOUT_NO_BASELINE;
+	for (c = b->children; c != NULL; c = c->next) {
+		int bl;
+		if (c->style != NULL && (css_computed_position(c->style) ==
+					CSS_POSITION_ABSOLUTE ||
+				css_computed_position(c->style) ==
+					CSS_POSITION_FIXED ||
+				css_computed_float(c->style) == CSS_FLOAT_LEFT ||
+				css_computed_float(c->style) == CSS_FLOAT_RIGHT))
+			continue;
+		switch (c->type) {
+		case BOX_TEXT:
+			if (c->style == NULL || c->height <= 0 || c->text == NULL ||
+					c->length == 0)
+				continue;
+			return c->y + layout_text_ascent(ctx, c);
+		case BOX_INLINE:
+			if (lh__box_is_replace(c))
+				return c->y + c->padding[TOP] + c->height +
+						c->padding[BOTTOM];
+			continue;
+		case BOX_INLINE_CONTAINER:
+		case BOX_BLOCK:
+		case BOX_FLEX:
+		case BOX_INLINE_BLOCK:
+		case BOX_INLINE_FLEX:
+			if (c->type == BOX_INLINE_BLOCK && c->style != NULL &&
+					c->gadget == NULL &&
+					css_computed_overflow_y(c->style) !=
+						CSS_OVERFLOW_VISIBLE)
+				return c->y + c->padding[TOP] + c->height +
+					c->padding[BOTTOM] +
+					c->border[BOTTOM].width +
+					c->margin[BOTTOM];
+			bl = layout_box_baseline(ctx, c, depth + 1);
+			if (bl != LAYOUT_NO_BASELINE)
+				return c->y + bl;
+			continue;
+		default:
+			continue;
+		}
+	}
+	return LAYOUT_NO_BASELINE;
+}
+
+/**
+ * Align a line's text and inline-blocks on a common baseline.  Only lines
+ * holding an inline-block (or inline-flex) with vertical-align: baseline
+ * are changed; others keep the simple placement.
+ *
+ * 
+eturn  the line's new height, or -1 when unchanged
+ */
+static bool layout_inline_block_in_flow(const struct box *d)
+{
+	return (d->type == BOX_INLINE_BLOCK || d->type == BOX_INLINE_FLEX) &&
+			d->style != NULL &&
+			css_computed_position(d->style) != CSS_POSITION_ABSOLUTE &&
+			css_computed_position(d->style) != CSS_POSITION_FIXED &&
+			css_computed_float(d->style) != CSS_FLOAT_LEFT &&
+			css_computed_float(d->style) != CSS_FLOAT_RIGHT;
+}
+
+static int layout_margin_height(const struct box *d)
+{
+	return d->margin[TOP] + d->border[TOP].width + d->padding[TOP] +
+			d->height + d->padding[BOTTOM] +
+			d->border[BOTTOM].width + d->margin[BOTTOM];
+}
+
+static int layout_line_baselines(const css_unit_ctx *ctx, struct box *first,
+		struct box *end, int y, int pfs)
+{
+	struct box *d;
+	int asc = 0, bot = 0;
+	bool any = false;
+	css_fixed value;
+	css_unit unit;
+
+	for (d = first; d != end; d = d->next) {
+		if ((d->type == BOX_INLINE_BLOCK ||
+				d->type == BOX_INLINE_FLEX) &&
+				d->style != NULL &&
+				css_computed_position(d->style) !=
+					CSS_POSITION_ABSOLUTE &&
+				css_computed_position(d->style) !=
+					CSS_POSITION_FIXED &&
+				css_computed_float(d->style) != CSS_FLOAT_LEFT &&
+				css_computed_float(d->style) != CSS_FLOAT_RIGHT &&
+				(css_computed_vertical_align(d->style, &value,
+					&unit) == CSS_VERTICAL_ALIGN_BASELINE ||
+				 css_computed_vertical_align(d->style, &value,
+					&unit) == CSS_VERTICAL_ALIGN_MIDDLE)) {
+			any = true;
+			break;
+		}
+	}
+	if (!any)
+		return -1;
+
+	/* the ascent of every baseline-aligned item; vertical-align: middle
+	 * puts an inline-block's middle half an x-height above it */
+	for (d = first; d != end; d = d->next) {
+		int a;
+		if (d->style != NULL && layout_inline_block_in_flow(d) &&
+				css_computed_vertical_align(d->style, &value,
+					&unit) == CSS_VERTICAL_ALIGN_MIDDLE) {
+			a = layout_margin_height(d) / 2 + pfs / 4;
+			if (a > asc)
+				asc = a;
+			continue;
+		}
+		if (d->style == NULL || css_computed_vertical_align(d->style,
+				&value, &unit) != CSS_VERTICAL_ALIGN_BASELINE)
+			continue;
+		if (d->type == BOX_TEXT || d->type == BOX_INLINE_END ||
+				(d->type == BOX_INLINE &&
+				 !lh__box_is_replace(d))) {
+			a = layout_text_ascent(ctx, d);
+		} else if ((d->type == BOX_INLINE_BLOCK ||
+				d->type == BOX_INLINE_FLEX) &&
+				css_computed_position(d->style) !=
+					CSS_POSITION_ABSOLUTE &&
+				css_computed_position(d->style) !=
+					CSS_POSITION_FIXED &&
+				css_computed_float(d->style) != CSS_FLOAT_LEFT &&
+				css_computed_float(d->style) != CSS_FLOAT_RIGHT) {
+			int bl = (css_computed_overflow_y(d->style) ==
+					CSS_OVERFLOW_VISIBLE || d->gadget != NULL) ?
+					layout_box_baseline(ctx, d, 0) :
+					LAYOUT_NO_BASELINE;
+			if (bl == LAYOUT_NO_BASELINE)
+				bl = d->padding[TOP] + d->height +
+					d->padding[BOTTOM] +
+					d->border[BOTTOM].width +
+					d->margin[BOTTOM];
+			a = d->margin[TOP] + d->border[TOP].width + bl;
+		} else
+			continue;
+		if (a > asc)
+			asc = a;
+	}
+
+	/* place them on it */
+	for (d = first; d != end; d = d->next) {
+		int b2;
+		if (d->style == NULL)
+			continue;
+		if (layout_inline_block_in_flow(d) &&
+				css_computed_vertical_align(d->style, &value,
+					&unit) == CSS_VERTICAL_ALIGN_MIDDLE) {
+			d->y = y + asc - pfs / 4 - layout_margin_height(d) / 2 +
+					d->margin[TOP] + d->border[TOP].width;
+		} else if (css_computed_vertical_align(d->style, &value, &unit) ==
+				CSS_VERTICAL_ALIGN_BASELINE) {
+			if (d->type == BOX_TEXT || d->type == BOX_INLINE_END ||
+					(d->type == BOX_INLINE &&
+					 !lh__box_is_replace(d))) {
+				d->y = y + asc - layout_text_ascent(ctx, d);
+			} else if ((d->type == BOX_INLINE_BLOCK ||
+					d->type == BOX_INLINE_FLEX) &&
+					css_computed_position(d->style) !=
+						CSS_POSITION_ABSOLUTE &&
+					css_computed_position(d->style) !=
+						CSS_POSITION_FIXED &&
+					css_computed_float(d->style) !=
+						CSS_FLOAT_LEFT &&
+					css_computed_float(d->style) !=
+						CSS_FLOAT_RIGHT) {
+				int bl = (css_computed_overflow_y(d->style) ==
+						CSS_OVERFLOW_VISIBLE ||
+						d->gadget != NULL) ?
+						layout_box_baseline(ctx, d, 0) :
+						LAYOUT_NO_BASELINE;
+				if (bl == LAYOUT_NO_BASELINE)
+					bl = d->padding[TOP] + d->height +
+						d->padding[BOTTOM] +
+						d->border[BOTTOM].width +
+						d->margin[BOTTOM];
+				d->y = y + asc - bl;
+			}
+		}
+		if (d->type == BOX_TEXT || d->type == BOX_INLINE_END ||
+				d->type == BOX_BR ||
+				(d->type == BOX_INLINE &&
+				 !lh__box_is_replace(d)))
+			b2 = d->y - y + d->height;
+		else if (d->type == BOX_INLINE_BLOCK ||
+				d->type == BOX_INLINE_FLEX ||
+				d->type == BOX_INLINE) {
+			if (d->style != NULL && (css_computed_position(
+					d->style) == CSS_POSITION_ABSOLUTE ||
+					css_computed_position(d->style) ==
+						CSS_POSITION_FIXED ||
+					css_computed_float(d->style) ==
+						CSS_FLOAT_LEFT ||
+					css_computed_float(d->style) ==
+						CSS_FLOAT_RIGHT))
+				continue;
+			b2 = d->y - y + d->padding[TOP] + d->height +
+					d->padding[BOTTOM] +
+					d->border[BOTTOM].width +
+					d->margin[BOTTOM];
+		} else
+			continue;
+		if (b2 > bot)
+			bot = b2;
+	}
+	return bot;
+}
+
 static bool
 layout_line(struct box *first,
 	    int *width,
@@ -2753,6 +3226,9 @@ layout_line(struct box *first,
 	bool place_below = false;
 	int space_before = 0, space_after = 0;
 	unsigned int inline_count = 0;
+	/* opening tags of inlines counted in inline_count: no break
+	 * opportunity comes between one and the content that follows it */
+	unsigned int inline_opens = 0;
 	unsigned int i;
 	const struct gui_layout_table *font_func = content->font_func;
 	plot_font_style_t fstyle;
@@ -3083,6 +3559,10 @@ layout_line(struct box *first,
 			split_box = b;
 			move_y = true;
 			inline_count++;
+			if (b->type == BOX_INLINE && !b->object &&
+			    !(b->flags & REPLACE_DIM) &&
+			    !(b->flags & IFRAME) && !b->gadget && !b->text)
+				inline_opens++;
 		} else if (b->type == BOX_BR) {
 			b->x = x;
 			b->width = 0;
@@ -3254,7 +3734,11 @@ layout_line(struct box *first,
 		      inline_count);
 
 		if ((split == 0 || x1 - x0 <= x + space_before + w) &&
-				!left && !right && inline_count == 1) {
+				((!left && !right &&
+				inline_count - inline_opens <= 1) ||
+				split_box->type == BOX_INLINE_END)) {
+			/* (an inline's end has no break before it: it stays
+			 * with the content it closes) */
 			/* first word of box doesn't fit, but no floats and
 			 * first box on line so force in */
 			if (split == 0 || split == split_box->length) {
@@ -3269,11 +3753,22 @@ layout_line(struct box *first,
 				b = split_box->next;
 			}
 			x += space_before + w;
+			/* the ends of inlines that close right after it have
+			 * no break before them: keep them on this line */
+			while (b != NULL && b->type == BOX_INLINE_END) {
+				b->x = x;
+				b->width = 0;
+				b->height = b->inline_end->height;
+				x += b->padding[RIGHT] +
+						b->border[RIGHT].width +
+						b->margin[RIGHT];
+				b = b->next;
+			}
 
 			NSLOG(layout, DEBUG,  "forcing");
 
 		} else if ((split == 0 || x1 - x0 <= x + space_before + w) &&
-				inline_count == 1) {
+				inline_count - inline_opens <= 1) {
 			/* first word of first box doesn't fit, but a float is
 			 * taking some of the width so move below it */
 			assert(left || right);
@@ -3389,8 +3884,9 @@ layout_line(struct box *first,
 				used_height = d->height;
 			}
 		} else if ((d->type == BOX_INLINE) ||
-				d->type == BOX_INLINE_BLOCK) {
-			/* replaced inlines and inline-blocks */
+				d->type == BOX_INLINE_BLOCK ||
+				d->type == BOX_INLINE_FLEX) {
+			/* replaced inlines, inline-blocks and inline-flex */
 			d->x += x0;
 			d->y = *y + d->border[TOP].width + d->margin[TOP];
 			h = d->margin[TOP] + d->border[TOP].width +
@@ -3433,6 +3929,85 @@ layout_line(struct box *first,
 				d->y += 0.75 * (used_height - d->height);
 				break;
 			}
+		}
+	}
+
+	/* inline-blocks sit on the text baseline */
+	{
+		const css_computed_style *ps = first->parent != NULL &&
+				first->parent->parent != NULL ?
+				first->parent->parent->style : NULL;
+		int pfs = ps == NULL ? 0 : FIXTOINT(css_unit_len2device_px(ps,
+				&content->unit_len_ctx, INTTOFIX(1),
+				CSS_UNIT_EM));
+		int h = layout_line_baselines(&content->unit_len_ctx, first, b,
+				*y, pfs);
+		if (h > 0)
+			used_height = h;
+	}
+
+	/* vertical-align: <length> | <percentage> on inline-blocks and
+	 * replaced inlines: raise (or lower) the bottom margin edge from the
+	 * line's baseline; grow the line if anything moves above its top */
+	{
+		const css_computed_style *ps = first->parent != NULL &&
+				first->parent->parent != NULL ?
+				first->parent->parent->style : NULL;
+		int base = 0, min_top = 0, max_bot = used_height;
+		bool any = false;
+
+		if (ps != NULL) {
+			int fs = FIXTOINT(css_unit_len2device_px(ps,
+					&content->unit_len_ctx, INTTOFIX(1),
+					CSS_UNIT_EM));
+			int lh = line_height(&content->unit_len_ctx, ps);
+			base = (lh - fs) / 2 + (fs * 4) / 5;
+		}
+		for (d = first; d != b; d = d->next) {
+			css_fixed value = 0;
+			css_unit unit = CSS_UNIT_PX;
+			int off, mh, top;
+
+			if (!(d->type == BOX_INLINE_BLOCK ||
+					d->type == BOX_INLINE_FLEX ||
+					(d->type == BOX_INLINE &&
+					 lh__box_is_replace(d))) ||
+					d->style == NULL ||
+					css_computed_position(d->style) ==
+						CSS_POSITION_ABSOLUTE ||
+					css_computed_position(d->style) ==
+						CSS_POSITION_FIXED ||
+					css_computed_vertical_align(d->style,
+						&value, &unit) !=
+						CSS_VERTICAL_ALIGN_SET)
+				continue;
+			if (unit == CSS_UNIT_PCT)
+				off = FIXTOINT(FDIV(FMUL(value, INTTOFIX(
+					line_height(&content->unit_len_ctx,
+						d->style))), F_100));
+			else
+				off = FIXTOINT(css_unit_len2device_px(d->style,
+					&content->unit_len_ctx, value, unit));
+			mh = d->margin[TOP] + d->border[TOP].width +
+					d->padding[TOP] + d->height +
+					d->padding[BOTTOM] +
+					d->border[BOTTOM].width +
+					d->margin[BOTTOM];
+			top = base - off - mh;
+			d->y = *y + top + d->border[TOP].width +
+					d->margin[TOP];
+			if (top < min_top)
+				min_top = top;
+			if (top + mh > max_bot)
+				max_bot = top + mh;
+			any = true;
+		}
+		if (any) {
+			if (min_top < 0) {
+				for (d = first; d != b; d = d->next)
+					d->y -= min_top;
+			}
+			used_height = max_bot - min_top;
 		}
 	}
 
@@ -3581,6 +4156,14 @@ bool layout_block_context(
 					block->style,
 					&content->unit_len_ctx,
 					gadget_size, gadget_unit));
+	}
+
+	/* aspect-ratio: the height follows the width (inline-blocks,
+	 * floats, flex and grid items get here with it unset) */
+	if (block->height == AUTO) {
+		int ah = layout_aspect_height(block, block->width);
+		if (ah != AUTO)
+			block->height = ah;
 	}
 
 	box = block->children;
@@ -4980,8 +5563,19 @@ layout_position_absolute(struct box *box,
 						CSS_POSITION_ABSOLUTE ||
 				 css_computed_position(c->style) ==
 						CSS_POSITION_FIXED)) {
-			if (!layout_absolute(c, containing_block,
-					cx, cy, content))
+			struct box *cb = containing_block;
+			int x = cx, y = cy;
+			if (css_computed_position(c->style) ==
+					CSS_POSITION_FIXED) {
+				/* fixed: against the viewport (the canvas,
+				 * as for boxes with no positioned ancestor),
+				 * not the nearest positioned ancestor */
+				cb = box;
+				while (cb->parent != NULL)
+					cb = cb->parent;
+				box_coords(box, &x, &y);
+			}
+			if (!layout_absolute(c, cb, x, y, content))
 				return false;
 			if (!layout_position_absolute(c, c, 0, 0, content))
 				return false;
@@ -5098,6 +5692,49 @@ static void layout_compute_relative_offset(
 
 
 /**
+ * A box's transform translation, in px: percentages are of its own
+ * border box.  Not for inline boxes (transforms do not apply to them).
+ */
+static void layout_translate_offset(const css_unit_ctx *unit_len_ctx,
+		const struct box *box, int *x, int *y)
+{
+	css_fixed l = 0;
+	css_unit u = CSS_UNIT_PX;
+
+	if (box->style == NULL || box->type == BOX_INLINE ||
+			box->type == BOX_INLINE_END || box->type == BOX_TEXT ||
+			box->type == BOX_BR)
+		return;
+	if (css_computed_ns_translate_x(box->style, &l, &u) ==
+			CSS_NS_TRANSLATE_SET && l != 0) {
+		if (u == CSS_UNIT_PCT) {
+			int w = box->border[LEFT].width + box->padding[LEFT] +
+				box->width + box->padding[RIGHT] +
+				box->border[RIGHT].width;
+			*x += FIXTOINT(FDIV(FMUL(l, INTTOFIX(w)), F_100));
+		} else {
+			*x += FIXTOINT(css_unit_len2device_px(box->style,
+					unit_len_ctx, l, u));
+		}
+	}
+	l = 0;
+	u = CSS_UNIT_PX;
+	if (css_computed_ns_translate_y(box->style, &l, &u) ==
+			CSS_NS_TRANSLATE_SET && l != 0) {
+		if (u == CSS_UNIT_PCT) {
+			int h = box->border[TOP].width + box->padding[TOP] +
+				box->height + box->padding[BOTTOM] +
+				box->border[BOTTOM].width;
+			*y += FIXTOINT(FDIV(FMUL(l, INTTOFIX(h)), F_100));
+		} else {
+			*y += FIXTOINT(css_unit_len2device_px(box->style,
+					unit_len_ctx, l, u));
+		}
+	}
+}
+
+
+/**
  * Adjust positions of relatively positioned boxes.
  *
  * \param  unit_len_ctx  Length conversion context
@@ -5145,6 +5782,8 @@ layout_position_relative(
 					unit_len_ctx, box, &x, &y);
 		else
 			x = y = 0;
+		/* plus any transform translation */
+		layout_translate_offset(unit_len_ctx, box, &x, &y);
 
 		/* Adjust float coordinates.
 		 * (note float x and y are relative to their block formatting
@@ -5181,9 +5820,7 @@ layout_position_relative(
 		layout_position_relative(unit_len_ctx, box, fn, fnx, fny);
 
 		/* Ignore things we're not interested in. */
-		if (!box->style || (box->style &&
-				css_computed_position(box->style) !=
-				CSS_POSITION_RELATIVE))
+		if (x == 0 && y == 0)
 			continue;
 
 		box->x += x;
@@ -5346,6 +5983,56 @@ static void layout_calculate_descendant_bboxes(
 			box->descendant_y1 = content_get_height(box->object);
 	}
 
+	/* and to cover its rotated box when rotated (transform: rotate()
+	 * is drawn for replaced content, see redraw.c) */
+	if (box->object && box->style != NULL) {
+		css_fixed rv = 0, ov = 0;
+		css_unit ru = CSS_UNIT_PX, ou = CSS_UNIT_PX;
+		if (css_computed_ns_rotate(box->style, &rv, &ru) ==
+				CSS_NS_TRANSLATE_SET && rv != 0) {
+			int bx = -box->border[LEFT].width;
+			int by = -box->border[TOP].width;
+			int bw = box->border[LEFT].width + box->padding[LEFT] +
+				box->width + box->padding[RIGHT] +
+				box->border[RIGHT].width;
+			int bh = box->border[TOP].width + box->padding[TOP] +
+				box->height + box->padding[BOTTOM] +
+				box->border[BOTTOM].width;
+			float ox = bx + bw / 2.0f, oy = by + bh / 2.0f;
+			float rad = FIXTOFLT(rv) * 0.017453293f;
+			float cs = cosf(rad), sn = sinf(rad);
+			int k;
+			if (css_computed_ns_torigin_x(box->style, &ov, &ou) ==
+					CSS_NS_TRANSLATE_SET)
+				ox = bx + (ou == CSS_UNIT_PCT ?
+					FIXTOFLT(ov) * bw / 100 :
+					FIXTOFLT(css_unit_len2device_px(
+						box->style, unit_len_ctx,
+						ov, ou)));
+			if (css_computed_ns_torigin_y(box->style, &ov, &ou) ==
+					CSS_NS_TRANSLATE_SET)
+				oy = by + (ou == CSS_UNIT_PCT ?
+					FIXTOFLT(ov) * bh / 100 :
+					FIXTOFLT(css_unit_len2device_px(
+						box->style, unit_len_ctx,
+						ov, ou)));
+			for (k = 0; k < 4; k++) {
+				float dx = (k & 1 ? bx + bw : bx) - ox;
+				float dy = (k & 2 ? by + bh : by) - oy;
+				int px = (int) (cs * dx - sn * dy + ox);
+				int py = (int) (sn * dx + cs * dy + oy);
+				if (px < box->descendant_x0)
+					box->descendant_x0 = px;
+				if (px + 1 > box->descendant_x1)
+					box->descendant_x1 = px + 1;
+				if (py < box->descendant_y0)
+					box->descendant_y0 = py;
+				if (py + 1 > box->descendant_y1)
+					box->descendant_y1 = py + 1;
+			}
+		}
+	}
+
 	if (box->iframe != NULL) {
 		int x, y;
 		box_coords(box, &x, &y);
@@ -5461,7 +6148,10 @@ bool layout_document(html_content *content, int width, int height)
 	}
 
 	layout_lists(content, doc);
-	layout_position_absolute(doc, doc, 0, 0, content);
+	/* boxes with no positioned ancestor are placed against the initial
+	 * containing block (the canvas origin), not the root element's box,
+	 * which may have a margin or border */
+	layout_position_absolute(doc, doc, doc->x, doc->y, content);
 	layout_position_relative(&content->unit_len_ctx, doc, doc, 0, 0);
 
 	layout_calculate_descendant_bboxes(&content->unit_len_ctx, doc);

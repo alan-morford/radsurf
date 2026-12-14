@@ -1,0 +1,45 @@
+/*
+ * Stylesheet text rewriting for at-rules libcss predates.
+ *
+ * libcss (CSS 2.1 era) drops at-rules it does not know along with all
+ * their contents, and allows @media only at the top level.  Modern sheets
+ * wrap most rules in such constructs, so before libcss sees the text:
+ *
+ *  - @layer x { R }        ->  R           (and "@layer a, b;" goes)
+ *  - @supports C { R }     ->  R if C holds, else nothing
+ *  - @media A { @media B { R } }  ->  @media A{} @media A and B { R } ...
+ *    (inner conditional blocks close and reopen the outer one)
+ *
+ * The text arrives in chunks, so all state carries across calls.
+ */
+
+#ifndef NETSURF_CSS_FLATTEN_H
+#define NETSURF_CSS_FLATTEN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+/** Does libcss understand this declaration ("prop: value")? */
+typedef bool (*css_flatten_supports_fn)(const char *decl, size_t len);
+
+struct css_flatten;
+
+struct css_flatten *css_flatten_create(css_flatten_supports_fn supports);
+void css_flatten_destroy(struct css_flatten *f);
+
+/**
+ * Filter a chunk of stylesheet text.
+ * \param out  set to the filtered text, valid until the next call
+ * \return length of the filtered text, or -1 on memory exhaustion
+ */
+long css_flatten_chunk(struct css_flatten *f, const char *in, size_t len,
+		const char **out);
+
+/** End of text: flush anything held back. Same results as above. */
+long css_flatten_end(struct css_flatten *f, const char **out);
+
+/** Evaluate an @supports condition (exposed for testing). */
+bool css_flatten_supports_condition(css_flatten_supports_fn supports,
+		const char *s, size_t len);
+
+#endif

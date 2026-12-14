@@ -179,6 +179,8 @@ struct llcache_object {
 
 	struct cert_chain *chain;    /**< Certificate chain from the fetch */
 
+	long http_code;		     /**< HTTP response status, or 0 */
+
 	llcache_store_state store_state; /**< where the data for the object is stored */
 
 	llcache_object_user *users;  /**< List of users */
@@ -2379,8 +2381,8 @@ static nserror llcache_fetch_redirect(llcache_object *object,
 	if (http_code == 301 || http_code == 302 || http_code == 303) {
 		/* 301, 302, 303 redirects are all unconditional GET requests */
 		post = NULL;
-	} else if (http_code != 307 || post != NULL) {
-		/** \todo 300, 305, 307 with POST */
+	} else if ((http_code != 307 && http_code != 308) || post != NULL) {
+		/** \todo 300, 305, 307/308 with POST */
 		nsurl_unref(hsts_url);
 		return NSERROR_OK;
 	}
@@ -2521,6 +2523,7 @@ llcache_fetch_process_data(llcache_object *object,
 		 */
 		long http_code = fetch_http_code(object->fetch.fetch);
 
+		object->http_code = http_code;
 		if ((http_code != 200 && http_code != 203) ||
 		    (nsurl_has_component(object->url, NSURL_QUERY) &&
 		     (object->cache.max_age == INVALID_AGE &&
@@ -2540,7 +2543,11 @@ llcache_fetch_process_data(llcache_object *object,
 
 	/* Resize source buffer if it's too small */
 	if (object->source_len + len >= object->source_alloc) {
-		const size_t new_len = object->source_len + len + 64 * 1024;
+		/* grow by half again: a fixed 64 KB step copied a 6.5 MB
+		 * page (CNN) about a hundred times */
+		size_t new_len = object->source_len + len + 64 * 1024;
+		if (new_len < object->source_alloc + object->source_alloc / 2)
+			new_len = object->source_alloc + object->source_alloc / 2;
 		uint8_t *temp = realloc(object->source_data, new_len);
 		if (temp == NULL)
 			return NSERROR_NOMEM;
@@ -3067,6 +3074,7 @@ static void llcache_fetch_callback(const fetch_msg *msg, void *p)
 	case FETCH_HEADER:
 		/* Received a fetch header */
 		object->fetch.state = LLCACHE_FETCH_HEADERS;
+		object->http_code = fetch_http_code(object->fetch.fetch);
 
 		error = llcache_fetch_process_header(object,
 				msg->data.header_or_data.buf,
@@ -4188,6 +4196,12 @@ nserror llcache_handle_invalidate_cache_data(llcache_handle *handle)
 nsurl *llcache_handle_get_url(const llcache_handle *handle)
 {
 	return handle->object != NULL ? handle->object->url : NULL;
+}
+
+/* See llcache.h for documentation */
+long llcache_handle_get_http_code(const llcache_handle *handle)
+{
+	return handle->object != NULL ? handle->object->http_code : 0;
 }
 
 /* See llcache.h for documentation */

@@ -177,7 +177,7 @@ bool print_draw_next_page(const struct printer *printer,
 		struct print_settings *settings)
 {
 	struct rect clip;
-	struct content_redraw_data data;
+	struct content_redraw_data data = { 0 };
 	struct redraw_context ctx = {
 		.interactive = false,
 		.background_images = !nsoption_bool(remove_backgrounds),

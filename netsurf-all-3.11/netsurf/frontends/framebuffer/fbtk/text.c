@@ -28,6 +28,7 @@
 #include <libnsfb_event.h>
 
 #include "utils/log.h"
+#include "utils/utils.h"
 #include "netsurf/browser_window.h"
 #include "netsurf/plotters.h"
 
@@ -36,6 +37,7 @@
 #include "framebuffer/font.h"
 #include "framebuffer/framebuffer.h"
 #include "framebuffer/image_data.h"
+#include "framebuffer/webos.h"
 
 #include "widget.h"
 
@@ -65,6 +67,13 @@ fb_text_font_style(fbtk_widget_t *widget, int *font_height, int *padding,
 #ifdef FB_USE_FREETYPE
 	*padding += widget->height / 6;
 	*font_height = widget->height - *padding - *padding;
+#ifdef __webos__
+	/* tall touch friendly widgets; keep the text a sensible size */
+	if (*font_height > WEBOS_UI_FONT_PX) {
+		*padding += (*font_height - WEBOS_UI_FONT_PX) / 2;
+		*font_height = WEBOS_UI_FONT_PX;
+	}
+#endif
 #else
 	*font_height = FB_FONT_HEIGHT;
 	*padding = (widget->height - *padding - *font_height) / 2;
@@ -74,6 +83,9 @@ fb_text_font_style(fbtk_widget_t *widget, int *font_height, int *padding,
 	font_style->size = px_to_pt(*font_height * PLOT_STYLE_SCALE);
 	font_style->weight = 400;
 	font_style->flags = FONTF_NONE;
+#ifdef __webos__
+	font_style->flags = FONTF_WEBOS_UI;
+#endif
 	font_style->background = widget->bg;
 	font_style->foreground = widget->fg;
 }
@@ -123,6 +135,11 @@ fb_redraw_text(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 		/* transparent polygon filling isnt working so fake it */
 		nsfb_plot_rectangle_fill(root->u.root.fb, &bbox, widget->bg);
 	}
+#ifdef __webos__
+	else if (widget->bg == FBTK_CHROME_BG) {
+		webos_chrome_paint(root->u.root.fb, &bbox);
+	}
+#endif
 
 	/* widget can have a single pixel outline border */
 	if (widget->u.text.outline) {
@@ -135,6 +152,24 @@ fb_redraw_text(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 	if (widget->u.text.text != NULL) {
 		int x = bbox.x0 + padding;
 		int y = bbox.y0 + ((fh * 3 + 2) / 4) + padding;
+
+		if (caret && widget->u.text.select_all &&
+		    widget->u.text.len > 0) {
+			/* whole text selected: highlight it */
+			nsfb_bbox_t sel;
+			sel.x0 = x - 1;
+			sel.y0 = bbox.y0 + padding - 1;
+			sel.x1 = x + min(widget->u.text.width,
+					 widget->width - padding - padding) + 1;
+			sel.y1 = bbox.y1 - padding + 1;
+			nsfb_plot_rectangle_fill(root->u.root.fb, &sel,
+						 WEBOS_SELECT_COLOUR);
+			font_style.background = WEBOS_SELECT_COLOUR;
+#ifdef __webos__
+			font_style.foreground = 0xFF000000;
+#endif
+			caret = false;
+		}
 
 #ifdef FB_USE_FREETYPE
 		/* Freetype renders text higher */
@@ -167,7 +202,10 @@ fb_redraw_text(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 
 		pen.stroke_type = NFSB_PLOT_OPTYPE_SOLID;
 		pen.stroke_width = 1;
-		pen.stroke_colour = 0xFF0000FF;
+		pen.stroke_colour = WEBOS_CARET_COLOUR;
+#ifdef __webos__
+		pen.stroke_width = 2;
+#endif
 
 		nsfb_plot_line(nsfb, &line, &pen);
 	}
@@ -242,6 +280,24 @@ fb_redraw_text_button(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 		/* transparent polygon filling isnt working so fake it */
 		nsfb_plot_rectangle_fill(root->u.root.fb, &rect, widget->bg);
 	}
+#ifdef __webos__
+	else if (widget->bg == FBTK_CHROME_BG) {
+		/* a webOS popup menu item: no outline, label centred */
+		int tw = 0;
+		webos_chrome_paint(root->u.root.fb, &bbox);
+		if (widget->u.text.text != NULL &&
+		    fb_font_width(&font_style, widget->u.text.text,
+				  widget->u.text.len, &tw) == NSERROR_OK) {
+			ctx.plot->text(&ctx, &font_style,
+				       bbox.x0 + (widget->width - tw) / 2,
+				       bbox.y0 + ((fh * 3) / 4) + border + 1,
+				       widget->u.text.text,
+				       widget->u.text.len);
+		}
+		nsfb_update(root->u.root.fb, &bbox);
+		return 0;
+	}
+#endif
 
 	if (widget->u.text.outline) {
 		line.x0 = rect.x0;
@@ -321,6 +377,47 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 	value = cbi->event->value.keycode;
 
+	if (widget->u.text.select_all &&
+	    cbi->event->type == NSFB_EVENT_KEY_DOWN) {
+		switch (value) {
+		case NSFB_KEY_LEFT:
+		case NSFB_KEY_RIGHT:
+		case NSFB_KEY_HOME:
+		case NSFB_KEY_END:
+		case NSFB_KEY_RETURN:
+		case NSFB_KEY_RSHIFT:
+		case NSFB_KEY_LSHIFT:
+		case NSFB_KEY_RCTRL:
+		case NSFB_KEY_LCTRL:
+		case NSFB_KEY_UP:
+		case NSFB_KEY_DOWN:
+		case NSFB_KEY_PAGEUP:
+		case NSFB_KEY_PAGEDOWN:
+			/* keep the text, stop the selection */
+			widget->u.text.select_all = false;
+			break;
+
+		default:
+			/* typing replaces the selected text */
+			widget->u.text.select_all = false;
+			widget->u.text.idx = 0;
+			widget->u.text.len = 0;
+			widget->u.text.text[0] = '\0';
+			widget->u.text.width = 0;
+			if (value == NSFB_KEY_BACKSPACE ||
+			    value == NSFB_KEY_DELETE) {
+				widget->u.text.idx_offset = 0;
+				fbtk_set_caret(widget, true, border, border,
+					widget->height - border - border,
+					fb_text_input_remove_caret_cb);
+				fbtk_request_redraw(widget);
+				return 0;
+			}
+			break;
+		}
+		fbtk_request_redraw(widget);
+	}
+
 	if (cbi->event->type != NSFB_EVENT_KEY_DOWN) {
 		switch (value) {
 		case NSFB_KEY_RSHIFT:
@@ -363,8 +460,17 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		break;
 
 	case NSFB_KEY_RETURN:
+#ifdef __webos__
+		/* done editing: dismiss the caret (and so the keyboard) */
+		widget->u.text.select_all = false;
+		fbtk_set_caret(widget, false, 0, 0, 0, NULL);
+		fbtk_request_redraw(widget);
+		widget->u.text.enter(widget->u.text.pw, widget->u.text.text);
+		return 0;
+#else
 		widget->u.text.enter(widget->u.text.pw, widget->u.text.text);
 		break;
+#endif
 
 	case NSFB_KEY_RIGHT:
 		if (widget->u.text.idx < widget->u.text.len) {
@@ -495,6 +601,27 @@ text_input_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 	fb_text_font_style(widget, &fh, &border, &font_style);
 
+#ifdef __webos__
+	{
+		/* first tap into the field selects everything (typing
+		 * replaces it), a further tap positions the caret.
+		 */
+		int c_x, c_y, c_h;
+		if (cbi->event != NULL &&
+		    cbi->event->type == NSFB_EVENT_KEY_UP) {
+			/* the press already decided */
+			if (widget->u.text.select_all)
+				return 0;
+		} else if (!fbtk_get_caret(widget, &c_x, &c_y, &c_h) &&
+		    widget->u.text.enter != NULL &&
+		    widget->u.text.len > 0) {
+			widget->u.text.select_all = true;
+		} else {
+			widget->u.text.select_all = false;
+		}
+	}
+#endif
+
 	widget->u.text.idx = widget->u.text.len;
 
 	fb_font_position(&font_style, widget->u.text.text,
@@ -522,6 +649,7 @@ text_input_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 static int
 text_input_strip_focus(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
+	widget->u.text.select_all = false;
 	fbtk_set_caret(widget, false, 0, 0, 0, NULL);
 
 	return 0;
@@ -535,6 +663,15 @@ fbtk_writable_text(fbtk_widget_t *widget, fbtk_enter_t enter, void *pw)
 	widget->u.text.pw = pw;
 
 	fbtk_set_handler(widget, FBTK_CBT_INPUT, text_input, widget);
+}
+
+/* exported function documented in fbtk.h */
+const char *
+fbtk_get_text(fbtk_widget_t *widget)
+{
+	if ((widget == NULL) || (widget->type != FB_WIDGET_TYPE_TEXT))
+		return NULL;
+	return widget->u.text.text;
 }
 
 /* exported function documented in fbtk.h */
@@ -556,6 +693,7 @@ fbtk_set_text(fbtk_widget_t *widget, const char *text)
 	widget->u.text.text = strdup(text);
 	widget->u.text.len = strlen(text);
 	widget->u.text.idx = widget->u.text.len;
+	widget->u.text.select_all = false;
 
 
 	fb_text_font_style(widget, &fh, &border, &font_style);

@@ -86,6 +86,8 @@ static inline css_fixed css_unit_css2device_px(
 		const css_fixed css_pixels,
 		const css_fixed device_dpi)
 {
+	if (device_dpi == F_96)
+		return css_pixels;
 	return FDIV(FMUL(css_pixels, device_dpi), F_96);
 }
 

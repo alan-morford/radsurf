@@ -8,6 +8,13 @@
  *         http://www.opensource.org/licenses/mit-license
  */
 
+prologue HTMLInputElement()
+%{
+#include "utils/corestrings.h"
+#include "html/private.h"
+#include "html/form_internal.h"
+%}
+
 init HTMLInputElement(struct dom_html_element *html_input_element::html_element);
 
 getter HTMLInputElement::accept();
@@ -20,7 +27,39 @@ getter HTMLInputElement::alt();
 setter HTMLInputElement::alt();
 
 getter HTMLInputElement::checked();
-setter HTMLInputElement::checked();
+setter HTMLInputElement::checked()
+%{
+	dom_exception exc;
+	dom_document *doc = NULL;
+	html_content *htmlc = NULL;
+	struct form_control *ctl;
+	dom_node *node = ((node_private_t *)priv)->node;
+	bool b = duk_to_boolean(ctx, 0);
+
+	exc = dom_html_input_element_set_checked(
+			(struct dom_html_input_element *)node, b);
+	if (exc != DOM_NO_ERR)
+		return 0;
+
+	/* checkedness is not an attribute, so nothing else tells the
+	 * page's form control (and its box) about the change */
+	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR ||
+	    doc == NULL)
+		return 0;
+	dom_node_get_user_data(doc, corestring_dom___ns_key_html_content_data,
+			(void *) &htmlc);
+	dom_node_unref(doc);
+	if (htmlc == NULL)
+		return 0;
+	htmlc->dom_generation++;
+	ctl = html_forms_get_control_for_node(htmlc->forms, node);
+	if (ctl != NULL && ctl->selected != b) {
+		ctl->selected = b;
+		if (ctl->box != NULL)
+			html__redraw_a_box(htmlc, ctl->box);
+	}
+	return 0;
+%}
 
 getter HTMLInputElement::defaultChecked();
 setter HTMLInputElement::defaultChecked();
@@ -53,7 +92,48 @@ getter HTMLInputElement::valueLow();
 setter HTMLInputElement::valueLow();
 
 getter HTMLInputElement::value();
-setter HTMLInputElement::value();
+setter HTMLInputElement::value()
+%{
+	dom_exception exc;
+	dom_string *str;
+	dom_document *doc = NULL;
+	html_content *htmlc = NULL;
+	struct form_control *ctl;
+	dom_node *node = ((node_private_t *)priv)->node;
+	duk_size_t slen;
+	const char *s;
+
+	if (duk_is_null(ctx, 0)) {
+		s = "";
+		slen = 0;
+	} else {
+		s = duk_safe_to_lstring(ctx, 0, &slen);
+	}
+	exc = dom_string_create((const uint8_t *)s, slen, &str);
+	if (exc != DOM_NO_ERR)
+		return 0;
+	exc = dom_html_input_element_set_value(
+			(struct dom_html_input_element *)node, str);
+	dom_string_unref(str);
+	if (exc != DOM_NO_ERR)
+		return 0;
+
+	/* the value is not an attribute, so no mutation event tells the
+	 * form control (and its text box) about the change */
+	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR ||
+	    doc == NULL)
+		return 0;
+	dom_node_get_user_data(doc, corestring_dom___ns_key_html_content_data,
+			(void *) &htmlc);
+	dom_node_unref(doc);
+	if (htmlc == NULL)
+		return 0;
+	htmlc->dom_generation++;
+	ctl = html_forms_get_control_for_node(htmlc->forms, node);
+	if (ctl != NULL)
+		form_gadget_sync_with_dom(ctl);
+	return 0;
+%}
 
 getter HTMLInputElement::maxLength();
 setter HTMLInputElement::maxLength();
@@ -62,3 +142,4 @@ getter HTMLInputElement::size();
 setter HTMLInputElement::size();
 
 getter HTMLInputElement::type();
+setter HTMLInputElement::type();

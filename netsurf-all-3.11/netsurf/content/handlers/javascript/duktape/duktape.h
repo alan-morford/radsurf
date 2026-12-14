@@ -1,3 +1,6 @@
+#ifdef NETSURF_JS_QUICKJS
+#include "duk_qjs.h"
+#else
 /*
  *  Duktape public API for Duktape 2.7.0.
  *
@@ -1454,3 +1457,5 @@ DUK_EXTERNAL_DECL const void * const duk_rom_compressed_pointers[];
  */
 
 #endif  /* DUKTAPE_H_INCLUDED */
+
+#endif /* NETSURF_JS_QUICKJS */

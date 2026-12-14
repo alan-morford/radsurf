@@ -10,6 +10,7 @@
 
 prologue Navigator()
 %{
+#include <string.h>
 #include "utils/useragent.h"
 %}
 
@@ -33,13 +34,16 @@ getter Navigator::appName()
 
 getter Navigator::appVersion()
 %{
-	duk_push_string(ctx, "3.4");
+	/* as browsers: the user agent without "Mozilla/" */
+	const char *ua = user_agent_string();
+	duk_push_string(ctx, strncmp(ua, "Mozilla/", 8) == 0 ? ua + 8 : ua);
 	return 1;
 %}
 
 getter Navigator::platform()
 %{
-	duk_push_string(ctx, NULL);
+	/* a string in every browser (scripts call platform.indexOf) */
+	duk_push_string(ctx, "Linux armv7l");
 	return 1;
 %}
 
@@ -57,13 +61,13 @@ getter Navigator::productSub()
 
 getter Navigator::vendor()
 %{
-	duk_push_string(ctx, NULL);
+	duk_push_string(ctx, "");
 	return 1;
 %}
 
 getter Navigator::vendorSub()
 %{
-	duk_push_string(ctx, NULL);
+	duk_push_string(ctx, "");
 	return 1;
 %}
 

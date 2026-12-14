@@ -663,7 +663,7 @@ bool print_document(struct gui_window *g, const char *filename)
 		}
 
 		while (more) {
-			struct content_redraw_data data;
+			struct content_redraw_data data = { 0 };
 			/* TODO: turn knockout off for print */
 			struct redraw_context ctx = {
 				.interactive = false,
@@ -927,7 +927,7 @@ const char *print_declare_fonts(struct hlcache_handle *h)
 {
 	unsigned int i;
 	struct rect clip;
-	struct content_redraw_data data;
+	struct content_redraw_data data = { 0 };
 	const char *error_message = 0;
 	os_error *error;
 	struct redraw_context ctx = {

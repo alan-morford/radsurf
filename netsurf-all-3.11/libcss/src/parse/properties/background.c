@@ -7,6 +7,7 @@
 
 #include <assert.h>
 #include <string.h>
+#include <strings.h>
 
 #include "bytecode/bytecode.h"
 #include "bytecode/opcodes.h"
@@ -27,6 +28,19 @@
  * Post condition: \a *ctx is updated with the next token to process
  *		   If the input is invalid, then \a *ctx remains unchanged.
  */
+static bool is_box_keyword(const css_token *t)
+{
+	static const char *const kw[] = { "border-box", "padding-box",
+			"content-box", "text" };
+	size_t i, l = lwc_string_length(t->idata);
+	for (i = 0; i < sizeof(kw) / sizeof(kw[0]); i++) {
+		if (l == strlen(kw[i]) && strncasecmp(
+				lwc_string_data(t->idata), kw[i], l) == 0)
+			return true;
+	}
+	return false;
+}
+
 css_error css__parse_background(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		css_style *result)
@@ -40,6 +54,7 @@ css_error css__parse_background(css_language *c,
 	bool image = true;
 	bool position = true;
 	bool repeat = true;
+	bool size = true;
 	css_style * attachment_style;
 	css_style * color_style;
 	css_style * image_style;
@@ -77,6 +92,12 @@ css_error css__parse_background(css_language *c,
 
 		error = css_stylesheet_style_flag_value(result, flag_value,
 				CSS_PROP_BACKGROUND_REPEAT);
+		if (error == CSS_OK)
+			error = css_stylesheet_style_flag_value(result,
+					flag_value, CSS_PROP_NS_BG_SIZE_W);
+		if (error == CSS_OK)
+			error = css_stylesheet_style_flag_value(result,
+					flag_value, CSS_PROP_NS_BG_SIZE_H);
 		if (error == CSS_OK)
 			parserutils_vector_iterate(vector, ctx);
 
@@ -151,6 +172,25 @@ css_error css__parse_background(css_language *c,
 			   (error = css__parse_background_repeat(c, vector, ctx,
 					repeat_style)) == CSS_OK) {
 			repeat = false;
+		} else if (token->type == CSS_TOKEN_IDENT &&
+				is_box_keyword(token)) {
+			/* background-origin / background-clip: ignored */
+			parserutils_vector_iterate(vector, ctx);
+			error = CSS_OK;
+		}
+
+		/* position / size */
+		if (error == CSS_OK && !position && size) {
+			consumeWhitespace(vector, ctx);
+			token = parserutils_vector_peek(vector, *ctx);
+			if (token != NULL && tokenIsChar(token, '/')) {
+				parserutils_vector_iterate(vector, ctx);
+				error = css__parse_bg_size_value(c, vector,
+						ctx, position_style, true);
+				if (error != CSS_OK)
+					goto css__parse_background_cleanup;
+				size = false;
+			}
 		}
 
 		if (error == CSS_OK) {
@@ -192,6 +232,23 @@ css_error css__parse_background(css_language *c,
 				CSS_PROP_BACKGROUND_POSITION,
 				0, BACKGROUND_POSITION_HORZ_LEFT |
 				BACKGROUND_POSITION_VERT_TOP);
+		if (error != CSS_OK)
+			goto css__parse_background_cleanup;
+	}
+
+	if (size) {
+		error = css__stylesheet_style_appendOPV(position_style,
+				CSS_PROP_NS_BG_SIZE_W, 0, NS_TRANSLATE_SET);
+		if (error == CSS_OK)
+			error = css__stylesheet_style_vappend(position_style,
+					2, INTTOFIX(-1), UNIT_PX);
+		if (error == CSS_OK)
+			error = css__stylesheet_style_appendOPV(
+					position_style, CSS_PROP_NS_BG_SIZE_H,
+					0, NS_TRANSLATE_SET);
+		if (error == CSS_OK)
+			error = css__stylesheet_style_vappend(position_style,
+					2, INTTOFIX(-1), UNIT_PX);
 		if (error != CSS_OK)
 			goto css__parse_background_cleanup;
 	}

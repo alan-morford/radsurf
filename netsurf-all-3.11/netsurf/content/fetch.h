@@ -133,6 +133,11 @@ struct fetch_postdata {
 typedef void (*fetch_callback)(const fetch_msg *msg, void *p);
 
 /**
+ * Is this URL on a known ad or tracker host (and blocking enabled)?
+ */
+bool fetch_host_blocked(struct nsurl *url);
+
+/**
  * Start fetching data for the given URL.
  *
  * The function returns immediately. The fetch may be queued for later

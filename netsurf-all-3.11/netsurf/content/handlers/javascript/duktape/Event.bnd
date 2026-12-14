@@ -21,7 +21,8 @@ init Event (struct dom_event *evt)
 
 fini Event ()
 %{
-	dom_event_unref(priv->evt);
+	if (priv->evt != NULL)
+		dom_event_unref(priv->evt);
 %}
 
 /* Note: many of these could be automatics once nsgenbind gets there. */
@@ -37,7 +38,7 @@ getter Event::type ()
 		duk_push_lstring(ctx, "", 0);
 	} else {
 		duk_push_lstring(ctx, dom_string_data(ret),
-				dom_string_length(ret));
+				dom_string_byte_length(ret));
 		dom_string_unref(ret);
 	}
 
@@ -53,6 +54,11 @@ getter Event::target ()
 	exc = dom_event_get_target(priv->evt, &et);
 	if (exc != DOM_NO_ERR) return 0;
 
+	if (et == NULL) {
+		/* events fired at the Window have no node target */
+		duk_push_global_object(ctx);
+		return 1;
+	}
 	dukky_push_node(ctx, et);
 
 	dom_node_unref(et);
@@ -68,6 +74,11 @@ getter Event::currentTarget ()
 	exc = dom_event_get_current_target(priv->evt, &et);
 	if (exc != DOM_NO_ERR) return 0;
 
+	if (et == NULL) {
+		/* events fired at the Window have no node target */
+		duk_push_global_object(ctx);
+		return 1;
+	}
 	dukky_push_node(ctx, et);
 
 	dom_node_unref(et);

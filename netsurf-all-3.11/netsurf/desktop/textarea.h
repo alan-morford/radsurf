@@ -211,6 +211,13 @@ bool textarea_drop_text(struct textarea *ta, const char *text,
  */
 int textarea_get_text(struct textarea *ta, char *buf, unsigned int len);
 
+/**
+ * Set the hint shown while the text area is empty (the placeholder
+ * attribute); NULL or len 0 removes it.
+ */
+void textarea_set_placeholder(struct textarea *ta, const char *text,
+		size_t len);
+
 
 /**
  * Access text data in a text area

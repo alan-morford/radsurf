@@ -37,6 +37,7 @@
 #include "netsurf/bitmap.h"
 
 #include "html/private.h"
+#include "html/box_special.h"
 #include "html/object.h"
 #include "html/css.h"
 #include "html/box.h"
@@ -128,6 +129,18 @@ static bool html_process_inserted_img(html_content *htmlc, dom_node *node)
 		return true;
 	}
 
+#ifdef __webos__
+	{
+		char *isrc = html_image_source(node);
+		(void)src; (void)exc;
+		if (isrc == NULL)
+			return true;
+		err = nsurl_join(htmlc->base_url, isrc, &url);
+		free(isrc);
+		if (err != NSERROR_OK)
+			return false;
+	}
+#else
 	exc = dom_element_get_attribute(node, corestring_dom_src, &src);
 	if (exc != DOM_NO_ERR || src == NULL) {
 		return true;
@@ -139,6 +152,7 @@ static bool html_process_inserted_img(html_content *htmlc, dom_node *node)
 		return false;
 	}
 	dom_string_unref(src);
+#endif
 
 	/* Speculatively fetch the image */
 	success = html_fetch_object(htmlc, url, NULL, CONTENT_IMAGE, false);
@@ -588,13 +602,46 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
 	dom_exception exc;
 	html_content *htmlc = pw;
 
+	htmlc->mut_generation++;
+
 	exc = dom_event_get_target(evt, &node);
 	if ((exc != DOM_NO_ERR) || (node == NULL)) {
 		/* failed to obtain the event target node */
+#ifdef __webos__
+		html_webos_document_changed(htmlc);
+#endif
 		return;
 	}
 
 	exc = dom_node_get_node_type(node, &type);
+#ifdef __webos__
+	{
+		/* elements that are never rendered need no new layout (pages
+		 * add scripts, preloads and metadata to the head all the
+		 * time; each full rebuild costs seconds on a big page).  A
+		 * stylesheet link rebuilds when its sheet arrives. */
+		bool unrendered = false;
+		dom_html_element_type tt;
+		if (exc == DOM_NO_ERR && type == DOM_ELEMENT_NODE &&
+		    dom_html_element_get_tag_type(node, &tt) == DOM_NO_ERR) {
+			switch (tt) {
+			case DOM_HTML_ELEMENT_TYPE_SCRIPT:
+			case DOM_HTML_ELEMENT_TYPE_LINK:
+			case DOM_HTML_ELEMENT_TYPE_META:
+			case DOM_HTML_ELEMENT_TYPE_TITLE:
+			case DOM_HTML_ELEMENT_TYPE_BASE:
+				unrendered = true;
+				break;
+			default:
+				break;
+			}
+		}
+		if (unrendered)
+			htmlc->dom_generation++;
+		else
+			html_webos_document_changed(htmlc);
+	}
+#endif
 	if ((exc == DOM_NO_ERR) && (type == DOM_ELEMENT_NODE)) {
 		/* an element node has been inserted */
 		dom_html_element_type tag_type;
@@ -711,6 +758,8 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
 	dom_exception exc;
 	html_content *htmlc = pw;
 
+	htmlc->mut_generation++;
+
 	exc = dom_event_get_target(evt, &node);
 	if ((exc == DOM_NO_ERR) && (node != NULL)) {
 		if (htmlc->title == (dom_node *)node) {
@@ -721,7 +770,27 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
 		}
 
 		exc = dom_node_get_node_type(node, &type);
-		if ((exc == DOM_NO_ERR) && (type == DOM_ELEMENT_NODE)) {
+		if ((exc == DOM_NO_ERR) && (type == DOM_TEXT_NODE)) {
+			/* text changed in place: a <style>'s text is its sheet */
+			dom_node *parent = NULL;
+			dom_html_element_type ptype = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+			if (dom_node_get_parent_node(node, &parent) == DOM_NO_ERR &&
+			    parent != NULL) {
+				dom_node_type pnt;
+				if (dom_node_get_node_type(parent, &pnt) ==
+						DOM_NO_ERR &&
+				    pnt == DOM_ELEMENT_NODE &&
+				    dom_html_element_get_tag_type(parent,
+						&ptype) == DOM_NO_ERR &&
+				    ptype == DOM_HTML_ELEMENT_TYPE_STYLE) {
+					htmlc->dom_generation++;
+					if (nsoption_bool(author_level_css))
+						html_css_update_style(htmlc,
+								parent);
+				}
+				dom_node_unref(parent);
+			}
+		} else if ((exc == DOM_NO_ERR) && (type == DOM_ELEMENT_NODE)) {
 			/* an element node has been modified */
 			dom_html_element_type tag_type;
 
@@ -732,6 +801,9 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
 
 			switch (tag_type) {
 			case DOM_HTML_ELEMENT_TYPE_STYLE:
+				/* computed styles must see the new text now,
+				 * not when the async re-parse ends */
+				htmlc->dom_generation++;
 				if (nsoption_bool(author_level_css)) {
 					html_css_update_style(htmlc,
 							(dom_node *)node);
@@ -740,8 +812,24 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
 			case DOM_HTML_ELEMENT_TYPE_TEXTAREA:
 			case DOM_HTML_ELEMENT_TYPE_INPUT:
 				html_texty_element_update(htmlc, (dom_node *)node);
+				break;
+#ifdef __webos__
+			/* form state and head changes need no new layout */
+			case DOM_HTML_ELEMENT_TYPE_OPTION:
+			case DOM_HTML_ELEMENT_TYPE_SELECT:
+			case DOM_HTML_ELEMENT_TYPE_SCRIPT:
+			case DOM_HTML_ELEMENT_TYPE_HEAD:
+			case DOM_HTML_ELEMENT_TYPE_META:
+			case DOM_HTML_ELEMENT_TYPE_LINK:
+			case DOM_HTML_ELEMENT_TYPE_TITLE:
+				break;
+			default:
+				html_webos_document_changed(htmlc);
+				break;
+#else
 			default:
 				break;
+#endif
 			}
 		}
 		dom_node_unref(node);

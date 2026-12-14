@@ -57,6 +57,11 @@ struct content_redraw_data {
 
 	bool repeat_x; /**< whether content is tiled in x direction */
 	bool repeat_y; /**< whether content is tiled in y direction */
+
+	/** CSS transform rotation, degrees clockwise (0: none), about the
+	 *  point (rot_ox, rot_oy) in the same coordinates as x, y */
+	float rotate;
+	int rot_ox, rot_oy;
 };
 
 /**
@@ -95,6 +100,11 @@ lwc_string *content_get_mime_type(struct hlcache_handle *h);
  * \return Pointer to source data
  */
 const uint8_t *content_get_source_data(struct hlcache_handle *h, size_t *size);
+
+/**
+ * The HTTP response status of a content (200, 404...), or 0 if none.
+ */
+long content_get_http_code(struct hlcache_handle *h);
 
 
 /**

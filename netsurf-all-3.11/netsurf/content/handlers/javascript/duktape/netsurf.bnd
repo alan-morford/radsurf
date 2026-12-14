@@ -73,8 +73,9 @@ struct dom_html_br_element;
 
 #include "Event.bnd"
 #include "KeyboardEvent.bnd"
+#include "MutationEvent.bnd"
+#include "DocumentType.bnd"
 
-init MutationEvent(struct dom_mutation_event *evt::evt);
 init UIEvent(struct dom_ui_event *evt::evt);
 init TextEvent(struct dom_text_event *evt::evt);
 init MutationNameEvent(struct dom_mutation_name_event *evt::evt);

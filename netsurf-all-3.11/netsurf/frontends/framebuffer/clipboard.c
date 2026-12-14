@@ -31,6 +31,7 @@
 
 #include "framebuffer/gui.h"
 #include "framebuffer/clipboard.h"
+#include "framebuffer/webos.h"
 
 
 static struct gui_clipboard {
@@ -75,8 +76,7 @@ static void gui_get_clipboard(char **buffer, size_t *length)
  * \param  styles    Array of styles given to text runs, owned by core, or NULL
  * \param  n_styles  Number of text run styles in array
  */
-static void gui_set_clipboard(const char *buffer, size_t length,
-		nsclipboard_styles styles[], int n_styles)
+static void clipboard_store(const char *buffer, size_t length)
 {
 	if (gui_clipboard.buffer_len < length + 1) {
 		/* Make buffer big enough */
@@ -95,6 +95,23 @@ static void gui_set_clipboard(const char *buffer, size_t length,
 	memcpy(gui_clipboard.buffer, buffer, length);
 	gui_clipboard.length = length;
 	gui_clipboard.buffer[gui_clipboard.length] = '\0';
+}
+
+/* exported interface documented in clipboard.h */
+void framebuffer_clipboard_set_local(const char *buffer, size_t length)
+{
+	clipboard_store(buffer, length);
+}
+
+static void gui_set_clipboard(const char *buffer, size_t length,
+		nsclipboard_styles styles[], int n_styles)
+{
+	clipboard_store(buffer, length);
+#ifdef __webos__
+	/* share with other applications via the system clipboard */
+	if (gui_clipboard.length > 0)
+		webos_js_call("setClipboard", gui_clipboard.buffer);
+#endif
 }
 
 static struct gui_clipboard_table clipboard_table = {

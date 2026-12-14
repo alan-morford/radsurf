@@ -1,0 +1,915 @@
+/*
+ * NetSurf for webOS: the Enyo application that hosts the NetSurf plugin.
+ *
+ * Running NetSurf as a hybrid plugin (rather than a full screen PDK app)
+ * keeps the system status bar with its clock and notifications, and gives
+ * the application menu, as in the stock "Web" browser. This side also
+ * provides the Preferences view, the system clipboard and the keyboard.
+ */
+
+enyo.kind({
+	name: "NetSurfApp",
+	kind: enyo.VFlexBox,
+	className: "netsurf-app",
+	components: [
+		{kind: "ApplicationEvents",
+			onApplicationRelaunch: "relaunch",
+			onWindowActivated: "windowActivated",
+			onWindowDeactivated: "windowDeactivated",
+			onKeyboardShown: "keyboardShown"},
+		{name: "prefs", kind: "NetSurfPreferences", showing: false,
+			onClose: "closePrefs", onCommand: "prefCommand"},
+		{name: "dialog", kind: "NetSurfDialog", showing: false,
+			onAnswer: "dialogAnswer"},
+		{name: "launchService", kind: "PalmService", service: "palm://com.palm.applicationManager/", method: "open"},
+		{name: "launchPointService", kind: "PalmService", service: "palm://com.palm.applicationManager/", method: "addLaunchPoint"},
+		/* tap and hold on a link or an image, as in the stock browser */
+		{name: "contextMenu", kind: "PopupSelect", onSelect: "contextSelect"},
+		/* tap and hold in a text field or the address bar */
+		{name: "editMenu", kind: "PopupSelect", onSelect: "editSelect"},
+		{name: "importWallpaperService", kind: "PalmService", service: "palm://com.palm.systemservice/",
+			method: "wallpaper/importWallpaper", onSuccess: "wallpaperImported", onFailure: "wallpaperError"},
+		{name: "setWallpaperService", kind: "PalmService", service: "palm://com.palm.systemservice/",
+			method: "setPreferences", onFailure: "wallpaperError"},
+		/* the share button's menu, as in the stock browser */
+		{name: "sharePopup", kind: "Menu", className: "launch-popup", components: [
+			{name: "shareAdd", caption: $L("Add Bookmark"), onclick: "addBookmark"},
+			{name: "shareLink", caption: $L("Share Link"), onclick: "shareLink"},
+			{name: "shareLauncher", caption: $L("Add to Launcher"), onclick: "showAddToLauncher"}
+		]},
+		/* bookmarks / history / downloads, sliding in from the right */
+		{name: "toaster", kind: "Toaster", flyInFrom: "right", style: "top: 0px; bottom: 0px",
+			lazy: false, onClose: "toasterClosed", components: [
+			{className: "enyo-sliding-view-shadow"},
+			{kind: "VFlexBox", width: "320px", height: "100%", components: [
+				{kind: "Header", className: "enyo-header-dark", components: [
+					{name: "tabs", kind: "RadioGroup", flex: 1, components: [
+						{kind: "RadioButton", value: "bookmarks", className: "enyo-radiobutton-dark",
+							icon: "images/toaster-icon-bookmarks.png", onclick: "showBookmarks"},
+						{kind: "RadioButton", value: "history", className: "enyo-radiobutton-dark",
+							icon: "images/toaster-icon-history.png", onclick: "showHistory"},
+						{kind: "RadioButton", value: "downloads", className: "enyo-radiobutton-dark",
+							icon: "images/toaster-icon-downloads.png", onclick: "showDownloads"}
+					]}
+				]},
+				{name: "drawerPane", kind: "Pane", flex: 1, components: [
+					{name: "bookmarks", kind: "NetSurfBookmarkList", onSelectItem: "selectItem",
+						onEditItem: "editBookmark", onAddBookmark: "addBookmark", onClose: "closeToaster"},
+					{name: "history", kind: "NetSurfHistoryList", onSelectItem: "selectItem",
+						onClose: "closeToaster"},
+					{name: "downloads", kind: "NetSurfDownloadList", onOpenItem: "openDownload",
+						onCancelItem: "cancelDownload", onRetryItem: "retryDownload",
+						onClearAll: "confirmClearDownloads", onClose: "closeToaster"}
+				]}
+			]}
+		]},
+		{name: "bookmarkDialog", kind: "NetSurfBookmarkDialog", onAccept: "bookmarkAccept"},
+		{name: "clearDownloadsDialog", kind: "ModalDialog", components: [
+			{className: "netsurf-prompt-text", content: $L("Are you sure you want to clear the Downloads list?")},
+			{className: "netsurf-prompt-sub", content: $L("This will not delete the file(s).")},
+			{layoutKind: "HFlexLayout", components: [
+				{kind: "Button", flex: 1, caption: $L("Cancel"), onclick: "closeClearDownloads"},
+				{kind: "Button", flex: 1, caption: $L("Clear List"), className: "enyo-button-negative", onclick: "clearDownloads"}
+			]}
+		]},
+		{kind: "AppMenu", name: "appMenu", onBeforeOpen: "appMenuOpening", components: [
+			{caption: $L("Reader View"), onclick: "openReader"},
+			{name: "siteJs", caption: $L("Disable JavaScript on This Site"), onclick: "toggleSiteJs", showing: false},
+			{caption: $L("Preferences"), onclick: "openPrefs"},
+			{caption: $L("Report"), onclick: "reportIssue"},
+			{caption: $L("Help"), onclick: "openHelp"}
+		]}
+	],
+	create: function() {
+		this.inherited(arguments);
+		var p = enyo.windowParams || {};
+		this.restarts = [];
+		this.downloadList = NetSurfStore.downloads();
+		this.createPlugin(p.target || p.url || "");
+	},
+	/* the NetSurf process, as a plugin filling the card */
+	createPlugin: function(inTarget) {
+		var w = window.innerWidth || 1024, h = window.innerHeight || 740;
+		this.plugW = w;
+		this.plugH = h;
+		this.createComponent({kind: enyo.Hybrid, name: "plugin",
+			executable: "netsurf", width: w, height: h,
+			passTouchEvents: true, allowKeyboardFocus: true,
+			cachePlugin: true, bgcolor: "ffffff",
+			params: [JSON.stringify({target: inTarget || ""}),
+				"-w", String(w), "-h", String(h)],
+			onPluginReady: "pluginReady",
+			onPluginDisconnected: "pluginGone"}, {owner: this});
+		this.$.plugin.addCallback("ready", enyo.bind(this, "pluginReady"));
+		this.$.plugin.addCallback("setClipboard", enyo.bind(this, "setClipboard"), true);
+		this.$.plugin.addCallback("keyboard", enyo.bind(this, "keyboard"), true);
+		this.$.plugin.addCallback("requestPaste", enyo.bind(this, "requestPaste"), true);
+		this.$.plugin.addCallback("openPrefs", enyo.bind(this, "openPrefs"), true);
+		this.$.plugin.addCallback("report", enyo.bind(this, "sendReport"), true);
+		this.$.plugin.addCallback("download", enyo.bind(this, "download"), true);
+		this.$.plugin.addCallback("jsDialog", enyo.bind(this, "jsDialog"), true);
+		this.$.plugin.addCallback("siteState", enyo.bind(this, "siteState"), true);
+		this.$.plugin.addCallback("chrome", enyo.bind(this, "chromeButton"), true);
+		this.$.plugin.addCallback("pageLoaded", enyo.bind(this, "pageLoaded"), true);
+		this.$.plugin.addCallback("contextMenu", enyo.bind(this, "contextMenu"), true);
+		this.$.plugin.addCallback("imageSaved", enyo.bind(this, "imageSaved"), true);
+		this.$.plugin.addCallback("selectionCopied", enyo.bind(this, "selectionCopied"), true);
+		this.$.plugin.addCallback("closeMenus", enyo.bind(this, "closeMenus"), true);
+		this.$.plugin.addCallback("editMenu", enyo.bind(this, "editMenu"), true);
+		/* DEBUG-BEGIN (removed from release packages) */
+		this.$.plugin.addCallback("debugEval", enyo.bind(this, function(s) {
+			try { console.log("NSHYB eval " + eval(s)); } catch (e) { console.log("NSHYB eval error " + e); }
+		}), true);
+		/* DEBUG-END */
+	},
+	/* page timers rest while the card is out of sight */
+	windowActivated: function() {
+		this.tellVisible("1");
+	},
+	windowDeactivated: function() {
+		this.tellVisible("0");
+	},
+	tellVisible: function(v) {
+		if (this.$.plugin)
+			this.$.plugin.callPluginMethodDeferred(null, "visible", v);
+	},
+	rendered: function() {
+		this.inherited(arguments);
+		if (window.PalmSystem) {
+			/* the page lays itself out for the keyboard */
+			enyo.keyboard.setResizesWindow(false);
+			enyo.keyboard.setManualMode(true);
+			/* turn with the device, as the stock browser; the plugin
+			 * is resized with the card (see resizeHandler) */
+			enyo.setAllowedOrientation("free");
+		}
+	},
+	/* the card turned: the plugin takes its new size and NetSurf lays
+	 * the page out again for it */
+	resizeHandler: function() {
+		this.inherited(arguments);
+		var w = window.innerWidth, h = window.innerHeight;
+		if (!this.$.plugin || !w || !h || (w == this.plugW && h == this.plugH)) {
+			return;
+		}
+		this.plugW = w;
+		this.plugH = h;
+		this.$.plugin.setWidth(w);
+		this.$.plugin.setHeight(h);
+	},
+	pluginReady: function() {
+		this.ready = true;
+		this.dead = false;
+		/* the plugin holds its first frame back until told the card
+		 * shows it (it gets no expose event in a card) */
+		if (!this.shownSent && this.$.plugin) {
+			this.shownSent = true;
+			this.$.plugin.callPluginMethodDeferred(null, "shown");
+		}
+	},
+	/* the NetSurf process ended (crashed, or killed for memory) while the
+	 * card stays: start it again rather than leave a black card.  Not more
+	 * than 3 times a minute; after that, on the next relaunch. */
+	pluginGone: function() {
+		var now = new Date().getTime();
+		this.ready = false;
+		this.dead = true;
+		this.restarts = (this.restarts || []).filter(function(t) { return now - t < 60000; });
+		if (this.restarts.length < 3) {
+			this.restarts.push(now);
+			enyo.job("netsurf-restart", enyo.bind(this, "restartPlugin", ""), 300);
+		}
+	},
+	restartPlugin: function(inTarget) {
+		if (!this.dead) {
+			return;
+		}
+		this.dead = false;
+		this.shownSent = false;
+		if (this.$.plugin) {
+			this.$.plugin.destroy();
+		}
+		this.createPlugin(inTarget);
+		this.render();
+	},
+	/* plugin reports a download: listed in the Downloads tab, which opens
+	 * when one starts; a banner when one ends, as the stock browser */
+	download: function(inJson) {
+		var d, i, old = null;
+		try {
+			d = enyo.json.parse(inJson);
+		} catch (e) {
+			return;
+		}
+		for (i = 0; i < this.downloadList.length; i++) {
+			if (this.downloadList[i].id == d.id && this.downloadList[i].live) {
+				old = this.downloadList[i];
+				break;
+			}
+		}
+		if (!old) {
+			if (d.state != "start") {
+				/* a failure before it started */
+				enyo.windows.addBannerMessage($L("There was a problem downloading ") + d.name,
+					enyo.json.stringify({toasterOpen: "downloads"}));
+				return;
+			}
+			d.live = true;
+			this.downloadList.unshift(d);
+			this.openToaster("downloads");
+		} else {
+			enyo.mixin(old, d);
+			if (d.state == "done" || d.state == "failed") {
+				if (!this.downloadsShowing()) {
+					enyo.windows.addBannerMessage(d.state == "done" ?
+						d.name + " " + $L("finished downloading") :
+						$L("There was a problem downloading ") + d.name,
+						enyo.json.stringify({toasterOpen: "downloads"}));
+				}
+				NetSurfStore.saveDownloads(this.downloadList);
+			}
+		}
+		if (this.downloadsShowing()) {
+			this.$.downloads.setDownloads(this.downloadList);
+		}
+	},
+	downloadsShowing: function() {
+		return this.$.toaster.isOpen && this.$.drawerPane.getViewName() == "downloads";
+	},
+	openDownload: function(inSender, inItem) {
+		this.$.launchService.call({target: "file://" + inItem.path});
+	},
+	cancelDownload: function(inSender, inItem) {
+		this.command("cancelDownload", String(inItem.id));
+	},
+	retryDownload: function(inSender, inItem) {
+		this.downloadList = this.downloadList.filter(function(d) {
+			return d !== inItem;
+		});
+		this.$.downloads.setDownloads(this.downloadList);
+		this.command("navigate", inItem.url);
+	},
+	confirmClearDownloads: function() {
+		this.$.clearDownloadsDialog.openAtCenter();
+	},
+	closeClearDownloads: function() {
+		this.$.clearDownloadsDialog.close();
+	},
+	clearDownloads: function() {
+		this.$.clearDownloadsDialog.close();
+		this.downloadList = this.downloadList.filter(function(d) {
+			return d.state == "start" || d.state == "progress";
+		});
+		NetSurfStore.saveDownloads([]);
+		this.$.downloads.setDownloads(this.downloadList);
+	},
+	/* a page finished loading: remember it, for history and sharing */
+	pageLoaded: function(inJson) {
+		var p;
+		try {
+			p = enyo.json.parse(inJson);
+		} catch (e) {
+			return;
+		}
+		if (!/^(https?|ftp):/i.test(p.url)) {
+			this.page = null;
+			return;
+		}
+		this.page = p;
+		NetSurfStore.addHistory(p.title, p.url);
+	},
+	/* the share, new card and bookmarks buttons in NetSurf's action bar */
+	chromeButton: function(inJson) {
+		var b;
+		try {
+			b = enyo.json.parse(inJson);
+		} catch (e) {
+			return;
+		}
+		enyo.keyboard.hide();
+		if (b.button == "share") {
+			this.showSharePopup(b.x);
+		} else if (b.button == "newcard") {
+			enyo.windows.openWindow("index.html", null, {});
+		} else if (b.button == "bookmarks") {
+			this.openToaster(this.$.drawerPane.getViewName() || "bookmarks");
+		}
+	},
+	showSharePopup: function(inX) {
+		var pop = this.$.sharePopup, w, can = !!this.page;
+		/* measure it off screen (its items exist once it has opened),
+		 * then open it under the button */
+		pop.openAt({top: -1000, left: 0});
+		this.$.shareAdd.setDisabled(!can);
+		this.$.shareLink.setDisabled(!can);
+		this.$.shareLauncher.setDisabled(!can);
+		w = pop.getBounds().width;
+		pop.close();
+		pop.openAt({top: 26, left: Math.max(0, inX - 25 - w + 10)});
+	},
+	addBookmark: function() {
+		this.$.sharePopup.close();
+		if (this.page) {
+			NetSurfStore.addBookmark(this.page.title, this.page.url);
+			if (this.$.toaster.isOpen) {
+				this.$.bookmarks.refresh();
+			}
+		}
+	},
+	shareLink: function() {
+		var p = this.page;
+		this.$.sharePopup.close();
+		if (p) {
+			this.shareUrl(p.url, p.title);
+		}
+	},
+	shareUrl: function(inUrl, inTitle) {
+		var p = {url: inUrl, title: inTitle}, msg;
+		msg = enyo.macroize($L("Here's a website I think you'll like: <a href=\"{$src}\">{$title}</a>"),
+			{src: enyo.string.escapeHtml(p.url), title: enyo.string.escapeHtml(p.title || p.url)});
+		this.$.launchService.call({id: "com.palm.app.email",
+			params: {summary: $L("Check out this web page..."), text: msg}});
+	},
+	showAddToLauncher: function() {
+		this.$.sharePopup.close();
+		if (this.page) {
+			this.$.bookmarkDialog.openFor("launcher", this.page.title, this.page.url);
+		}
+	},
+	editBookmark: function(inSender, inBookmark) {
+		this.$.bookmarkDialog.openFor("edit", inBookmark.title, inBookmark.url, inBookmark.id);
+	},
+	bookmarkAccept: function(inSender, inAction, inTitle, inUrl, inId) {
+		if (inAction == "edit") {
+			NetSurfStore.editBookmark(inId, inTitle, inUrl);
+			this.$.bookmarks.refresh();
+		} else {
+			var root = enyo.fetchAppRootPath().replace(/^file:\/\//, "");
+			this.$.launchPointService.call({id: enyo.fetchAppId(), icon: root + "icon.png",
+				title: inTitle || inUrl, params: {url: inUrl}});
+		}
+	},
+	openToaster: function(inView) {
+		var t = this.$.toaster, n;
+		if (t.isOpen) {
+			/* already open: make sure it is in view (a slide that ran
+			 * while the screen was off can leave it pushed aside) */
+			t.$.animator.stop();
+			t.domStyles.webkitTransform = "translateX(0%)";
+			n = t.hasNode();
+			if (n) {
+				n.style.webkitTransform = "translateX(0%)";
+			}
+		} else {
+			t.open();
+		}
+		this.selectView(inView);
+	},
+	selectView: function(inView) {
+		this.$.tabs.setValue(inView);
+		this.$.drawerPane.selectViewByName(inView);
+		if (inView == "downloads") {
+			this.$.downloads.setDownloads(this.downloadList);
+		} else {
+			this.$[inView].refresh();
+		}
+	},
+	showBookmarks: function() {
+		this.selectView("bookmarks");
+	},
+	showHistory: function() {
+		this.selectView("history");
+	},
+	showDownloads: function() {
+		this.selectView("downloads");
+	},
+	selectItem: function(inSender, inItem) {
+		this.closeToaster();
+		this.command("navigate", inItem.url);
+	},
+	closeToaster: function() {
+		this.$.toaster.close();
+	},
+	toasterClosed: function() {
+		this.refocus();
+	},
+	/* tap and hold on a link or image: {x, y, link, image} */
+	contextMenu: function(inJson) {
+		var t, items = [];
+		try {
+			t = enyo.json.parse(inJson);
+		} catch (e) {
+			return;
+		}
+		if (t.link && /^(https?|ftp|file|data|mailto):/i.test(t.link)) {
+			items.push({caption: $L("Open In New Card"), value: "newCard"},
+				{caption: $L("Share Link"), value: "shareLink"},
+				{caption: $L("Copy URL"), value: "copyLink"});
+		}
+		if (t.image) {
+			items.push({caption: $L("Copy To Photos"), value: "copyToPhotos"},
+				{caption: $L("Share Image"), value: "shareImage"},
+				{caption: $L("Set Wallpaper"), value: "setWallpaper"});
+		}
+		if (!items.length) {
+			return;
+		}
+		enyo.keyboard.hide();
+		this.tapInfo = t;
+		this.$.contextMenu.setItems(items);
+		this.$.contextMenu.openNear({left: t.x, top: t.y});
+	},
+	contextSelect: function(inSender, inSelected) {
+		var t = this.tapInfo, v = inSelected && inSelected.getValue ? inSelected.getValue() : inSelected;
+		this.$.contextMenu.close();
+		if (!t) {
+			return;
+		}
+		if (v == "newCard") {
+			enyo.windows.openWindow("index.html", null, {url: t.link});
+		} else if (v == "shareLink") {
+			this.shareUrl(t.link, t.link);
+		} else if (v == "copyLink") {
+			enyo.dom.setClipboard(t.link);
+			enyo.windows.addBannerMessage($L("Link Copied to clipboard"), enyo.json.stringify({dontLaunch: true}));
+		} else if (v == "copyToPhotos" || v == "setWallpaper") {
+			this.command("saveImage", "/media/internal/downloads", v);
+		} else if (v == "shareImage") {
+			this.command("saveImage", "/tmp", v);
+		}
+		this.refocus();
+	},
+	/* the plugin saved the held image: {op, ok, path, url} */
+	imageSaved: function(inJson) {
+		var r, quiet = enyo.json.stringify({dontLaunch: true}), url, title, msg;
+		try {
+			r = enyo.json.parse(inJson);
+		} catch (e) {
+			return;
+		}
+		if (r.op == "copyToPhotos") {
+			enyo.windows.addBannerMessage(r.ok ? $L("Image Saved to Photos") : $L("Error Saving Image"), quiet);
+		} else if (r.op == "shareImage") {
+			if (!r.ok) {
+				enyo.windows.addBannerMessage($L("Error Sharing Image"), quiet);
+				return;
+			}
+			url = r.url || "";
+			title = /^data:/.test(url) ? $L("Picture Link") : $L("Picture at ") + url;
+			msg = enyo.macroize($L("Here's a picture I think you'll like: <a href='{$src}'>{$title}</a>"),
+				{src: enyo.string.escapeHtml(url), title: enyo.string.escapeHtml(title)});
+			this.$.launchService.call({id: "com.palm.app.email", params: {
+				summary: $L("Check out this picture..."), text: msg,
+				attachments: [{name: r.path.substring(r.path.lastIndexOf("/") + 1), path: r.path}]}});
+		} else if (r.op == "setWallpaper") {
+			if (r.ok) {
+				this.$.importWallpaperService.call({target: r.path, scale: 1.0});
+			} else {
+				enyo.windows.addBannerMessage($L("Error Setting Wallpaper"), quiet);
+			}
+		}
+	},
+	wallpaperImported: function(inSender, inResponse) {
+		this.$.setWallpaperService.call({wallpaper: inResponse.wallpaper});
+	},
+	wallpaperError: function() {
+		enyo.windows.addBannerMessage($L("Failed to set wallpaper"), enyo.json.stringify({dontLaunch: true}));
+	},
+	/* {x, y, items: ["cut", "copy", "paste", "selectAll", "copyLink"]} */
+	editMenu: function(inJson) {
+		var t, items = [], names = {cut: $L("Cut"), copy: $L("Copy"), paste: $L("Paste"),
+			selectAll: $L("Select All"), copyLink: $L("Copy Link")};
+		try {
+			t = enyo.json.parse(inJson);
+		} catch (e) {
+			return;
+		}
+		(t.items || []).forEach(function(k) {
+			if (names[k]) {
+				items.push({caption: names[k], value: k});
+			}
+		});
+		if (!items.length) {
+			return;
+		}
+		this.$.editMenu.setItems(items);
+		this.$.editMenu.openNear({left: t.x, top: t.y});
+	},
+	editSelect: function(inSender, inSelected) {
+		var v = inSelected && inSelected.getValue ? inSelected.getValue() : inSelected;
+		this.$.editMenu.close();
+		this.refocus();
+		if (v) {
+			this.command("editMenu", v);
+		}
+	},
+	closeMenus: function() {
+		this.$.editMenu.close();
+		this.$.contextMenu.close();
+		this.$.sharePopup.close();
+	},
+	/* page text was selected and copied: the system's own banner */
+	selectionCopied: function() {
+		if (window.PalmSystem && PalmSystem.copiedToClipboard) {
+			PalmSystem.copiedToClipboard();
+		} else {
+			enyo.windows.addBannerMessage($L("Selection Copied"), enyo.json.stringify({dontLaunch: true}));
+		}
+	},
+	/* plugin -> system clipboard */
+	setClipboard: function(inText) {
+		enyo.dom.setClipboard(inText);
+		this.refocus();
+	},
+	/* plugin wants the system clipboard pasted */
+	requestPaste: function() {
+		enyo.dom.getClipboard(enyo.bind(this, function(inText) {
+			this.refocus();
+			if (inText) {
+				this.command("paste", inText);
+			}
+		}));
+	},
+	keyboard: function(inShow) {
+		if (inShow == "1") {
+			this.refocus();
+			enyo.keyboard.show(0);
+		} else {
+			enyo.keyboard.hide();
+		}
+	},
+	keyboardShown: function(inSender, inEvent) {
+		this.command("keyboard", inEvent.showing ? "shown" : "hidden");
+	},
+	refocus: function() {
+		var n = this.$.plugin.hasNode();
+		if (n) {
+			n.focus();
+		}
+	},
+	command: function(inName, inArg1, inArg2) {
+		var n = this.$.plugin.hasNode();
+		if (this.$.prefs.showing || this.$.dialog.showing) {
+			/* the hidden plugin cannot be called: send these later */
+			this.pending = this.pending || [];
+			this.pending.push([inName, inArg1, inArg2]);
+			return;
+		}
+		if (n && n.command) {
+			try {
+				n.command(inName, inArg1 || "", inArg2 || "");
+			} catch (e) {
+				console.log("NetSurf command failed: " + e);
+			}
+		}
+	},
+	relaunch: function() {
+		var p = enyo.windowParams || {};
+		var url = p.target || p.url;
+		if (this.dead) {
+			enyo.job.stop("netsurf-restart");
+			this.restarts = [];
+			this.closePrefs();
+			this.restartPlugin(url || "");
+			return true;
+		}
+		if (p.toasterOpen) {
+			this.closePrefs();
+			this.openToaster(p.toasterOpen);
+			return true;
+		}
+		if (url) {
+			this.closePrefs();
+			this.command("navigate", url);
+		}
+		return true;
+	},
+	openPrefs: function() {
+		var n = this.$.plugin.hasNode(), prefs = {};
+		if (n && n.getPrefs) {
+			try {
+				prefs = enyo.json.parse(n.getPrefs());
+			} catch (e) {
+				console.log("NetSurf getPrefs failed: " + e);
+			}
+		}
+		enyo.keyboard.hide();
+		this.$.prefs.setup(prefs);
+		this.$.plugin.hide();
+		this.$.prefs.show();
+		this.resized();
+	},
+	closePrefs: function() {
+		if (this.$.prefs.showing) {
+			this.$.prefs.hide();
+			this.$.plugin.show();
+			this.resized();
+			this.refocus();
+			enyo.job("netsurf-pending", enyo.bind(this, "flushPending"), 100);
+		}
+	},
+	flushPending: function() {
+		var p = this.pending || [];
+		this.pending = [];
+		for (var i = 0; i < p.length; i++) {
+			this.command(p[i][0], p[i][1], p[i][2]);
+		}
+	},
+	/* a page's alert/confirm/prompt: the plugin waits for the answer */
+	jsDialog: function(inJson) {
+		var d = {};
+		try {
+			d = enyo.json.parse(inJson);
+		} catch (e) {
+			d = {kind: "alert", message: String(inJson)};
+		}
+		if (this.$.prefs.showing) {
+			this.$.prefs.hide();
+		}
+		enyo.keyboard.hide();
+		this.$.plugin.hide();
+		this.$.dialog.setup(d);
+		this.$.dialog.show();
+		this.resized();
+		this.$.dialog.fitMessage();
+	},
+	dialogAnswer: function(inSender, inOk, inText) {
+		this.$.dialog.hide();
+		this.$.plugin.show();
+		this.resized();
+		this.refocus();
+		/* the plugin can be called again once it is showing */
+		enyo.job("netsurf-dialog", enyo.bind(this, function() {
+			var n = this.$.plugin.hasNode();
+			if (n && n.dialogResult) {
+				try {
+					n.dialogResult(inOk ? "1" : "0", inText || "");
+				} catch (e) {
+					console.log("NetSurf dialogResult failed: " + e);
+				}
+			}
+			this.flushPending();
+		}), 100);
+	},
+	prefCommand: function(inSender, inName, inArg1, inArg2) {
+		if (inName == "clear" && inArg1 == "history") {
+			NetSurfStore.clearHistory();
+		}
+		this.command(inName, inArg1, inArg2);
+	},
+	siteState: function(json) {
+		try { this.site = JSON.parse(json); } catch (e) { this.site = null; }
+		if (this.$.siteJs)
+			this.appMenuOpening();
+	},
+	/* the menu's items are made the first time it opens */
+	appMenuOpening: function() {
+		var st = this.site, item = this.$.siteJs;
+		if (!item)
+			return;
+		if (!st || !st.site) {
+			item.hide();
+			return;
+		}
+		item.setCaption(st.js ?
+			$L("Disable JavaScript on ") + st.site :
+			$L("Enable JavaScript on ") + st.site);
+		item.show();
+	},
+	toggleSiteJs: function() {
+		this.$.appMenu.close();
+		this.closePrefs();
+		this.command("siteJs");
+	},
+	openReader: function() {
+		this.closePrefs();
+		this.command("reader");
+	},
+	/* Report: ask the plugin for the page showing; sendReport gets it */
+	reportIssue: function() {
+		this.closePrefs();
+		this.command("report");
+	},
+	/* a new email about that page, to the developer */
+	sendReport: function(inUrl) {
+		var url = inUrl || $L("(no page loaded)");
+		this.$.launchService.call({id: "com.palm.app.email", params: {
+			summary: "RadSurf " + ((enyo.fetchAppInfo() || {}).version || "") + " issue",
+			text: enyo.string.escapeHtml(url),
+			recipients: [{type: "email", role: 1, value: "alanmorford@gmail.com",
+				contactDisplay: "alanmorford@gmail.com"}]}});
+	},
+	openHelp: function() {
+		var base = window.location.href.replace(/[^\/]*$/, "");
+		this.closePrefs();
+		this.command("navigate", base + "res/help.html");
+	}
+});
+
+/*
+ * Preferences, laid out like the stock browser's.
+ */
+enyo.kind({
+	name: "NetSurfPreferences",
+	kind: enyo.VFlexBox,
+	flex: 1,
+	className: "netsurf-prefs",
+	events: {
+		onClose: "",
+		onCommand: ""
+	},
+	/* search engines offered, as in the stock browser */
+	engines: ["Google", "Bing", "DuckDuckGo", "Wikipedia", "Yahoo"],
+	textSizes: [
+		{caption: $L("Small"), value: "103"},
+		{caption: $L("Medium"), value: "120"},
+		{caption: $L("Large"), value: "141"},
+		{caption: $L("Extra Large"), value: "169"}
+	],
+	components: [
+		{kind: "PageHeader", className: "netsurf-prefs-header", pack: "center", components: [
+			{kind: "Image", src: "images/header-icon-prefs.png", className: "netsurf-prefs-header-image"},
+			{content: $L("Preferences")}
+		]},
+		{kind: "Scroller", flex: 1, components: [
+			{className: "netsurf-prefs-box", components: [
+				{kind: "RowGroup", caption: $L("Default Web Search Engine"), components: [
+					{kind: "ListSelector", name: "searchProvider", onChange: "searchChange"}
+				]},
+				{kind: "RowGroup", caption: $L("Content"), components: [
+					{kind: "LabeledContainer", caption: $L("Enable JavaScript"), components: [
+						{kind: "ToggleButton", name: "enableJavascript", onChange: "toggle"}
+					]},
+					{kind: "LabeledContainer", caption: $L("Load Images"), components: [
+						{kind: "ToggleButton", name: "loadImages", onChange: "toggle"}
+					]},
+					{kind: "LabeledContainer", caption: $L("Block Advertisements"), components: [
+						{kind: "ToggleButton", name: "blockAds", onChange: "toggle"}
+					]},
+					{kind: "LabeledContainer", caption: $L("Ask Sites Not to Track Me"), components: [
+						{kind: "ToggleButton", name: "doNotTrack", onChange: "toggle"}
+					]},
+					{kind: "LabeledContainer", caption: $L("Request Mobile Sites"), components: [
+						{kind: "ToggleButton", name: "mobileSites", onChange: "toggle"}
+					]}
+				]},
+				{kind: "RowGroup", caption: $L("Text"), components: [
+					{kind: "ListSelector", name: "fontSize", label: $L("Text Size"), onChange: "fontChange"}
+				]},
+				{kind: "Button", caption: $L("Clear History"), onclick: "confirm", what: "history"},
+				{kind: "Button", caption: $L("Clear Cookies"), onclick: "confirm", what: "cookies"},
+				{kind: "Button", caption: $L("Clear Cache"), onclick: "confirm", what: "cache"},
+				{name: "version", className: "netsurf-prefs-version"}
+			]}
+		]},
+		{kind: "Toolbar", pack: "center", className: "enyo-toolbar-light", components: [
+			{kind: "Button", caption: $L("Done"), onclick: "doClose", className: "enyo-button-dark netsurf-prefs-done"}
+		]},
+		{name: "prompt", kind: "ModalDialog", components: [
+			{name: "promptText", className: "netsurf-prompt-text"},
+			{layoutKind: "HFlexLayout", components: [
+				{kind: "Button", flex: 1, caption: $L("Cancel"), onclick: "promptCancel"},
+				{kind: "Button", flex: 1, name: "promptAccept", className: "enyo-button-negative", onclick: "promptAccept"}
+			]}
+		]}
+	],
+	prompts: {
+		history: {caption: $L("Would you like to clear your browser history?"), button: $L("Clear History")},
+		cookies: {caption: $L("Would you like to clear your browser cookies?"), button: $L("Clear Cookies")},
+		cache: {caption: $L("Would you like to clear your browser cache?"), button: $L("Clear Cache")}
+	},
+	setup: function(p) {
+		var items = [], i, j, providers = p.providers || [];
+		this.prefs = p;
+		for (i = 0; i < this.engines.length; i++) {
+			j = providers.indexOf(this.engines[i]);
+			if (j >= 0) {
+				items.push({caption: this.engines[i], value: String(j)});
+			}
+		}
+		/* keep a provider chosen some other way selectable */
+		if (p.searchProvider !== undefined && providers[p.searchProvider] &&
+				this.engines.indexOf(providers[p.searchProvider]) < 0) {
+			items.push({caption: providers[p.searchProvider], value: String(p.searchProvider)});
+		}
+		this.$.searchProvider.setItems(items);
+		this.$.searchProvider.setValue(String(p.searchProvider));
+		this.$.fontSize.setItems(this.textSizes);
+		this.$.fontSize.setValue(this.nearestSize(p.fontSize));
+		this.$.enableJavascript.setState(!!p.enableJavascript);
+		this.$.loadImages.setState(p.loadImages !== false);
+		this.$.blockAds.setState(!!p.blockAds);
+		this.$.doNotTrack.setState(!!p.doNotTrack);
+		this.$.mobileSites.setState(!!p.mobileSites);
+		this.$.version.setContent("RadSurf " + (enyo.fetchAppInfo() || {}).version + " (NetSurf 3.11 engine)");
+	},
+	nearestSize: function(inSize) {
+		var best = "120", d = 1e9, i, v;
+		for (i = 0; i < this.textSizes.length; i++) {
+			v = parseInt(this.textSizes[i].value, 10);
+			if (Math.abs(v - inSize) < d) {
+				d = Math.abs(v - inSize);
+				best = this.textSizes[i].value;
+			}
+		}
+		return best;
+	},
+	toggle: function(inSender, inState) {
+		this.doCommand("setPref", inSender.name, inState ? "true" : "false");
+	},
+	searchChange: function(inSender, inValue) {
+		this.doCommand("setPref", "searchProvider", inValue);
+	},
+	fontChange: function(inSender, inValue) {
+		this.doCommand("setPref", "fontSize", inValue);
+	},
+	confirm: function(inSender) {
+		var p = this.prompts[inSender.what];
+		this.pending = inSender.what;
+		this.$.prompt.openAtCenter();
+		this.$.promptText.setContent(p.caption);
+		this.$.promptAccept.setCaption(p.button);
+	},
+	promptCancel: function() {
+		this.$.prompt.close();
+	},
+	promptAccept: function() {
+		this.$.prompt.close();
+		this.doCommand("clear", this.pending);
+	}
+});
+
+/*
+ * A web page's alert(), confirm() or prompt().
+ */
+enyo.kind({
+	name: "NetSurfDialog",
+	kind: enyo.VFlexBox,
+	flex: 1,
+	pack: "center",
+	align: "center",
+	className: "netsurf-dialog",
+	events: {
+		onAnswer: ""
+	},
+	components: [
+		{className: "netsurf-dialog-box", components: [
+			{name: "title", className: "netsurf-dialog-title"},
+			{kind: "Scroller", name: "scroller", className: "netsurf-dialog-scroller", components: [
+				{name: "message", className: "netsurf-dialog-message"}
+			]},
+			{kind: "Input", name: "input", showing: false, selectAllOnFocus: true,
+				onkeypress: "inputKey"},
+			{kind: "HFlexBox", className: "netsurf-dialog-buttons", components: [
+				{kind: "Button", name: "cancel", flex: 1, caption: $L("Cancel"), onclick: "cancelClick"},
+				{kind: "Button", name: "ok", flex: 1, className: "enyo-button-affirmative", caption: $L("OK"), onclick: "okClick"}
+			]}
+		]}
+	],
+	setup: function(inData) {
+		this.kind_ = inData.kind || "alert";
+		this.$.title.setContent(this.kind_ == "alert" ? $L("The page says:") :
+			this.kind_ == "confirm" ? $L("The page asks:") : $L("The page asks for input:"));
+		/* plain text (Enyo escapes it); newlines kept by white-space */
+		this.$.message.setContent(String(inData.message || ""));
+		this.$.cancel.setShowing(this.kind_ != "alert");
+		this.$.input.setShowing(this.kind_ == "prompt");
+		this.$.input.setValue(String(inData.value || ""));
+		this.answered = false;
+		/* a Scroller has no height of its own: fit it to the message */
+		this.$.scroller.applyStyle("height", "380px");
+		if (this.kind_ == "prompt") {
+			enyo.asyncMethod(this, function() { this.$.input.forceFocus(); });
+		}
+	},
+	fitMessage: function() {
+		var m = this.$.message.hasNode(), h = 380;
+		/* the scroller's client stretches to it: collapse, then measure */
+		this.$.scroller.applyStyle("height", "0px");
+		if (m) {
+			h = Math.min(380, Math.max(24, m.offsetHeight));
+		}
+		this.$.scroller.applyStyle("height", h + "px");
+		this.$.scroller.resized();
+		this.$.scroller.scrollTo(0, 0);
+	},
+	answer: function(inOk) {
+		if (this.answered) {
+			return;
+		}
+		this.answered = true;
+		this.doAnswer(inOk, this.kind_ == "prompt" ? this.$.input.getValue() : "");
+	},
+	okClick: function() {
+		this.answer(true);
+	},
+	cancelClick: function() {
+		this.answer(false);
+	},
+	inputKey: function(inSender, inEvent) {
+		if (inEvent.keyCode == 13) {
+			this.answer(true);
+			return true;
+		}
+	}
+});

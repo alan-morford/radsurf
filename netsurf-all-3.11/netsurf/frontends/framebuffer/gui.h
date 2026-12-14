@@ -37,6 +37,7 @@ struct gui_window {
 	struct fbtk_widget_s *stop;
 	struct fbtk_widget_s *reload;
 	struct fbtk_widget_s *close;
+	struct fbtk_widget_s *kbd;
 	struct fbtk_widget_s *url;
 	struct fbtk_widget_s *status;
 	struct fbtk_widget_s *throbber;
@@ -45,8 +46,11 @@ struct gui_window {
 	struct fbtk_widget_s *browser;
 	struct fbtk_widget_s *toolbar;
 	struct fbtk_widget_s *bottom_right;
+	struct fbtk_widget_s *lock; /**< secure connection icon (webOS) */
 
 	int throbber_index;
+	float progress; /**< animated load progress (webOS) */
+	bool progress_capped; /**< bar completed before the load ended */
 
 	struct gui_window *next;
 	struct gui_window *prev;

@@ -52,10 +52,32 @@ typedef enum css_node_flags {
 			 CSS_NODE_FLAGS_PSEUDO_CLASS_VISITED),
 } css_node_flags;
 
+/* the selector chains whose matching for a node looked at its attributes,
+ * pseudo classes or siblings, with their results: a sibling (same name,
+ * classes and parent) for which they match the same way can share the
+ * node's style, rather than any such rule preventing sharing */
+#define CSS_NODE_REPLAY_MAX 256
+
+/* such a list of chains and results, interned per selection context
+ * (siblings mostly have the same one) */
+struct css_replay_list {
+	struct css_replay_list *next;	/* hash chain */
+	uint32_t hash;
+	uint8_t nattr;			/* attributes the node lacked, that */
+	lwc_string *attr[8];		/* selectors were skipped for */
+	uint16_t n;
+	uint32_t bits[CSS_NODE_REPLAY_MAX / 32];
+	const struct css_selector *sel[];
+};
+
 struct css_node_data {
 	css_select_results partial;
 	css_bloom *bloom;
 	css_node_flags flags;
+	bool replay_overflow;
+	uint32_t taint_count;		/* tainting tests seen so far */
+	uint32_t replay_ctx;		/* serial of the context it is from */
+	const struct css_replay_list *replay;
 };
 
 struct revert_data {
@@ -95,6 +117,37 @@ typedef struct css_select_state {
 	reject_item *next_reject;	/* Next free slot in reject cache */
 
 	struct css_node_data *node_data;	/* Data we'll store on node */
+
+	/* chains whose result depended on the node's attributes, pseudo
+	 * classes or siblings (interned into node_data->replay) */
+	uint16_t rp_n;
+	bool rp_overflow;
+	bool is_root;			/* node is the root element */
+	uint8_t rp_nattr;
+	lwc_string *rp_attr[8];
+	uint32_t rp_bits[CSS_NODE_REPLAY_MAX / 32];
+	const struct css_selector *rp[CSS_NODE_REPLAY_MAX];
+
+	/* var(): declarations that won a property but still need their
+	 * var()s substituted, and custom property definitions, in cascade
+	 * order; resolved by css__vars_apply() */
+#define CSS_VAR_PENDING_MAX 96
+#define CSS_VAR_CUSTOM_MAX 192
+	uint16_t n_pend;
+	uint32_t n_cust;
+	uint32_t cust_alloc;	/* > CSS_VAR_CUSTOM_MAX: cust is malloced */
+	bool var_overflow;
+	struct css_var_pending {
+		const struct css_varblob *blob;
+		uint16_t op;
+		uint8_t pseudo;
+	} pend[CSS_VAR_PENDING_MAX];
+	struct css_var_custom {
+		const struct css_varblob *blob;
+		uint8_t pseudo;
+		uint8_t rank;		/* origin + importance */
+	} cust_inline[CSS_VAR_CUSTOM_MAX], *cust;
+	const struct css_varblob *applying;	/* being applied */
 
 	prop_state props[CSS_N_PROPERTIES][CSS_PSEUDO_ELEMENT_COUNT];
 } css_select_state;
