@@ -21,3 +21,8 @@ for f in $APP/res/*/welcome.html; do cp -f $APP/res/welcome.html "$f"; done
 sed -i '/DEBUG-BEGIN/,/DEBUG-END/d' $APP/app.js
 mkdir -p $NSROOT/out; cd $NSROOT/out
 /opt/PalmSDK/Current/bin/palm-package $APP
+# optionally copy the package somewhere else too (e.g. a shared folder)
+if [ -n "$IPK_COPY_DIR" ]; then
+  V=$(sed -n 's/.*"version" *: *"\([^"]*\)".*/\1/p' $APP/appinfo.json)
+  cp -f "$NSROOT/out/com.radsurf.browser_${V}_all.ipk" "$IPK_COPY_DIR/" && echo "copied to $IPK_COPY_DIR"
+fi
