@@ -560,7 +560,15 @@ static inline void layout_find_dimensions(
 		htype = css_computed_height(style, &value, &unit);
 
 		if (htype == CSS_HEIGHT_SET) {
-			if (unit == CSS_UNIT_PCT) {
+			if (unit == CSS_UNIT_PCT &&
+			    css_computed_position(box->style) ==
+					CSS_POSITION_FIXED && box->parent &&
+			    unit_len_ctx->viewport_height > 0) {
+				/* fixed: its containing block is the
+				 * viewport (CSS 2.1 10.1, 10.5) */
+				*height = FPCT_OF_INT_TOINT(value, FIXTOINT(
+					unit_len_ctx->viewport_height));
+			} else if (unit == CSS_UNIT_PCT) {
 				enum css_height_e cbhtype;
 
 				if (css_computed_position(box->style) ==
@@ -609,6 +617,8 @@ static inline void layout_find_dimensions(
 					(css_computed_position(box->style) ==
 							CSS_POSITION_ABSOLUTE ||
 						cbhtype == CSS_HEIGHT_SET ||
+						(containing_block->flags &
+						 DEFINITE_H) ||
 						(containing_block->style &&
 						 css_computed_aspect_ratio(
 							containing_block->style,

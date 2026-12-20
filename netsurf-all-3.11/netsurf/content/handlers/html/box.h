@@ -89,6 +89,9 @@ typedef enum {
 	IFRAME      = 1 << 10,	/* box contains an iframe */
 	CONVERT_CHILDREN = 1 << 11,  /* wanted children converting */
 	IS_REPLACED = 1 << 12,	/* box is a replaced element */
+	DEFINITE_H  = 1 << 14,	/* height set by its flex container (stretched
+				 * or flexed): percentages of it resolve
+				 * (CSS Flexbox 9.8) */
 	IS_CONTENTS = 1 << 13	/* display: contents: not in the tree; only
 				 * passes its style on to its children */
 } box_flags;

@@ -45,6 +45,8 @@
 #include "utils/log.h"
 #include "netsurf/misc.h"
 #include "framebuffer/schedule.h"
+#include "content/llcache.h"
+#include "content/handlers/image/image_cache.h"
 #include "framebuffer/webos.h"
 
 static void webos_install_stage_dump(void);
@@ -645,6 +647,9 @@ static void inject_poll(void *p)
 			if (window_list != NULL)
 				browser_window_exec(window_list->bw, line + 7,
 						strlen(line + 7));
+		} else if (strncmp(line, "reftests ", 9) == 0) {
+			extern void webos_reftests(const char *file);
+			webos_reftests(line + 9);
 		} else if (strcmp(line, "dump") == 0) {
 			/* DEBUG: box tree of the current page */
 			extern struct gui_window *window_list;
@@ -892,8 +897,10 @@ static PDL_bool js_visible(PDL_JSParameters *p)
 	extern volatile int dukky_page_hidden;
 	int hidden = PDL_GetNumJSParams(p) > 0 &&
 		strcmp(PDL_GetJSParamString(p, 0), "0") == 0;
-	if (hidden != dukky_page_hidden)
+	if (hidden != dukky_page_hidden) {
 		fprintf(stderr, "card %s\n", hidden ? "hidden" : "visible");
+		jsq_push("cardHidden", hidden ? "1" : "0", "");
+	}
 	dukky_page_hidden = hidden;
 	return PDL_TRUE;
 }
@@ -1289,6 +1296,73 @@ void webos_js_init(void)
 	fprintf(stderr, "hybrid bridge ready\n");
 }
 
+/* The card has been out of sight a while: give memory back.  webOS
+ * holds a background native process to 64 MB and, when the system runs
+ * short, kills the ones over it; what a hidden card keeps also counts
+ * against new cards ("too many cards").  Decoded images are converted
+ * again when drawn, unused cache entries are fetched again (from the
+ * disc cache) and free heap pages go back to the system. */
+static void webos_bg_trim(void *p)
+{
+	extern volatile int dukky_page_hidden;
+	extern void duk_qjs_gc_all(void);
+	extern void framebuffer_layer_release(void);
+	struct mallinfo m0, m1;
+
+	(void) p;
+	if (!dukky_page_hidden)
+		return;
+	m0 = mallinfo();
+	image_cache_purge();
+	llcache_clean(true);
+	duk_qjs_gc_all();
+	framebuffer_layer_release();
+	malloc_trim(0);
+	m1 = mallinfo();
+	fprintf(stderr, "bg trim: heap %d -> %d kB\n",
+	      (int)(m0.arena + m0.hblkhd) / 1024,
+	      (int)(m1.arena + m1.hblkhd) / 1024);
+}
+
+/* webOS's memory gauge (the one that refuses new cards past "low"):
+ * while it is above normal, keep only what the page on screen needs */
+static void webos_mem_watch(void *p)
+{
+	extern volatile int dukky_page_hidden;
+	extern void duk_qjs_gc_all(void);
+	extern void framebuffer_layer_release(void);
+	static int last;
+	char line[128];
+	int level = 0;
+	FILE *f = fopen("/sys/class/memnotify/meminfo", "r");
+
+	(void) p;
+	if (f != NULL) {
+		while (fgets(line, sizeof line, f) != NULL) {
+			if (strncmp(line, "Current Threshold:", 18) == 0) {
+				if (strstr(line, "medium")) level = 1;
+				else if (strstr(line, "low")) level = 2;
+				else if (strstr(line, "critical") ||
+					 strstr(line, "reboot")) level = 3;
+				break;
+			}
+		}
+		fclose(f);
+	}
+	if (level > 0) {
+		if (level != last)
+			fprintf(stderr, "memory gauge %d: trimming\n", level);
+		if (dukky_page_hidden)
+			image_cache_purge();
+		llcache_clean(true);
+		duk_qjs_gc_all();
+		framebuffer_layer_release();
+		malloc_trim(0);
+	}
+	last = level;
+	framebuffer_schedule(level > 0 ? 5000 : 10000, webos_mem_watch, NULL);
+}
+
 static void webos_run_command(char **a)
 {
 	NSLOG(netsurf, INFO, "js command %s(%s, %s)", a[0], a[1], a[2]);
@@ -1314,6 +1388,9 @@ static void webos_run_command(char **a)
 		webos_download_cancel(atoi(a[1]));
 	} else if (strcmp(a[0], "keyboard") == 0) {
 		webos_keyboard_state(strcmp(a[1], "shown") == 0);
+	} else if (strcmp(a[0], "cardHidden") == 0) {
+		framebuffer_schedule(a[1][0] == '1' ? 3000 : -1,
+				     webos_bg_trim, NULL);
 	}
 }
 
@@ -1392,6 +1469,7 @@ void webos_user_options(void)
 /* exported interface documented in webos.h */
 void webos_debug_init(void)
 {
+	framebuffer_schedule(10000, webos_mem_watch, NULL);
 
 	if (access(WEBOS_USER_DIR "/cprof-start", F_OK) == 0) {
 		signal(SIGUSR2, cprof_usr2);

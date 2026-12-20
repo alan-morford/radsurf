@@ -1537,6 +1537,7 @@ struct svgbuf {
 	html_content *c;
 	const css_computed_style *root_style;
 	const css_computed_style *cur;	/* style of the element written */
+	float vw, vh;			/* the outer <svg>'s viewport */
 };
 
 static void svgbuf_add(struct svgbuf *b, const char *s, size_t n)
@@ -1727,6 +1728,19 @@ static float svg_len(dom_string *v)
 	if (f <= 0 || !(*end == '\0' || strcmp(end, "px") == 0))
 		return 0;
 	return f;
+}
+
+/* a length attribute that may be a percentage of ref, else 0 */
+static float svg_pct_len(dom_string *v, float ref)
+{
+	char *end;
+	float f;
+	if (v == NULL)
+		return 0;
+	f = strtof(dom_string_data(v), &end);
+	if (f > 0 && *end == '%')
+		return ref > 0 ? f * ref / 100 : 0;
+	return svg_len(v);
 }
 
 static bool svg_viewbox(dom_node *n, float vb[4])
@@ -1939,17 +1953,40 @@ static void svg_use(struct svgbuf *b, dom_node *n, int depth,
 		/* a symbol's viewBox is mapped onto the use's size */
 		float vb[4], w = 0, h = 0;
 		if (svg_viewbox((dom_node *) ref, vb)) {
+			/* the use's size defaults to 100%: the viewport
+			 * (SVG 2, 5.6.2); the viewBox is fitted into it
+			 * keeping its aspect, centred (preserveAspectRatio
+			 * xMidYMid meet) unless the symbol says "none" */
+			float sx, sy;
+			bool none = false;
 			if ((t = svg_attr(n, "width")) != NULL) {
-				w = svg_len(t); dom_string_unref(t);
+				w = svg_pct_len(t, b->vw); dom_string_unref(t);
 			}
 			if ((t = svg_attr(n, "height")) != NULL) {
-				h = svg_len(t); dom_string_unref(t);
+				h = svg_pct_len(t, b->vh); dom_string_unref(t);
 			}
-			if (w <= 0) w = vb[2];
-			if (h <= 0) h = vb[3];
+			if (w <= 0) w = b->vw > 0 ? b->vw : vb[2];
+			if (h <= 0) h = b->vh > 0 ? b->vh : vb[3];
+			if ((t = svg_attr((dom_node *) ref,
+					"preserveAspectRatio")) != NULL) {
+				none = strncmp(dom_string_data(t), "none",
+						4) == 0;
+				dom_string_unref(t);
+			}
+			sx = w / vb[2];
+			sy = h / vb[3];
+			if (!none) {
+				float sc = sx < sy ? sx : sy;
+				snprintf(tr, sizeof tr,
+					" translate(%g %g)",
+					(w - vb[2] * sc) / 2,
+					(h - vb[3] * sc) / 2);
+				svgbuf_str(b, tr);
+				sx = sy = sc;
+			}
 			snprintf(tr, sizeof tr,
 				" scale(%g %g) translate(%g %g)",
-				w / vb[2], h / vb[3], -vb[0], -vb[1]);
+				sx, sy, -vb[0], -vb[1]);
 			svgbuf_str(b, tr);
 		}
 		svgbuf_str(b, "\">");
@@ -2049,6 +2086,23 @@ static void svg_serialise(struct svgbuf *b, dom_node *n, int depth,
 	dom_string_unref(name);
 }
 
+/* the computed style of an element's parent, if it has a box yet */
+static const css_computed_style *svg_parent_style(dom_node *n)
+{
+	const css_computed_style *pst = NULL;
+	dom_node *par = NULL;
+	struct box *pb = NULL;
+	if (dom_node_get_parent_node(n, &par) == DOM_NO_ERR && par != NULL) {
+		if (dom_node_get_user_data(par,
+				corestring_dom___ns_key_box_node_data,
+				(void *) &pb) == DOM_NO_ERR && pb != NULL &&
+		    pb->node == par)
+			pst = pb->style;
+		dom_node_unref(par);
+	}
+	return pst;
+}
+
 static bool
 box_svg(dom_node *n,
 	html_content *content,
@@ -2094,15 +2148,34 @@ box_svg(dom_node *n,
 	htype = css_computed_height(box->style, &value, &hunit);
 	if (htype == CSS_HEIGHT_SET && hunit == CSS_UNIT_PX)
 		h = FIXTOFLT(value);
-	if (w <= 0) {
-		t = svg_attr(n, "width");
-		w = svg_len(t);
-		if (t) dom_string_unref(t);
-	}
-	if (h <= 0) {
-		t = svg_attr(n, "height");
-		h = svg_len(t);
-		if (t) dom_string_unref(t);
+	{
+		/* a percentage of a parent with a fixed size in px: an
+		 * icon box with an <svg width="100%" height="100%"> */
+		float pw = 0, ph = 0;
+		const css_computed_style *ps = svg_parent_style(n);
+		if (ps != NULL) {
+			css_fixed pv = 0;
+			css_unit pu = CSS_UNIT_PX;
+			if (css_computed_width(ps, &pv, &pu) ==
+					CSS_WIDTH_SET && pu == CSS_UNIT_PX)
+				pw = FIXTOFLT(pv);
+			if (css_computed_height(ps, &pv, &pu) ==
+					CSS_HEIGHT_SET && pu == CSS_UNIT_PX)
+				ph = FIXTOFLT(pv);
+		}
+		if (w <= 0 && wtype == CSS_WIDTH_SET &&
+		    wunit == CSS_UNIT_PCT)
+			w = 0;
+		if (w <= 0) {
+			t = svg_attr(n, "width");
+			w = svg_pct_len(t, pw);
+			if (t) dom_string_unref(t);
+		}
+		if (h <= 0) {
+			t = svg_attr(n, "height");
+			h = svg_pct_len(t, ph);
+			if (t) dom_string_unref(t);
+		}
 	}
 	hasvb = svg_viewbox(n, vb);
 	if (w <= 0 && h <= 0 && hasvb) {
@@ -2118,6 +2191,8 @@ box_svg(dom_node *n,
 
 	b.c = content;
 	b.root_style = box->style;
+	b.vw = w;
+	b.vh = h;
 	{
 		/* the page's style around the <svg>: its parent's box */
 		const css_computed_style *pst = NULL;

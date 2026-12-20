@@ -372,6 +372,14 @@ uint8_t css_computed_ns_torigin_y(const css_computed_style *style,
 		css_fixed *length, css_unit *unit);
 uint8_t css_computed_ns_translate_y(const css_computed_style *style,
 		css_fixed *length, css_unit *unit);
+/** the rest of transform's linear part: rotate(r) * [sx k*sx; 0 sy];
+ * CSS_NS_TRANSLATE_SET when given (else 1, 1, 0) */
+uint8_t css_computed_ns_tscale_x(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+uint8_t css_computed_ns_tscale_y(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+uint8_t css_computed_ns_tskew(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
 
 uint8_t css_computed_fill(const css_computed_style *style,
 		css_color *color);

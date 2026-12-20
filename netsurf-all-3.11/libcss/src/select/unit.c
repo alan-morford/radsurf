@@ -1,3 +1,4 @@
+#include <stdint.h>
 /*
  * This file is part of LibCSS
  * Licensed under the MIT License,
@@ -267,10 +268,10 @@ static inline css_fixed css_unit__px_per_unit(
 				viewport_width);
 
 	case CSS_UNIT_VH:
-		return FDIV(viewport_width, F_100);
+		return FDIV(viewport_height, F_100);
 
 	case CSS_UNIT_VW:
-		return FDIV(viewport_height, F_100);
+		return FDIV(viewport_width, F_100);
 
 	default:
 		return 0;
@@ -348,14 +349,34 @@ css_fixed css_unit_len2device_px(
 			unit,
 			ctx->pw);
 
+	int64_t num = 0, den = 1;
+
+	/* Absolute units have exact ratios to the CSS px (1in = 96px =
+	 * 72pt = 6pc = 2.54cm): compute those exactly, as the fixed-point
+	 * px_per_unit (1.333 for pt) loses a pixel on 72pt.  Everything
+	 * else uses the unrounded px_per_unit: rounding it to a whole
+	 * number of pixels made 1vw 10px instead of 10.24px on a 1024px
+	 * screen, and fractional em sizes wrong. */
+	switch (unit) {
+	case CSS_UNIT_PX: num = 1;  den = 1;    break;
+	case CSS_UNIT_IN: num = 96; den = 1;    break;
+	case CSS_UNIT_PT: num = 4;  den = 3;    break;
+	case CSS_UNIT_PC: num = 16; den = 1;    break;
+	case CSS_UNIT_CM: num = 9600; den = 254;  break;
+	case CSS_UNIT_MM: num = 9600; den = 2540; break;
+	case CSS_UNIT_Q:  num = 9600; den = 10160; break;
+	default: break;
+	}
+	if (num != 0) {
+		int64_t v = (int64_t)length * num;
+		v = (v >= 0) ? (v + den / 2) / den : -((-v + den / 2) / den);
+		return css_unit_css2device_px((css_fixed)v, ctx->device_dpi);
+	}
+
 	px_per_unit = css_unit_css2device_px(px_per_unit, ctx->device_dpi);
 
-	/* Ensure we round px_per_unit to the nearest whole number of pixels:
-	 * the use of FIXTOINT() below will truncate. */
-	px_per_unit += F_0_5;
-
 	/* Calculate total number of pixels */
-	return FMUL(length, TRUNCATEFIX(px_per_unit));
+	return FMUL(length, px_per_unit);
 }
 
 /**

@@ -343,6 +343,20 @@ static void image_cache__background_update(void *p)
 }
 
 /* exported interface documented in image_cache.h */
+void image_cache_purge(void)
+{
+	struct image_cache_entry_s *centry;
+
+	if (image_cache == NULL)
+		return;
+	/* bitmaps are converted again from the source data when drawn */
+	for (centry = image_cache->entries; centry != NULL;
+			centry = centry->next)
+		if (centry->convert != NULL)
+			image_cache__free_bitmap(centry);
+}
+
+/* exported interface documented in image_cache.h */
 struct bitmap *image_cache_get_bitmap(const struct content *c)
 {
 	struct image_cache_entry_s *centry;

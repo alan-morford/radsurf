@@ -913,6 +913,24 @@ uint8_t css_computed_ns_rotate(const css_computed_style *style,
 	return get_ns_rotate(style, length, unit);
 }
 
+uint8_t css_computed_ns_tscale_x(const css_computed_style *style,
+		css_fixed *length, css_unit *unit)
+{
+	return get_ns_tscale_x(style, length, unit);
+}
+
+uint8_t css_computed_ns_tscale_y(const css_computed_style *style,
+		css_fixed *length, css_unit *unit)
+{
+	return get_ns_tscale_y(style, length, unit);
+}
+
+uint8_t css_computed_ns_tskew(const css_computed_style *style,
+		css_fixed *length, css_unit *unit)
+{
+	return get_ns_tskew(style, length, unit);
+}
+
 uint8_t css_computed_ns_torigin_x(const css_computed_style *style,
 		css_fixed *length, css_unit *unit)
 {

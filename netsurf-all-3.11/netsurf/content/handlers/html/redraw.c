@@ -1293,6 +1293,10 @@ static bool html_bg_size_ok(float w, float h)
  * \return true if successful, false otherwise
  */
 
+/* plot origin of the document being drawn: the initial containing block,
+ * which a background-attachment: fixed image is positioned in */
+static int html_fixed_ox, html_fixed_oy;
+
 static bool html_redraw_background(int x, int y, struct box *box, float scale,
 		const struct rect *clip, colour *background_colour,
 		struct box *background,
@@ -1349,6 +1353,18 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
 		}
 	}
 
+	if (plot_content && css_computed_background_attachment(
+			background->style) == CSS_BACKGROUND_ATTACHMENT_FIXED &&
+			unit_len_ctx->viewport_width > 0 &&
+			unit_len_ctx->viewport_height > 0) {
+		/* positioned in the viewport (taken at the top of the
+		 * page, as position: fixed is), not in the box */
+		x = html_fixed_ox;
+		y = html_fixed_oy;
+		width = FIXTOINT(unit_len_ctx->viewport_width);
+		height = FIXTOINT(unit_len_ctx->viewport_height);
+		goto bg_repeat;
+	}
 	if (plot_content) {
 		if (!box->parent) {
 			/* Root element, special case:
@@ -1367,6 +1383,7 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
 			height = box->padding[TOP] + box->height +
 					box->padding[BOTTOM];
 		}
+bg_repeat:
 		/* handle background-repeat */
 		switch (css_computed_background_repeat(background->style)) {
 		case CSS_BACKGROUND_REPEAT_REPEAT:
@@ -2170,6 +2187,102 @@ static bool redraw_box_rotation(const html_content *html,
 	return true;
 }
 
+/* the box being drawn into a transform layer (layers do not nest) */
+static const struct box *redraw_layer_box;
+
+/**
+ * The 2D transform (about transform-origin) and the opacity a box is drawn
+ * with, as m[7] for plot->transform_layer.  False when neither applies.
+ * *hidden is set when the transform squashes the box to nothing
+ * (scale(0): a common way to hide a closed menu).
+ */
+static bool redraw_box_layer(const html_content *html,
+		const struct box *box, int bx, int by, int bw, int bh,
+		float scale, float m[7], bool *hidden)
+{
+	css_fixed v = 0;
+	css_unit u = CSS_UNIT_PX;
+	float rot = 0, sx = 1, sy = 1, k = 0, op = 1, c, sn, ox, oy;
+	float l00, l01, l10, l11;
+
+	*hidden = false;
+	if (box->style == NULL)
+		return false;
+	if (css_computed_opacity(box->style, &v) == CSS_OPACITY_SET)
+		op = FIXTOFLT(v);
+	if (css_computed_ns_rotate(box->style, &v, &u) ==
+			CSS_NS_TRANSLATE_SET)
+		rot = FIXTOFLT(v);
+	if (css_computed_ns_tscale_x(box->style, &v, &u) ==
+			CSS_NS_TRANSLATE_SET)
+		sx = FIXTOFLT(v);
+	if (css_computed_ns_tscale_y(box->style, &v, &u) ==
+			CSS_NS_TRANSLATE_SET)
+		sy = FIXTOFLT(v);
+	if (css_computed_ns_tskew(box->style, &v, &u) ==
+			CSS_NS_TRANSLATE_SET)
+		k = FIXTOFLT(v);
+	if (fabsf(rot) < 0.01f && fabsf(sx - 1) < 0.002f &&
+	    fabsf(sy - 1) < 0.002f && fabsf(k) < 0.002f && op >= 0.995f)
+		return false;
+	if (fabsf(sx) < 0.002f || fabsf(sy) < 0.002f) {
+		*hidden = true;
+		return true;
+	}
+	ox = bx + bw / 2.0f;
+	oy = by + bh / 2.0f;
+	if (css_computed_ns_torigin_x(box->style, &v, &u) ==
+			CSS_NS_TRANSLATE_SET)
+		ox = bx + (u == CSS_UNIT_PCT ? FIXTOFLT(v) * bw / 100 :
+			FIXTOFLT(css_unit_len2device_px(box->style,
+				&html->unit_len_ctx, v, u)) * scale);
+	if (css_computed_ns_torigin_y(box->style, &v, &u) ==
+			CSS_NS_TRANSLATE_SET)
+		oy = by + (u == CSS_UNIT_PCT ? FIXTOFLT(v) * bh / 100 :
+			FIXTOFLT(css_unit_len2device_px(box->style,
+				&html->unit_len_ctx, v, u)) * scale);
+	c = cosf(rot * 0.017453293f);
+	sn = sinf(rot * 0.017453293f);
+	/* rotate(rot) * [sx k*sx; 0 sy] */
+	l00 = c * sx;
+	l01 = c * k * sx - sn * sy;
+	l10 = sn * sx;
+	l11 = sn * k * sx + c * sy;
+	m[0] = l00; m[1] = l10; m[2] = l01; m[3] = l11;
+	m[4] = ox - (l00 * ox + l01 * oy);
+	m[5] = oy - (l10 * ox + l11 * oy);
+	m[6] = op < 0 ? 0 : op > 1 ? 1 : op;
+	return true;
+}
+
+/* the bounding box of rect a mapped through m (or its inverse) */
+static void redraw_map_rect(const float *m, bool inverse,
+		const struct rect *a, struct rect *out)
+{
+	float t[6];
+	int k;
+	if (inverse) {
+		float det = m[0] * m[3] - m[1] * m[2];
+		t[0] = m[3] / det; t[1] = -m[1] / det;
+		t[2] = -m[2] / det; t[3] = m[0] / det;
+		t[4] = -(t[0] * m[4] + t[2] * m[5]);
+		t[5] = -(t[1] * m[4] + t[3] * m[5]);
+	} else {
+		memcpy(t, m, sizeof t);
+	}
+	out->x0 = out->y0 = INT_MAX;
+	out->x1 = out->y1 = INT_MIN;
+	for (k = 0; k < 4; k++) {
+		float x = (k & 1) ? a->x1 : a->x0, y = (k & 2) ? a->y1 : a->y0;
+		int px = (int) floorf(t[0] * x + t[2] * y + t[4]);
+		int py = (int) floorf(t[1] * x + t[3] * y + t[5]);
+		if (px < out->x0) out->x0 = px;
+		if (py < out->y0) out->y0 = py;
+		if (px + 2 > out->x1) out->x1 = px + 2;
+		if (py + 2 > out->y1) out->y1 = py + 2;
+	}
+}
+
 /**
  * Recursively draw a box.
  *
@@ -2369,6 +2482,59 @@ bool html_redraw_box(const html_content *html, struct box *box,
 			if (m > 200)
 				m = 200;
 			r.x0 -= m; r.y0 -= m; r.x1 += m; r.y1 += m;
+		}
+	}
+
+	/* a transformed or translucent box: drawn off-screen, then put
+	 * on the page through its transform */
+	if (box->parent != NULL && redraw_layer_box == NULL &&
+	    ctx->plot->transform_layer != NULL && !have_rot &&
+	    box->type != BOX_TEXT && box->type != BOX_INLINE &&
+	    box->type != BOX_INLINE_END && !html_redraw_printing) {
+		float m[7];
+		bool hidden;
+		if (redraw_box_layer(html, box, x - border_left,
+				y - border_top,
+				border_left + padding_width + border_right,
+				border_top + padding_height + border_bottom,
+				scale, m, &hidden)) {
+			struct rect dst, src, ic;
+			bool ok;
+			if (hidden)
+				return true;
+			redraw_map_rect(m, false, &r, &dst);
+			if (dst.x0 < clip->x0) dst.x0 = clip->x0;
+			if (dst.y0 < clip->y0) dst.y0 = clip->y0;
+			if (dst.x1 > clip->x1) dst.x1 = clip->x1;
+			if (dst.y1 > clip->y1) dst.y1 = clip->y1;
+			if (dst.x1 <= dst.x0 || dst.y1 <= dst.y0)
+				return true;
+			/* only the part of the box that lands in the clip */
+			redraw_map_rect(m, true, &dst, &src);
+			ic = r;
+			if (ic.x0 < src.x0) ic.x0 = src.x0;
+			if (ic.y0 < src.y0) ic.y0 = src.y0;
+			if (ic.x1 > src.x1) ic.x1 = src.x1;
+			if (ic.y1 > src.y1) ic.y1 = src.y1;
+			if (ic.x1 <= ic.x0 || ic.y1 <= ic.y0)
+				return true;
+			if (ctx->plot->transform_layer(ctx, &ic, NULL, 0) ==
+					NSERROR_OK) {
+				redraw_layer_box = box;
+				ok = html_redraw_box(html, box, x_parent,
+						y_parent, &ic, scale,
+						0xffffff, ctx);
+				ctx->plot->transform_layer(ctx, &ic, NULL, 1);
+				ok = html_redraw_box(html, box, x_parent,
+						y_parent, &ic, scale,
+						0x000000, ctx) && ok;
+				redraw_layer_box = NULL;
+				ctx->plot->clip(ctx, clip);
+				ctx->plot->transform_layer(ctx, &dst, m, 2);
+				ctx->plot->clip(ctx, clip);
+				return ok;
+			}
+			/* no layer (no memory): drawn as it is */
 		}
 	}
 
@@ -3188,10 +3354,15 @@ bool html_redraw(struct content *c, struct content_redraw_data *data,
 
 		{
 			static int depth;
+			int sox = html_fixed_ox, soy = html_fixed_oy;
 			if (depth++ == 0)
 				html_redraw_frame++;
+			html_fixed_ox = data->x;
+			html_fixed_oy = data->y;
 			result &= html_redraw_box(html, box, data->x, data->y, clip,
 					data->scale, pstyle_fill_bg.fill_colour, ctx);
+			html_fixed_ox = sox;
+			html_fixed_oy = soy;
 			depth--;
 			if (depth == 0 && ctx->plot->rounded_clip != NULL)
 				ctx->plot->rounded_clip(ctx, NULL, NULL,

@@ -163,6 +163,9 @@ PROPERTY_FUNCS(x_custom);
 PROPERTY_FUNCS(ns_rotate);
 PROPERTY_FUNCS(ns_torigin_x);
 PROPERTY_FUNCS(ns_torigin_y);
+PROPERTY_FUNCS(ns_tscale_x);
+PROPERTY_FUNCS(ns_tscale_y);
+PROPERTY_FUNCS(ns_tskew);
 
 PROPERTY_FUNCS(table_layout);
 PROPERTY_FUNCS(text_align);

@@ -119,18 +119,25 @@ css_error css__parse_flex(css_language *c,
 			goto css__parse_flex_cleanup;
 		}
 
+		/* flex: <grow> <shrink>? || <basis> -- the shrink factor
+		 * can only follow the grow factor directly, so in
+		 * "0 0 33%" the second 0 is the shrink factor, not a
+		 * zero basis */
 		if ((grow) && 
 			   (error = css__parse_flex_grow(c, vector,
 				ctx, grow_style)) == CSS_OK) {
 			grow = false;
+			consumeWhitespace(vector, ctx);
+			token = parserutils_vector_peek(vector, *ctx);
+			if (shrink && token != NULL &&
+			    token->type == CSS_TOKEN_NUMBER &&
+			    css__parse_flex_shrink(c, vector, ctx,
+					shrink_style) == CSS_OK)
+				shrink = false;
 		} else if ((basis) && 
 			   (error = css__parse_flex_basis(c, vector, 
 				ctx, basis_style)) == CSS_OK) {
 			basis = false;
-		} else if ((shrink) && 
-			   (error = css__parse_flex_shrink(c, vector, 
-				ctx, shrink_style)) == CSS_OK) {
-			shrink = false;
 		}
 
 		if (error == CSS_OK) {
@@ -141,6 +148,20 @@ css_error css__parse_flex(css_language *c,
 			token = NULL;
 		}
 	} while (*ctx != prev_ctx && token != NULL);
+
+	if (!short_none && !short_auto) {
+		/* something left that is none of the three: invalid */
+		consumeWhitespace(vector, ctx);
+		token = parserutils_vector_peek(vector, *ctx);
+		if ((grow && basis) || (token != NULL &&
+				!(token->type == CSS_TOKEN_CHAR &&
+				  (lwc_string_data(token->idata)[0] == '!' ||
+				   lwc_string_data(token->idata)[0] == ';')))) {
+			error = CSS_INVALID;
+			goto css__parse_flex_cleanup;
+		}
+	}
+	error = CSS_OK;
 
 	/* defaults */
 	if (grow) {

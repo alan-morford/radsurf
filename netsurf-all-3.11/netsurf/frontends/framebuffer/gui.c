@@ -3980,6 +3980,194 @@ webos_progress_cap(void *pw)
 #ifdef __webos__
 static uint64_t webos_load_start;
 
+/* ---- reftest runner (debug injection: "reftests FILE") ----
+ * FILE lists "test-url ref-url" pairs.  Each page is loaded, given
+ * 700 ms to settle, and drawn off-screen into an 800x600 surface (the
+ * WPT reftest viewport); the two drawings must match.  One line per
+ * pair in the log: REFTEST PASS|FAIL|TIMEOUT ndiff test-url. */
+#define RT_W 800
+#define RT_H 600
+static FILE *rt_list;
+static int rt_state;		/* 0 idle, 1 test loading, 2 ref loading */
+static char rt_test[1024], rt_ref[1024];
+static uint32_t *rt_snap;
+static int rt_pass, rt_fail, rt_gen;
+
+static uint32_t *rt_draw(void)
+{
+	struct redraw_context ctx = {
+		.interactive = false,
+		.background_images = true,
+		.plot = &fb_plotters
+	};
+	struct rect clip = { 0, 0, RT_W, RT_H };
+	nsfb_t *bm, *cur;
+	uint8_t *buf;
+	int ll, y;
+	uint32_t *out;
+
+	if (window_list == NULL)
+		return NULL;
+	bm = nsfb_new(NSFB_SURFACE_RAM);
+	if (bm == NULL)
+		return NULL;
+	nsfb_set_geometry(bm, RT_W, RT_H, NSFB_FMT_XBGR8888);
+	if (nsfb_init(bm) == -1) {
+		nsfb_free(bm);
+		return NULL;
+	}
+	out = malloc(RT_W * RT_H * 4);
+	if (out == NULL) {
+		nsfb_free(bm);
+		return NULL;
+	}
+	cur = framebuffer_set_surface(bm);
+	nsfb_plot_rectangle_fill(bm, &(nsfb_bbox_t){0, 0, RT_W, RT_H},
+			0xffffffff);
+	browser_window_redraw(window_list->bw, 0, 0, &clip, &ctx);
+	framebuffer_set_surface(cur);
+	nsfb_get_buffer(bm, &buf, &ll);
+	for (y = 0; y < RT_H; y++)
+		memcpy(out + y * RT_W, buf + y * ll, RT_W * 4);
+	nsfb_free(bm);
+	return out;
+}
+
+static void rt_next(void *p);
+
+static void rt_timeout(void *p)
+{
+	if ((int)(intptr_t) p != rt_gen || rt_state == 0)
+		return;
+	fprintf(stderr, "REFTEST TIMEOUT 0 %s\n", rt_test);
+	rt_fail++;
+	free(rt_snap);
+	rt_snap = NULL;
+	rt_state = 0;
+	framebuffer_schedule(10, rt_next, NULL);
+}
+
+static void rt_settled(void *p)
+{
+	uint32_t *img;
+	(void) p;
+	if (rt_state == 0 || window_list == NULL)
+		return;
+	{
+		/* the "done" of the page being left: wait for this one */
+		const char *want = rt_state == 1 ? rt_test : rt_ref;
+		nsurl *u = browser_window_has_content(window_list->bw) ?
+			browser_window_access_url(window_list->bw) : NULL;
+		if (u == NULL || strcmp(nsurl_access(u), want) != 0)
+			return;
+	}
+	img = rt_draw();
+	if (rt_state == 1) {
+		rt_snap = img;
+		rt_state = 2;
+		rt_gen++;
+		framebuffer_schedule(8000, rt_timeout,
+				(void *)(intptr_t) rt_gen);
+		webos_gui_navigate(rt_ref);
+		return;
+	}
+	{
+		int i, ndiff = 0;
+		for (i = 0; img != NULL && rt_snap != NULL &&
+				i < RT_W * RT_H; i++) {
+			uint32_t a = img[i], b = rt_snap[i];
+			if (a != b) {
+				int d0 = abs((int)(a & 0xff) - (int)(b & 0xff));
+				int d1 = abs((int)((a >> 8) & 0xff) -
+						(int)((b >> 8) & 0xff));
+				int d2 = abs((int)((a >> 16) & 0xff) -
+						(int)((b >> 16) & 0xff));
+				if (d0 > 24 || d1 > 24 || d2 > 24)
+					ndiff++;
+			}
+		}
+		if (img == NULL || rt_snap == NULL)
+			ndiff = -1;
+		fprintf(stderr, "REFTEST %s %d %s\n",
+			ndiff == 0 ? "PASS" : "FAIL", ndiff, rt_test);
+		if (ndiff != 0 && img != NULL && rt_snap != NULL &&
+		    access(WEBOS_USER_DIR "/rt-dump", F_OK) == 0) {
+			/* both drawings as PPM, named after the test */
+			const char *b = strrchr(rt_test, '/');
+			char fn[1200];
+			int k;
+			for (k = 0; k < 2; k++) {
+				const uint32_t *px = k ? img : rt_snap;
+				FILE *f;
+				int i;
+				snprintf(fn, sizeof fn, WEBOS_USER_DIR
+					"/rt/%s.%s.ppm", b ? b + 1 : "x",
+					k ? "ref" : "test");
+				f = fopen(fn, "wb");
+				if (f == NULL)
+					continue;
+				fprintf(f, "P6 %d %d 255\n", RT_W, RT_H);
+				for (i = 0; i < RT_W * RT_H; i++) {
+					uint8_t c[3] = { px[i] & 0xff,
+						(px[i] >> 8) & 0xff,
+						(px[i] >> 16) & 0xff };
+					fwrite(c, 1, 3, f);
+				}
+				fclose(f);
+			}
+		}
+		if (ndiff == 0) rt_pass++; else rt_fail++;
+	}
+	free(img);
+	free(rt_snap);
+	rt_snap = NULL;
+	rt_state = 0;
+	framebuffer_schedule(10, rt_next, NULL);
+}
+
+static void rt_next(void *p)
+{
+	char line[2100];
+	(void) p;
+	while (rt_list != NULL && fgets(line, sizeof line, rt_list) != NULL) {
+		if (sscanf(line, "%1023s %1023s", rt_test, rt_ref) != 2)
+			continue;
+		rt_state = 1;
+		rt_gen++;
+		framebuffer_schedule(8000, rt_timeout,
+				(void *)(intptr_t) rt_gen);
+		webos_gui_navigate(rt_test);
+		return;
+	}
+	if (rt_list != NULL) {
+		fclose(rt_list);
+		rt_list = NULL;
+		fprintf(stderr, "REFTEST END pass=%d fail=%d\n",
+			rt_pass, rt_fail);
+	}
+}
+
+/* exported: start a reftest list */
+void webos_reftests(const char *file)
+{
+	if (rt_list != NULL)
+		fclose(rt_list);
+	rt_list = fopen(file, "r");
+	rt_pass = rt_fail = 0;
+	rt_state = 0;
+	if (rt_list == NULL)
+		fprintf(stderr, "REFTEST END cannot open %s\n", file);
+	else
+		rt_next(NULL);
+}
+
+/* a page finished loading: let it settle, then draw it */
+static void rt_loaded(void)
+{
+	if (rt_state != 0)
+		framebuffer_schedule(700, rt_settled, NULL);
+}
+
 /* one line per page load in netsurf.log, for the test harness */
 static void webos_log_load(struct gui_window *gw)
 {
@@ -4050,6 +4238,7 @@ gui_window_stop_throbber(struct gui_window *gw)
 	gw->throbber_index = -1;
 #ifdef __webos__
 	webos_log_load(gw);
+	rt_loaded();
 	framebuffer_schedule(-1, webos_progress_tick, gw);
 	framebuffer_schedule(-1, webos_progress_cap, gw);
 	fbtk_set_bitmap(gw->reload, &reload);

@@ -346,6 +346,19 @@ struct plotter_table {
 	nserror (*rounded_clip)(const struct redraw_context *ctx,
 			const struct rect *box, const float *radii,
 			bool begin);
+
+	/**
+	 * Optional: draw content through a 2D transform and/or opacity.
+	 *
+	 * The caller draws the same content twice: phase 0 starts a layer
+	 * covering \a area (what is drawn next goes to it, on white),
+	 * phase 1 starts the second pass (on black), phase 2 puts the
+	 * layer on the target through \a m, clipped to \a area:
+	 * x' = m[0] x + m[2] y + m[4], y' = m[1] x + m[3] y + m[5],
+	 * m[6] the opacity.  Layers do not nest.
+	 */
+	nserror (*transform_layer)(const struct redraw_context *ctx,
+			const struct rect *area, const float *m, int phase);
 };
 
 #endif

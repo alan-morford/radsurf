@@ -1323,6 +1323,15 @@ static bool layout_box_has_own_height(const struct box *box)
 	return false;
 }
 
+static bool layout_box_is_ancestor(const struct box *a,
+		const struct box *d)
+{
+	for (d = d->parent; d != NULL; d = d->parent)
+		if (d == a)
+			return true;
+	return false;
+}
+
 static struct box*
 layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
 			 struct box *box,
@@ -2459,7 +2468,9 @@ static bool layout_apply_minmax_height(
 					containing_block->height != AUTO &&
 					(css_computed_position(box->style) ==
 							CSS_POSITION_ABSOLUTE ||
-						htype == CSS_HEIGHT_SET)) {
+						htype == CSS_HEIGHT_SET ||
+						(containing_block->flags &
+						 DEFINITE_H))) {
 					/* Box is absolutely positioned or its
 					 * containing block has a valid
 					 * specified height. (CSS 2.1
@@ -2490,7 +2501,9 @@ static bool layout_apply_minmax_height(
 					containing_block->height != AUTO &&
 					(css_computed_position(box->style) ==
 							CSS_POSITION_ABSOLUTE ||
-						htype == CSS_HEIGHT_SET)) {
+						htype == CSS_HEIGHT_SET ||
+						(containing_block->flags &
+						 DEFINITE_H))) {
 					/* Box is absolutely positioned or its
 					 * containing block has a valid
 					 * specified height. (CSS 2.1
@@ -4219,6 +4232,16 @@ bool layout_block_context(
 				 css_computed_position(box->style) ==
 					CSS_POSITION_FIXED)) {
 			box->x = box->parent->padding[LEFT];
+			/* its static position is below the previous block's
+			 * bottom margin (where a static box would start once
+			 * the margins collapsed), not on its border edge */
+			if (box->prev != NULL && margin_collapse == NULL &&
+			    box->prev->style != NULL &&
+			    css_computed_position(box->prev->style) !=
+					CSS_POSITION_ABSOLUTE &&
+			    css_computed_position(box->prev->style) !=
+					CSS_POSITION_FIXED)
+				box->y += max_pos_margin - max_neg_margin;
 			/* absolute positioned; this element will establish
 			 * its own block context when it gets laid out later,
 			 * so no need to look at its children now. */
@@ -4345,7 +4368,12 @@ bool layout_block_context(
 		     box->type == BOX_TABLE ||
 		     (box->type == BOX_INLINE_CONTAINER &&
 		      !box_is_first_child(box)) ||
-		     margin_collapse == box) &&
+		     margin_collapse == box ||
+		     /* the margin collapses through this block into a
+		      * descendant: it lies above this block's border edge
+		      * (CSS 2.1 8.3.1), not inside it */
+		     (box->type == BOX_BLOCK && margin_collapse != NULL &&
+		      layout_box_is_ancestor(box, margin_collapse))) &&
 		    in_margin == true) {
 			/* Margin goes above this box. */
 			cy += max_pos_margin - max_neg_margin;
@@ -4477,6 +4505,11 @@ bool layout_block_context(
 			box->height = 0;
 			layout_block_add_scrollbar(box, BOTTOM);
 		}
+		/* an empty block still has its min- and max-height */
+		if (box->type == BOX_BLOCK && box->style && !box->object &&
+				!(box->flags & IFRAME))
+			layout_apply_minmax_height(&content->unit_len_ctx,
+					box, NULL);
 
 		cy += box->height + box->padding[BOTTOM] +
 				box->border[BOTTOM].width;

@@ -650,5 +650,17 @@ struct prop_table prop_dispatch[CSS_N_PROPERTIES] = {
 	{
 		PROPERTY_FUNCS(ns_torigin_y),
 		0,
+	},
+	{
+		PROPERTY_FUNCS(ns_tscale_x),
+		0,
+	},
+	{
+		PROPERTY_FUNCS(ns_tscale_y),
+		0,
+	},
+	{
+		PROPERTY_FUNCS(ns_tskew),
+		0,
 	}
 };

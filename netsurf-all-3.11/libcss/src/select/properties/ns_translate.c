@@ -120,3 +120,6 @@ css_error css__compose_ns_##A(				\
 NS_LEN_FUNCS(rotate, 0, CSS_UNIT_PX)
 NS_LEN_FUNCS(torigin_x, INTTOFIX(50), CSS_UNIT_PCT)
 NS_LEN_FUNCS(torigin_y, INTTOFIX(50), CSS_UNIT_PCT)
+NS_LEN_FUNCS(tscale_x, INTTOFIX(1), CSS_UNIT_PX)
+NS_LEN_FUNCS(tscale_y, INTTOFIX(1), CSS_UNIT_PX)
+NS_LEN_FUNCS(tskew, 0, CSS_UNIT_PX)

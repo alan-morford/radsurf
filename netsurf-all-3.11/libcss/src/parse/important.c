@@ -363,6 +363,9 @@ void css__make_style_important(css_style *style)
 			case CSS_PROP_NS_ROTATE:
 			case CSS_PROP_NS_TORIGIN_X:
 			case CSS_PROP_NS_TORIGIN_Y:
+			case CSS_PROP_NS_TSCALE_X:
+			case CSS_PROP_NS_TSCALE_Y:
+			case CSS_PROP_NS_TSKEW:
 				assert(MIN_HEIGHT_SET == (enum op_min_height)NS_TRANSLATE_SET);
 				assert(MIN_HEIGHT_SET == (enum op_min_height)MIN_WIDTH_SET);
 				assert(MIN_HEIGHT_SET == (enum op_min_height)PADDING_SET);

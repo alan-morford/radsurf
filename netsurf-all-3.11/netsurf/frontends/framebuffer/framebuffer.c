@@ -1188,6 +1188,215 @@ framebuffer_rounded_clip(const struct redraw_context *ctx,
 	return NSERROR_OK;
 }
 
+/* ---- transform/opacity layers ----
+ * The content is drawn twice, on white and on black, into two RAM
+ * surfaces the size of the screen: where they differ is its coverage
+ * (alpha), and the black pass is the colour premultiplied by it.  Then
+ * each target pixel inside the transformed area is mapped back into
+ * the layer (bilinear) and blended: dst = B + dst * (1 - a). */
+static nsfb_t *layer_surf[2];
+static int layer_w, layer_h;
+static nsfb_t *layer_saved;
+static struct rect layer_area;
+static int layer_phase = -1;
+
+static void layer_free(void)
+{
+	int i;
+	for (i = 0; i < 2; i++) {
+		if (layer_surf[i] != NULL)
+			nsfb_free(layer_surf[i]);
+		layer_surf[i] = NULL;
+	}
+	layer_w = layer_h = 0;
+}
+
+static bool layer_ensure(int w, int h, enum nsfb_format_e fmt)
+{
+	int i;
+	if (layer_surf[0] != NULL && layer_w == w && layer_h == h)
+		return true;
+	layer_free();
+	for (i = 0; i < 2; i++) {
+		layer_surf[i] = nsfb_new(NSFB_SURFACE_RAM);
+		if (layer_surf[i] == NULL ||
+		    nsfb_set_geometry(layer_surf[i], w, h, fmt) == -1 ||
+		    nsfb_init(layer_surf[i]) == -1) {
+			layer_free();
+			return false;
+		}
+	}
+	layer_w = w;
+	layer_h = h;
+	return true;
+}
+
+static void layer_start_pass(int i)
+{
+	nsfb_bbox_t b;
+	b.x0 = layer_area.x0; b.y0 = layer_area.y0;
+	b.x1 = layer_area.x1; b.y1 = layer_area.y1;
+	nsfb = layer_surf[i];
+	nsfb_plot_set_clip(nsfb, &b);
+	nsfb_plot_rectangle_fill(nsfb, &b, i == 0 ? 0xffffffff : 0xff000000);
+}
+
+/* one premultiplied sample of the layer at (fx, fy): a and c[4] 0..255 */
+static inline bool layer_sample(float fx, float fy, int *a, int c[4])
+{
+	uint8_t *wp, *bp;
+	int wl, bl, x0, y0, k, i;
+	float ax, ay, wsum = 0, acc[4] = {0, 0, 0, 0}, aacc = 0;
+
+	fx -= 0.5f;
+	fy -= 0.5f;
+	x0 = (int) floorf(fx);
+	y0 = (int) floorf(fy);
+	ax = fx - x0;
+	ay = fy - y0;
+	nsfb_get_buffer(layer_surf[0], &wp, &wl);
+	nsfb_get_buffer(layer_surf[1], &bp, &bl);
+	for (k = 0; k < 4; k++) {
+		int sx = x0 + (k & 1), sy = y0 + (k >> 1);
+		float wgt = ((k & 1) ? ax : 1 - ax) * ((k >> 1) ? ay : 1 - ay);
+		const uint8_t *pw, *pb;
+		int al;
+		if (wgt <= 0)
+			continue;
+		if (sx < layer_area.x0 || sy < layer_area.y0 ||
+		    sx >= layer_area.x1 || sy >= layer_area.y1) {
+			wsum += wgt;	/* outside: transparent */
+			continue;
+		}
+		pw = wp + sy * wl + sx * 4;
+		pb = bp + sy * bl + sx * 4;
+		/* coverage from the green channel difference */
+		al = 255 - ((int) pw[1] - (int) pb[1]);
+		if (al < 0) al = 0;
+		if (al > 255) al = 255;
+		aacc += wgt * al;
+		for (i = 0; i < 4; i++)
+			acc[i] += wgt * pb[i];
+		wsum += wgt;
+	}
+	if (wsum <= 0 || aacc < 0.5f)
+		return false;
+	*a = (int) (aacc + 0.5f);
+	for (i = 0; i < 4; i++)
+		c[i] = (int) (acc[i] + 0.5f);
+	return true;
+}
+
+/* exported: give the layer surfaces back (the card went out of sight) */
+void framebuffer_layer_release(void)
+{
+	if (layer_phase == -1)
+		layer_free();
+}
+
+static nserror
+framebuffer_transform_layer(const struct redraw_context *ctx,
+		const struct rect *area, const float *m, int phase)
+{
+	int w, h;
+	enum nsfb_format_e fmt;
+
+	if (phase == 0) {
+		if (layer_phase != -1)
+			return NSERROR_INVALID;
+		nsfb_get_geometry(nsfb, &w, &h, &fmt);
+		if ((fmt != NSFB_FMT_XRGB8888 && fmt != NSFB_FMT_XBGR8888 &&
+		     fmt != NSFB_FMT_ARGB8888 && fmt != NSFB_FMT_ABGR8888) ||
+		    !layer_ensure(w, h, fmt))
+			return NSERROR_NOMEM;
+		layer_area = *area;
+		if (layer_area.x0 < 0) layer_area.x0 = 0;
+		if (layer_area.y0 < 0) layer_area.y0 = 0;
+		if (layer_area.x1 > w) layer_area.x1 = w;
+		if (layer_area.y1 > h) layer_area.y1 = h;
+		if (layer_area.x1 <= layer_area.x0 ||
+		    layer_area.y1 <= layer_area.y0)
+			return NSERROR_INVALID;
+		layer_saved = nsfb;
+		layer_phase = 0;
+		layer_start_pass(0);
+		return NSERROR_OK;
+	}
+	if (layer_phase == -1)
+		return NSERROR_INVALID;
+	if (phase == 1) {
+		layer_phase = 1;
+		layer_start_pass(1);
+		return NSERROR_OK;
+	}
+
+	/* phase 2: composite */
+	nsfb = layer_saved;
+	layer_phase = -1;
+	{
+		float det = m[0] * m[3] - m[1] * m[2];
+		float ia, ib, ic, id, op = m[6];
+		int cx[4], cy[4], k, x, y, dx0, dy0, dx1, dy1, dl;
+		uint8_t *dp;
+		nsfb_bbox_t clip;
+
+		if (fabsf(det) < 1e-6f || op <= 0)
+			return NSERROR_OK;
+		ia = m[3] / det; ib = -m[1] / det;
+		ic = -m[2] / det; id = m[0] / det;
+		/* the target box of the layer's area */
+		for (k = 0; k < 4; k++) {
+			float sx = (k & 1) ? layer_area.x1 : layer_area.x0;
+			float sy = (k & 2) ? layer_area.y1 : layer_area.y0;
+			cx[k] = (int) floorf(m[0] * sx + m[2] * sy + m[4]);
+			cy[k] = (int) floorf(m[1] * sx + m[3] * sy + m[5]);
+		}
+		dx0 = dx1 = cx[0]; dy0 = dy1 = cy[0];
+		for (k = 1; k < 4; k++) {
+			if (cx[k] < dx0) dx0 = cx[k];
+			if (cx[k] > dx1) dx1 = cx[k];
+			if (cy[k] < dy0) dy0 = cy[k];
+			if (cy[k] > dy1) dy1 = cy[k];
+		}
+		dx1 += 2; dy1 += 2;
+		nsfb_plot_get_clip(nsfb, &clip);
+		if (area != NULL) {
+			if (clip.x0 < area->x0) clip.x0 = area->x0;
+			if (clip.y0 < area->y0) clip.y0 = area->y0;
+			if (clip.x1 > area->x1) clip.x1 = area->x1;
+			if (clip.y1 > area->y1) clip.y1 = area->y1;
+		}
+		if (dx0 < clip.x0) dx0 = clip.x0;
+		if (dy0 < clip.y0) dy0 = clip.y0;
+		if (dx1 > clip.x1) dx1 = clip.x1;
+		if (dy1 > clip.y1) dy1 = clip.y1;
+		nsfb_get_buffer(nsfb, &dp, &dl);
+		for (y = dy0; y < dy1; y++) {
+			uint8_t *row = dp + y * dl;
+			for (x = dx0; x < dx1; x++) {
+				float px = x + 0.5f - m[4], py = y + 0.5f - m[5];
+				float sx = ia * px + ic * py;
+				float sy = ib * px + id * py;
+				int a, c[4], i;
+				uint8_t *d;
+				if (!layer_sample(sx, sy, &a, c))
+					continue;
+				if (op < 1) {
+					a = (int) (a * op);
+					for (i = 0; i < 4; i++)
+						c[i] = (int) (c[i] * op);
+				}
+				d = row + x * 4;
+				for (i = 0; i < 4; i++) {
+					int v = c[i] + (d[i] * (255 - a) + 127) / 255;
+					d[i] = v > 255 ? 255 : v;
+				}
+			}
+		}
+	}
+	return NSERROR_OK;
+}
+
 /** framebuffer plot operation table */
 const struct plotter_table fb_plotters = {
 	.clip = framebuffer_plot_clip,
@@ -1201,6 +1410,7 @@ const struct plotter_table fb_plotters = {
 	.text = framebuffer_plot_text,
 	.option_knockout = true,
 	.rounded_clip = framebuffer_rounded_clip,
+	.transform_layer = framebuffer_transform_layer,
 };
 
 

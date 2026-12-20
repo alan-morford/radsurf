@@ -109,6 +109,38 @@ static void add(css_fixed *acc, uint32_t *acc_unit, bool *have,
 }
 
 /* one angle argument, in degrees (a bare 0 is allowed) */
+/* m = m * [a c; b d] (the functions apply right to left) */
+static void mat_mul(float *ma, float *mb, float *mc, float *md,
+		float a, float b, float c, float d)
+{
+	float na = *ma * a + *mc * b, nb = *mb * a + *md * b;
+	float nc = *ma * c + *mc * d, nd = *mb * c + *md * d;
+	*ma = na; *mb = nb; *mc = nc; *md = nd;
+}
+
+/* one plain number (a scale factor) */
+static css_error num_arg(const parserutils_vector *vector, int32_t *ctx,
+		float *v)
+{
+	const css_token *t;
+	size_t consumed = 0;
+	css_fixed f;
+	consumeWhitespace(vector, ctx);
+	t = parserutils_vector_peek(vector, *ctx);
+	if (t == NULL || (t->type != CSS_TOKEN_NUMBER &&
+			t->type != CSS_TOKEN_PERCENTAGE))
+		return CSS_INVALID;
+	f = css__number_from_lwc_string(t->idata, false, &consumed);
+	if (consumed != lwc_string_length(t->idata))
+		return CSS_INVALID;
+	*v = FIXTOFLT(f);
+	if (t->type == CSS_TOKEN_PERCENTAGE)
+		*v /= 100;
+	parserutils_vector_iterate(vector, ctx);
+	consumeWhitespace(vector, ctx);
+	return CSS_OK;
+}
+
 static css_error angle_arg(css_language *c, const parserutils_vector *vector,
 		int32_t *ctx, float *deg)
 {
@@ -156,7 +188,9 @@ css_error css__parse_transform(css_language *c,
 	css_fixed tx = 0, ty = 0;
 	uint32_t ux = UNIT_PX, uy = UNIT_PX;
 	bool hx = false, hy = false, match;
-	float rot = 0;	/* rotation, degrees */
+	/* the linear part of the transform: [ma mc; mb md] */
+	float ma = 1, mb = 0, mc = 0, md = 1;
+	float rot = 0, sx = 1, sy = 1, sk = 0;
 	css_error error;
 
 	token = parserutils_vector_peek(vector, *ctx);
@@ -174,6 +208,15 @@ css_error css__parse_transform(css_language *c,
 		if (error == CSS_OK)
 			error = css_stylesheet_style_flag_value(result,
 					flag_value, CSS_PROP_NS_ROTATE);
+		if (error == CSS_OK)
+			error = css_stylesheet_style_flag_value(result,
+					flag_value, CSS_PROP_NS_TSCALE_X);
+		if (error == CSS_OK)
+			error = css_stylesheet_style_flag_value(result,
+					flag_value, CSS_PROP_NS_TSCALE_Y);
+		if (error == CSS_OK)
+			error = css_stylesheet_style_flag_value(result,
+					flag_value, CSS_PROP_NS_TSKEW);
 		if (error != CSS_OK)
 			*ctx = orig_ctx;
 		return error;
@@ -238,15 +281,9 @@ css_error css__parse_transform(css_language *c,
 				}
 				add(&tx, &ux, &hx, m[4], UNIT_PX);
 				add(&ty, &uy, &hy, m[5], UNIT_PX);
-				{
-					/* a pure rotation: [cos sin -sin cos] */
-					float ma = FIXTOFLT(m[0]), mb = FIXTOFLT(m[1]);
-					float mc = FIXTOFLT(m[2]), md = FIXTOFLT(m[3]);
-					if (fabsf(ma * ma + mb * mb - 1) < 0.02f &&
-					    fabsf(ma - md) < 0.01f &&
-					    fabsf(mb + mc) < 0.01f)
-						rot += atan2f(mb, ma) * 57.29578f;
-				}
+				mat_mul(&ma, &mb, &mc, &md, FIXTOFLT(m[0]),
+					FIXTOFLT(m[1]), FIXTOFLT(m[2]),
+					FIXTOFLT(m[3]));
 			} else if (fn_is(token, "rotate") ||
 					fn_is(token, "rotatez")) {
 				float d;
@@ -254,13 +291,78 @@ css_error css__parse_transform(css_language *c,
 					!next_or_end(vector, ctx, &end) ||
 					!end)
 					goto invalid;
-				rot += d;
+				d *= 0.017453293f;
+				mat_mul(&ma, &mb, &mc, &md, cosf(d), sinf(d),
+						-sinf(d), cosf(d));
+			} else if (fn_is(token, "scale") ||
+					fn_is(token, "scale3d")) {
+				float a1, a2;
+				bool three = fn_is(token, "scale3d");
+				if (num_arg(vector, ctx, &a1) != CSS_OK ||
+					!next_or_end(vector, ctx, &end))
+					goto invalid;
+				a2 = a1;
+				if (!end) {
+					if (num_arg(vector, ctx, &a2) != CSS_OK ||
+						!next_or_end(vector, ctx, &end))
+						goto invalid;
+				}
+				if (!end && (!three || !skip_args(vector, ctx)))
+					goto invalid;
+				mat_mul(&ma, &mb, &mc, &md, a1, 0, 0, a2);
+			} else if (fn_is(token, "scalex") ||
+					fn_is(token, "scaley")) {
+				float a1;
+				bool isx = fn_is(token, "scalex");
+				if (num_arg(vector, ctx, &a1) != CSS_OK ||
+					!next_or_end(vector, ctx, &end) ||
+					!end)
+					goto invalid;
+				if (isx)
+					mat_mul(&ma, &mb, &mc, &md, a1, 0, 0, 1);
+				else
+					mat_mul(&ma, &mb, &mc, &md, 1, 0, 0, a1);
+			} else if (fn_is(token, "skew") ||
+					fn_is(token, "skewx") ||
+					fn_is(token, "skewy")) {
+				float d1 = 0, d2 = 0;
+				bool two = fn_is(token, "skew");
+				if (angle_arg(c, vector, ctx, &d1) != CSS_OK ||
+					!next_or_end(vector, ctx, &end))
+					goto invalid;
+				if (!end) {
+					if (!two || angle_arg(c, vector, ctx,
+							&d2) != CSS_OK ||
+						!next_or_end(vector, ctx, &end) ||
+						!end)
+						goto invalid;
+				}
+				d1 = tanf(d1 * 0.017453293f);
+				d2 = tanf(d2 * 0.017453293f);
+				if (fn_is(token, "skewy"))
+					mat_mul(&ma, &mb, &mc, &md, 1, d1, 0, 1);
+				else
+					mat_mul(&ma, &mb, &mc, &md, 1, d2, d1, 1);
 			} else {
 				/* scale, rotate, skew, perspective, ... */
 				if (!skip_args(vector, ctx))
 					goto invalid;
 			}
 		}
+	}
+
+	/* the linear part as rotate(rot) * [sx sk; 0 sy] */
+	sx = sqrtf(ma * ma + mb * mb);
+	if (sx > 1e-6f) {
+		rot = atan2f(mb, ma) * 57.29578f;
+		sk = (ma * mc + mb * md) / sx;
+		sy = (ma * md - mb * mc) / sx;
+		sk /= sx;	/* as a shear factor: [sx sk*sx; 0 sy] */
+	} else {
+		rot = 0;
+		sx = 0;
+		sk = 0;
+		sy = md;
 	}
 
 	error = css__stylesheet_style_appendOPV(result,
@@ -284,6 +386,24 @@ css_error css__parse_transform(css_language *c,
 			error = css__stylesheet_style_vappend(result, 2,
 					FLTTOFIX(rot), (css_fixed) UNIT_PX);
 	}
+	if (error == CSS_OK)
+		error = css__stylesheet_style_appendOPV(result,
+				CSS_PROP_NS_TSCALE_X, 0, NS_TRANSLATE_SET);
+	if (error == CSS_OK)
+		error = css__stylesheet_style_vappend(result, 2,
+				FLTTOFIX(sx), (css_fixed) UNIT_PX);
+	if (error == CSS_OK)
+		error = css__stylesheet_style_appendOPV(result,
+				CSS_PROP_NS_TSCALE_Y, 0, NS_TRANSLATE_SET);
+	if (error == CSS_OK)
+		error = css__stylesheet_style_vappend(result, 2,
+				FLTTOFIX(sy), (css_fixed) UNIT_PX);
+	if (error == CSS_OK)
+		error = css__stylesheet_style_appendOPV(result,
+				CSS_PROP_NS_TSKEW, 0, NS_TRANSLATE_SET);
+	if (error == CSS_OK)
+		error = css__stylesheet_style_vappend(result, 2,
+				FLTTOFIX(sk), (css_fixed) UNIT_PX);
 	if (error != CSS_OK)
 		*ctx = orig_ctx;
 	return error;

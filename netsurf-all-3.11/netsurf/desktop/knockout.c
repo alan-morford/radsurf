@@ -941,6 +941,22 @@ knockout_plot_rounded_clip(const struct redraw_context *ctx,
 }
 
 
+/* a transform layer switches the target: flush first */
+static nserror
+knockout_plot_transform_layer(const struct redraw_context *ctx,
+		const struct rect *area, const float *m, int phase)
+{
+	nserror res;
+	if (real_plot.transform_layer == NULL)
+		return NSERROR_NOT_IMPLEMENTED;
+	res = knockout_plot_flush(ctx);
+	if (res != NSERROR_OK)
+		return res;
+	res = real_plot.transform_layer(ctx, area, m, phase);
+	knockout_plot_clip(ctx, &clip_cur);
+	return res;
+}
+
 /**
  * Start of a group of objects.
  *
@@ -1044,4 +1060,5 @@ const struct plotter_table knockout_plotters = {
 	.path = knockout_plot_path,
 	.option_knockout = true,
 	.rounded_clip = knockout_plot_rounded_clip,
+	.transform_layer = knockout_plot_transform_layer,
 };

@@ -35,6 +35,8 @@
 
 #include "utils/log.h"
 #include "utils/utils.h"
+#include "netsurf/content.h"
+#include "content/content.h"
 
 #include "html/box.h"
 #include "html/html.h"
@@ -293,6 +295,18 @@ static inline int layout_flex__auto_min_width(const struct box *b)
 		if (aw != AUTO && aw + lh__delta_outer_width(b) > b->min_width)
 			return aw + lh__delta_outer_width(b);
 	}
+	{
+		/* CSS Flexbox 4.5: with a definite width, the content-based
+		 * minimum is the smaller of that width and the content's
+		 * (a 60px icon box stays 60px whatever its content says) */
+		css_fixed value = 0;
+		css_unit unit = CSS_UNIT_PX;
+		if (b->style != NULL && b->width != AUTO &&
+		    css_computed_width(b->style, &value, &unit) ==
+				CSS_WIDTH_SET && unit != CSS_UNIT_PCT &&
+		    b->width + lh__delta_outer_width(b) < b->min_width)
+			return b->width + lh__delta_outer_width(b);
+	}
 	return b->min_width;
 }
 
@@ -336,9 +350,38 @@ static inline bool layout_flex__base_and_main_sizes(
 					item->basis_length,
 					item->basis_unit));
 		}
+		if (item->base_size != AUTO && b->style != NULL &&
+		    css_computed_box_sizing(b->style) ==
+				CSS_BOX_SIZING_BORDER_BOX) {
+			/* box-sizing: border-box: the basis is the border
+			 * box (CSS Flexbox 7.2.3); it is kept as the content
+			 * size here, padding and border are added below */
+			int pb = ctx->horizontal ?
+				b->padding[LEFT] + b->padding[RIGHT] +
+				b->border[LEFT].width + b->border[RIGHT].width :
+				b->padding[TOP] + b->padding[BOTTOM] +
+				b->border[TOP].width + b->border[BOTTOM].width;
+			item->base_size -= pb;
+			if (item->base_size < 0)
+				item->base_size = 0;
+		}
 
 	} else if (item->basis == CSS_FLEX_BASIS_AUTO) {
 		item->base_size = ctx->horizontal ? b->width : b->height;
+		if (item->base_size == AUTO && b->object != NULL &&
+		    content_get_width(b->object) > 0 &&
+		    content_get_height(b->object) > 0) {
+			/* an image with one size given: the other follows
+			 * its natural aspect ratio (CSS Flexbox 9.2.3 B) */
+			int iw = content_get_width(b->object);
+			int ih = content_get_height(b->object);
+			if (ctx->horizontal && b->height != AUTO)
+				item->base_size = (int)((long long)
+						b->height * iw / ih);
+			else if (!ctx->horizontal && b->width != AUTO)
+				item->base_size = (int)((long long)
+						b->width * ih / iw);
+		}
 	} else {
 		item->base_size = AUTO;
 	}
@@ -487,6 +530,7 @@ static void layout_flex_ctx__populate_item_data(
 		item->forced_h = -1;
 		item->auto_min_h = 0;
 
+		b->flags &= ~DEFINITE_H;
 		b->float_container = b->parent;
 		layout_find_dimensions(ctx->unit_len_ctx, available_width, -1,
 				b, b->style, &b->width, &b->height,
@@ -1102,7 +1146,19 @@ static bool layout_flex__place_line_items_main(
 				h = 0;
 			if (h != b->height) {
 				item->forced_h = h;
-				if (b->type == BOX_FLEX) {
+				if (ctx->flex->height != AUTO &&
+				    b->type == BOX_BLOCK) {
+					/* the container's height is definite,
+					 * so is the item's flexed height
+					 * (CSS Flexbox 9.8): lay its content
+					 * out again for percentages of it */
+					b->height = h;
+					b->flags |= DEFINITE_H;
+					if (!layout_flex_item(ctx, item, b->width))
+						return false;
+				} else if (b->type == BOX_FLEX) {
+					if (ctx->flex->height != AUTO)
+						b->flags |= DEFINITE_H;
 					if (!layout_flex_item(ctx, item, b->width))
 						return false;
 				}
@@ -1201,6 +1257,21 @@ static bool layout_flex__collect_items_into_lines(
 	return true;
 }
 
+/* does a box have a child whose height is a percentage (of it)? */
+static bool layout_flex__pct_height_child(const struct box *b)
+{
+	const struct box *c;
+	for (c = b->children; c != NULL; c = c->next) {
+		css_fixed v = 0;
+		css_unit u = CSS_UNIT_PX;
+		if (c->style != NULL &&
+		    css_computed_height(c->style, &v, &u) == CSS_HEIGHT_SET &&
+		    u == CSS_UNIT_PCT)
+			return true;
+	}
+	return false;
+}
+
 /**
  * Align items on a line.
  *
@@ -1251,8 +1322,17 @@ static void layout_flex__place_line_items_cross(struct flex_ctx *ctx,
 		case CSS_ALIGN_SELF_STRETCH:
 			if (!lh__box_is_absolute(b) &&
 					lh__box_size_cross_is_auto(ctx->horizontal, b) &&
-					cross_free_space > 0) {
+					b->margin[ctx->horizontal ? TOP : LEFT] != AUTO &&
+					b->margin[ctx->horizontal ? BOTTOM : RIGHT] != AUTO &&
+					(cross_free_space > 0 ||
+					 (cross_free_space == 0 &&
+					  ctx->horizontal &&
+					  layout_flex__pct_height_child(b)))) {
 				*box_size_cross += cross_free_space;
+				/* a stretched item's height is definite: its
+				 * children's percentage heights resolve */
+				if (ctx->horizontal)
+					b->flags |= DEFINITE_H;
 
 				/* Relayout children for stretch. */
 				if (!layout_flex_item(ctx, item, b->width)) {

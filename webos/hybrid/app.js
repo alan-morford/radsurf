@@ -83,6 +83,10 @@ enyo.kind({
 	create: function() {
 		this.inherited(arguments);
 		var p = enyo.windowParams || {};
+		window.addEventListener("unload", enyo.bind(this, function() {
+			this.closing = true;
+			enyo.job.stop("netsurf-restart");
+		}), false);
 		this.restarts = [];
 		this.downloadList = NetSurfStore.downloads();
 		this.createPlugin(p.target || p.url || "");
@@ -124,9 +128,16 @@ enyo.kind({
 	},
 	/* page timers rest while the card is out of sight */
 	windowActivated: function() {
+		this.hidden = false;
+		/* killed for memory while out of sight: start again now */
+		if (this.dead && this.pendingRestart) {
+			this.pendingRestart = false;
+			enyo.job("netsurf-restart", enyo.bind(this, "restartPlugin", ""), 50);
+		}
 		this.tellVisible("1");
 	},
 	windowDeactivated: function() {
+		this.hidden = true;
 		this.tellVisible("0");
 	},
 	tellVisible: function(v) {
@@ -174,6 +185,17 @@ enyo.kind({
 		var now = new Date().getTime();
 		this.ready = false;
 		this.dead = true;
+		/* the card is closing: never start a process it would orphan */
+		if (this.closing) {
+			return;
+		}
+		/* out of sight (webOS kills background processes over their
+		 * memory quota when it runs short): wait until the card is
+		 * shown again rather than take the memory back at once */
+		if (this.hidden) {
+			this.pendingRestart = true;
+			return;
+		}
 		this.restarts = (this.restarts || []).filter(function(t) { return now - t < 60000; });
 		if (this.restarts.length < 3) {
 			this.restarts.push(now);
@@ -181,7 +203,7 @@ enyo.kind({
 		}
 	},
 	restartPlugin: function(inTarget) {
-		if (!this.dead) {
+		if (!this.dead || this.closing) {
 			return;
 		}
 		this.dead = false;

@@ -1639,6 +1639,32 @@ css_error node_presentational_hint(void *pw, void *node,
 
 	css_hint_clean();
 
+	{
+		/* an <svg> element's width and height attributes are
+		 * presentation attributes (SVG 2, 6.6): width="100%" makes
+		 * an icon as wide as its container, not 300px wide */
+		dom_string *ns = NULL, *ln = NULL;
+		bool is_svg = false;
+		if (dom_node_get_namespace(node, &ns) == DOM_NO_ERR &&
+		    ns != NULL) {
+			if (dom_string_isequal(ns,
+					dom_namespaces[DOM_NAMESPACE_SVG]) &&
+			    dom_node_get_local_name(node, &ln) ==
+					DOM_NO_ERR && ln != NULL) {
+				is_svg = strcmp(dom_string_data(ln),
+						"svg") == 0;
+				dom_string_unref(ln);
+			}
+			dom_string_unref(ns);
+		}
+		if (is_svg) {
+			css_hint_height(pw, node);
+			css_hint_width(pw, node);
+			css_hint_get_hints(hints, nhints);
+			return CSS_OK;
+		}
+	}
+
 	exc = dom_html_element_get_tag_type(node, &tag_type);
 	if (exc != DOM_NO_ERR) {
 		tag_type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;

@@ -1213,6 +1213,15 @@ int duk_qjs_pcompile_cached(duk_context *ctx, const char *name,
 	return 0;
 }
 
+/* collect garbage in every idle heap (the card went out of sight) */
+void duk_qjs_gc_all(void)
+{
+	struct dq_heap *h;
+	for (h = dq_live; h != NULL; h = h->live_next)
+		if (h->depth == 0 && !h->dying)
+			JS_RunGC(h->rt);
+}
+
 /* debug: write the live JS heaps and their memory to f */
 void duk_qjs_mem_report(FILE *f)
 {

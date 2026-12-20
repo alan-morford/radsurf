@@ -84,6 +84,9 @@ nserror image_cache_remove(struct content *content);
 /** Obtain a bitmap from a content converting from source if neccessary. */
 struct bitmap *image_cache_get_bitmap(const struct content *c);
 
+/** Free every decoded bitmap that can be converted again (card hidden). */
+void image_cache_purge(void);
+
 /** Obtain a bitmap from a content with no conversion */
 struct bitmap *image_cache_find_bitmap(struct content *c);
 

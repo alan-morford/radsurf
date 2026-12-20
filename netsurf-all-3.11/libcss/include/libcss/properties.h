@@ -179,6 +179,10 @@ enum css_properties_e {
 	CSS_PROP_NS_ROTATE	= 0x09b,
 	CSS_PROP_NS_TORIGIN_X	= 0x09c,
 	CSS_PROP_NS_TORIGIN_Y	= 0x09d,
+	/* the rest of transform's 2D matrix: rotate * [sx k*sx; 0 sy] */
+	CSS_PROP_NS_TSCALE_X	= 0x09e,
+	CSS_PROP_NS_TSCALE_Y	= 0x09f,
+	CSS_PROP_NS_TSKEW	= 0x0a0,
 
 	CSS_N_PROPERTIES
 };
