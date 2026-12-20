@@ -55,6 +55,18 @@
 #define px_to_pt(x) (((x) * 72) / FBTK_DPI)
 
 /* Get a font style for a text input */
+/* the height the text is laid out in: the address bar reaches below its
+ * pill, to make room for the selection arrows, but its text stays in the
+ * pill */
+static inline int text_h(fbtk_widget_t *widget)
+{
+#ifdef __webos__
+	if (widget->u.text.enter != NULL && widget->height > WEBOS_PILL_H)
+		return WEBOS_PILL_H;
+#endif
+	return widget->height;
+}
+
 static inline void
 fb_text_font_style(fbtk_widget_t *widget, int *font_height, int *padding,
 		plot_font_style_t *font_style)
@@ -65,8 +77,8 @@ fb_text_font_style(fbtk_widget_t *widget, int *font_height, int *padding,
 		*padding = 0;
 
 #ifdef FB_USE_FREETYPE
-	*padding += widget->height / 6;
-	*font_height = widget->height - *padding - *padding;
+	*padding += text_h(widget) / 6;
+	*font_height = text_h(widget) - *padding - *padding;
 #ifdef __webos__
 	/* tall touch friendly widgets; keep the text a sensible size */
 	if (*font_height > WEBOS_UI_FONT_PX) {
@@ -153,33 +165,89 @@ fb_redraw_text(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 		int x = bbox.x0 + padding;
 		int y = bbox.y0 + ((fh * 3 + 2) / 4) + padding;
 
-		if (caret && widget->u.text.select_all &&
-		    widget->u.text.len > 0) {
-			/* whole text selected: highlight it */
-			nsfb_bbox_t sel;
-			sel.x0 = x - 1;
-			sel.y0 = bbox.y0 + padding - 1;
-			sel.x1 = x + min(widget->u.text.width,
-					 widget->width - padding - padding) + 1;
-			sel.y1 = bbox.y1 - padding + 1;
-			nsfb_plot_rectangle_fill(root->u.root.fb, &sel,
-						 WEBOS_SELECT_COLOUR);
-			font_style.background = WEBOS_SELECT_COLOUR;
-#ifdef __webos__
-			font_style.foreground = 0xFF000000;
-#endif
-			caret = false;
-		}
-
 #ifdef FB_USE_FREETYPE
 		/* Freetype renders text higher */
 		y += 1;
 #endif
 
+		if (caret && widget->u.text.select_all &&
+		    widget->u.text.len > 0) {
+			/* a selection: highlighted, with arrows at its ends
+			 * once asked for */
+			int ss = widget->u.text.sel_s, se = widget->u.text.sel_e;
+			int xs = 0, xe = 0, avail, focus;
+			int top = bbox.y0 + padding - 1;
+			int bot = bbox.y0 + text_h(widget) - padding + 1;
+			nsfb_bbox_t sel;
+			plot_font_style_t fs = font_style;
+
+			if (ss < 0) ss = 0;
+			if (se > widget->u.text.len) se = widget->u.text.len;
+			if (ss > se) ss = se;
+			fb_font_width(&font_style, widget->u.text.text, ss, &xs);
+			fb_font_width(&font_style, widget->u.text.text, se, &xe);
+			/* keep the end being moved in view */
+			avail = widget->width - padding - padding;
+			focus = widget->u.text.drag == 0 ? xs :
+				((widget->u.text.handles || ss > 0) ? xe : 0);
+			if (focus > avail - 12)
+				scroll = (avail - 12) - focus;
+			if (scroll > 0)
+				scroll = 0;
+			x += scroll;
+
+			sel.x0 = max(x + xs - 1, bbox.x0);
+			sel.x1 = min(x + xe + 1, bbox.x1);
+			sel.y0 = top;
+			sel.y1 = bot;
+			if (sel.x1 > sel.x0)
+				nsfb_plot_rectangle_fill(root->u.root.fb, &sel,
+							 WEBOS_SELECT_COLOUR);
+			if (ss > 0)
+				ctx.plot->text(&ctx, &font_style, x, y,
+					       widget->u.text.text, ss);
+			fs.background = WEBOS_SELECT_COLOUR;
+#ifdef __webos__
+			fs.foreground = 0xFF000000;
+#endif
+			if (se > ss)
+				ctx.plot->text(&ctx, &fs, x + xs, y,
+					       widget->u.text.text + ss, se - ss);
+			if (widget->u.text.len > se)
+				ctx.plot->text(&ctx, &font_style, x + xe, y,
+					       widget->u.text.text + se,
+					       widget->u.text.len - se);
+			if (widget->u.text.handles) {
+				int e;
+				for (e = 0; e < 2; e++) {
+					int cx = x + (e ? xe : xs), r;
+					nsfb_bbox_t b;
+					/* the bar along the text */
+					b.x0 = cx - 1; b.x1 = cx + 1;
+					b.y0 = top; b.y1 = bot;
+					nsfb_plot_rectangle_fill(root->u.root.fb,
+						&b, WEBOS_HANDLE_COLOUR);
+					/* the head under it, pointing up */
+					for (r = 0; bot + r < bbox.y1 - 1 &&
+						     r < 11; r++) {
+						b.x0 = cx - r; b.x1 = cx + r + 1;
+						b.y0 = bot + r; b.y1 = bot + r + 1;
+						nsfb_plot_rectangle_fill(
+							root->u.root.fb, &b,
+							WEBOS_HANDLE_COLOUR);
+					}
+				}
+			}
+			caret = false;
+			widget->u.text.scroll = scroll;
+			goto text_done;
+		}
+
 		if (caret && widget->width - padding - padding < caret_x) {
 			scroll = (widget->width - padding - padding) - caret_x;
 			x +=  scroll;
 		}
+		widget->u.text.scroll = scroll;
 
 		/* Call the fb text plotting, baseline is 3/4 down the font */
 		ctx.plot->text(&ctx,
@@ -187,6 +255,8 @@ fb_redraw_text(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 			       x, y,
 			       widget->u.text.text,
 			       widget->u.text.len);
+text_done:
+		;
 	}
 
 	if (caret) {
@@ -348,6 +418,50 @@ fb_text_input_remove_caret_cb(fbtk_widget_t *widget)
 	}
 }
 
+/* put the caret at idx, drawn there */
+static void text_place_caret(fbtk_widget_t *widget)
+{
+	plot_font_style_t font_style;
+	int fh, border;
+
+	fb_text_font_style(widget, &fh, &border, &font_style);
+	if (widget->u.text.idx > widget->u.text.len)
+		widget->u.text.idx = widget->u.text.len;
+	if (widget->u.text.idx < 0)
+		widget->u.text.idx = 0;
+	fb_font_width(&font_style, widget->u.text.text,
+			widget->u.text.idx, &widget->u.text.idx_offset);
+	fbtk_set_caret(widget, true,
+			widget->u.text.idx_offset + border,
+			border,
+			text_h(widget) - border - border,
+			fb_text_input_remove_caret_cb);
+}
+
+/* take the selected bytes out; the caret goes where they were */
+static void text_cut_selection(fbtk_widget_t *widget)
+{
+	plot_font_style_t font_style;
+	int fh, border;
+	int ss = widget->u.text.sel_s, se = widget->u.text.sel_e;
+
+	if (ss < 0) ss = 0;
+	if (se > widget->u.text.len) se = widget->u.text.len;
+	if (ss > se) ss = se;
+	widget->u.text.select_all = false;
+	widget->u.text.handles = false;
+	widget->u.text.drag = -1;
+	if (widget->u.text.text == NULL)
+		return;
+	memmove(widget->u.text.text + ss, widget->u.text.text + se,
+		widget->u.text.len - se + 1);
+	widget->u.text.len -= se - ss;
+	widget->u.text.idx = ss;
+	fb_text_font_style(widget, &fh, &border, &font_style);
+	fb_font_width(&font_style, widget->u.text.text,
+			widget->u.text.len, &widget->u.text.width);
+}
+
 /** Routine called when text events occour in writeable widget.
  *
  * @param widget The widget reciving input events.
@@ -393,23 +507,28 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		case NSFB_KEY_DOWN:
 		case NSFB_KEY_PAGEUP:
 		case NSFB_KEY_PAGEDOWN:
-			/* keep the text, stop the selection */
+			/* keep the text, stop the selection; the caret
+			 * starts from the end it is moving towards */
 			widget->u.text.select_all = false;
+			widget->u.text.handles = false;
+			if (value == NSFB_KEY_LEFT || value == NSFB_KEY_UP)
+				widget->u.text.idx = widget->u.text.sel_s;
+			else
+				widget->u.text.idx = widget->u.text.sel_e;
+			if (value == NSFB_KEY_LEFT || value == NSFB_KEY_RIGHT) {
+				/* the first press only collapses */
+				text_place_caret(widget);
+				fbtk_request_redraw(widget);
+				return 0;
+			}
 			break;
 
 		default:
 			/* typing replaces the selected text */
-			widget->u.text.select_all = false;
-			widget->u.text.idx = 0;
-			widget->u.text.len = 0;
-			widget->u.text.text[0] = '\0';
-			widget->u.text.width = 0;
+			text_cut_selection(widget);
 			if (value == NSFB_KEY_BACKSPACE ||
 			    value == NSFB_KEY_DELETE) {
-				widget->u.text.idx_offset = 0;
-				fbtk_set_caret(widget, true, border, border,
-					widget->height - border - border,
-					fb_text_input_remove_caret_cb);
+				text_place_caret(widget);
 				fbtk_request_redraw(widget);
 				return 0;
 			}
@@ -576,7 +695,7 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		fbtk_set_caret(widget, true,
 				widget->u.text.idx_offset + border,
 				border,
-				widget->height - border - border,
+				text_h(widget) - border - border,
 				fb_text_input_remove_caret_cb);
 	}
 
@@ -602,23 +721,76 @@ text_input_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	fb_text_font_style(widget, &fh, &border, &font_style);
 
 #ifdef __webos__
-	{
-		/* first tap into the field selects everything (typing
-		 * replaces it), a further tap positions the caret.
+	if (widget->u.text.enter != NULL) {
+		/* as the webOS browser's address bar: the first tap selects
+		 * everything (typing replaces it); a tap on the selection
+		 * gives it arrows and Cut / Copy / Paste; another places the
+		 * caret.  The arrows can be dragged.
 		 */
 		int c_x, c_y, c_h;
-		if (cbi->event != NULL &&
-		    cbi->event->type == NSFB_EVENT_KEY_UP) {
-			/* the press already decided */
-			if (widget->u.text.select_all)
-				return 0;
-		} else if (!fbtk_get_caret(widget, &c_x, &c_y, &c_h) &&
-		    widget->u.text.enter != NULL &&
-		    widget->u.text.len > 0) {
-			widget->u.text.select_all = true;
-		} else {
-			widget->u.text.select_all = false;
+		bool focused = fbtk_get_caret(widget, &c_x, &c_y, &c_h);
+		int tx = cbi->x - border - widget->u.text.scroll;
+		bool down = cbi->event != NULL &&
+			cbi->event->type == NSFB_EVENT_KEY_DOWN;
+
+		if (!down) {
+			if (widget->u.text.drag >= 0) {
+				/* an arrow let go: the menu comes back */
+				widget->u.text.drag = -1;
+				widget->u.text.menu_wanted = true;
+				fbtk_tgrab_pointer(widget);
+				fbtk_request_redraw(widget);
+			}
+			return 0;
 		}
+		if (!focused || widget->u.text.text == NULL) {
+			if (widget->u.text.text != NULL &&
+			    widget->u.text.len > 0) {
+				widget->u.text.select_all = true;
+				widget->u.text.handles = false;
+				widget->u.text.drag = -1;
+				widget->u.text.sel_s = 0;
+				widget->u.text.sel_e = widget->u.text.len;
+				/* a caret marks the field as being edited */
+				widget->u.text.idx = widget->u.text.len;
+				text_place_caret(widget);
+				fbtk_request_redraw(widget);
+				return 0;
+			}
+		} else if (widget->u.text.select_all) {
+			int xs = 0, xe = 0;
+			fb_font_width(&font_style, widget->u.text.text,
+				      widget->u.text.sel_s, &xs);
+			fb_font_width(&font_style, widget->u.text.text,
+				      widget->u.text.sel_e, &xe);
+			if (widget->u.text.handles) {
+				/* an arrow under the finger? */
+				int ds = abs(tx - xs), de = abs(tx - xe);
+				int end = ds < de ? 0 : 1;
+				if ((end ? de : ds) < 30 &&
+				    cbi->y > text_h(widget) / 2) {
+					if (fbtk_tgrab_pointer(widget)) {
+						widget->u.text.drag = end;
+						return 0;
+					}
+				}
+			} else if (tx >= xs - 20 && tx <= xe + 20) {
+				widget->u.text.handles = true;
+				widget->u.text.menu_wanted = true;
+				fbtk_request_redraw(widget);
+				return 0;
+			}
+			/* elsewhere: a caret there */
+			widget->u.text.select_all = false;
+			widget->u.text.handles = false;
+		}
+		fb_font_position(&font_style, widget->u.text.text,
+				widget->u.text.len, tx, &idx,
+				&widget->u.text.idx_offset);
+		widget->u.text.idx = idx;
+		text_place_caret(widget);
+		fbtk_request_redraw(widget);
+		return 0;
 	}
 #endif
 
@@ -632,13 +804,164 @@ text_input_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	fbtk_set_caret(widget, true,
 			widget->u.text.idx_offset + border,
 			border,
-			widget->height - border - border,
+			text_h(widget) - border - border,
 			fb_text_input_remove_caret_cb);
 
 	fbtk_request_redraw(widget);
 
 	return 0;
 }
+
+#ifdef __webos__
+/* a finger dragging an arrow of the selection */
+static int
+text_input_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+{
+	plot_font_style_t font_style;
+	int fh, border, off;
+	size_t idx;
+
+	if (widget->u.text.drag < 0 || !widget->u.text.select_all ||
+	    widget->u.text.text == NULL)
+		return 0;
+	fb_text_font_style(widget, &fh, &border, &font_style);
+	fb_font_position(&font_style, widget->u.text.text,
+			widget->u.text.len,
+			cbi->x - border - widget->u.text.scroll, &idx, &off);
+	if (widget->u.text.drag == 0) {
+		if ((int)idx >= widget->u.text.sel_e)
+			idx = widget->u.text.sel_e > 0 ?
+				widget->u.text.sel_e - 1 : 0;
+		widget->u.text.sel_s = idx;
+	} else {
+		if ((int)idx <= widget->u.text.sel_s)
+			idx = widget->u.text.sel_s + 1;
+		if ((int)idx > widget->u.text.len)
+			idx = widget->u.text.len;
+		widget->u.text.sel_e = idx;
+	}
+	fbtk_request_redraw(widget);
+	return 0;
+}
+
+/* exported function documented in fbtk.h */
+bool fbtk_text_take_menu(fbtk_widget_t *widget)
+{
+	bool m;
+	if (widget == NULL || widget->type != FB_WIDGET_TYPE_TEXT)
+		return false;
+	m = widget->u.text.menu_wanted && widget->u.text.select_all &&
+		widget->u.text.handles;
+	widget->u.text.menu_wanted = false;
+	return m;
+}
+
+/* exported function documented in fbtk.h */
+bool fbtk_text_dragging(fbtk_widget_t *widget)
+{
+	return widget != NULL && widget->type == FB_WIDGET_TYPE_TEXT &&
+		widget->u.text.drag >= 0;
+}
+
+/* exported function documented in fbtk.h */
+bool fbtk_text_typing_at_end(fbtk_widget_t *widget)
+{
+	int c_x, c_y, c_h;
+	return widget != NULL && widget->type == FB_WIDGET_TYPE_TEXT &&
+		widget->u.text.text != NULL && !widget->u.text.select_all &&
+		widget->u.text.idx == widget->u.text.len &&
+		fbtk_get_caret(widget, &c_x, &c_y, &c_h);
+}
+
+/* exported function documented in fbtk.h */
+void fbtk_text_complete(fbtk_widget_t *widget, const char *full, int typed)
+{
+	plot_font_style_t font_style;
+	int fh, border, n;
+	char *t;
+
+	if (widget == NULL || widget->type != FB_WIDGET_TYPE_TEXT)
+		return;
+	n = strlen(full);
+	if (typed < 0 || typed >= n)
+		return;
+	t = strdup(full);
+	if (t == NULL)
+		return;
+	free(widget->u.text.text);
+	widget->u.text.text = t;
+	widget->u.text.len = n;
+	widget->u.text.idx = n;
+	widget->u.text.select_all = true;
+	widget->u.text.handles = false;
+	widget->u.text.drag = -1;
+	widget->u.text.sel_s = typed;
+	widget->u.text.sel_e = n;
+	fb_text_font_style(widget, &fh, &border, &font_style);
+	fb_font_width(&font_style, t, n, &widget->u.text.width);
+	text_place_caret(widget);
+	fbtk_request_redraw(widget);
+}
+
+/* exported function documented in fbtk.h */
+char *fbtk_text_get_selected(fbtk_widget_t *widget)
+{
+	int c_x, c_y, c_h, ss, se;
+
+	if (widget == NULL || widget->type != FB_WIDGET_TYPE_TEXT ||
+	    widget->u.text.text == NULL || !widget->u.text.select_all ||
+	    !fbtk_get_caret(widget, &c_x, &c_y, &c_h))
+		return NULL;
+	ss = widget->u.text.sel_s;
+	se = widget->u.text.sel_e;
+	if (se > widget->u.text.len) se = widget->u.text.len;
+	if (ss < 0 || ss >= se)
+		return NULL;
+	return strndup(widget->u.text.text + ss, se - ss);
+}
+
+/* exported function documented in fbtk.h */
+void fbtk_text_replace_selection(fbtk_widget_t *widget, const char *text)
+{
+	int c_x, c_y, c_h, n;
+	char *t;
+
+	if (widget == NULL || widget->type != FB_WIDGET_TYPE_TEXT)
+		return;
+	if (widget->u.text.text == NULL)
+		widget->u.text.text = calloc(1, 1);
+	if (widget->u.text.text == NULL)
+		return;
+	if (!fbtk_get_caret(widget, &c_x, &c_y, &c_h)) {
+		/* not being edited: the text is replaced */
+		fbtk_set_text(widget, text);
+		return;
+	}
+	if (widget->u.text.select_all)
+		text_cut_selection(widget);
+	n = strlen(text);
+	t = realloc(widget->u.text.text, widget->u.text.len + n + 1);
+	if (t == NULL)
+		return;
+	widget->u.text.text = t;
+	if (widget->u.text.idx > widget->u.text.len)
+		widget->u.text.idx = widget->u.text.len;
+	memmove(t + widget->u.text.idx + n, t + widget->u.text.idx,
+		widget->u.text.len - widget->u.text.idx + 1);
+	memcpy(t + widget->u.text.idx, text, n);
+	widget->u.text.len += n;
+	widget->u.text.idx += n;
+	{
+		plot_font_style_t font_style;
+		int fh, border;
+		fb_text_font_style(widget, &fh, &border, &font_style);
+		fb_font_width(&font_style, widget->u.text.text,
+				widget->u.text.len, &widget->u.text.width);
+	}
+	text_place_caret(widget);
+	fbtk_request_redraw(widget);
+}
+#endif
 
 /** Routine called when "stripped of focus" event occours for writeable widget.
  *
@@ -650,6 +973,8 @@ static int
 text_input_strip_focus(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
 	widget->u.text.select_all = false;
+	widget->u.text.handles = false;
+	widget->u.text.drag = -1;
 	fbtk_set_caret(widget, false, 0, 0, 0, NULL);
 
 	return 0;
@@ -694,6 +1019,8 @@ fbtk_set_text(fbtk_widget_t *widget, const char *text)
 	widget->u.text.len = strlen(text);
 	widget->u.text.idx = widget->u.text.len;
 	widget->u.text.select_all = false;
+	widget->u.text.handles = false;
+	widget->u.text.drag = -1;
 
 
 	fb_text_font_style(widget, &fh, &border, &font_style);
@@ -707,7 +1034,7 @@ fbtk_set_text(fbtk_widget_t *widget, const char *text)
 		fbtk_set_caret(widget, true,
 				widget->u.text.idx_offset + border,
 				border,
-				widget->height - border - border,
+				text_h(widget) - border - border,
 				fb_text_input_remove_caret_cb);
 	}
 
@@ -768,6 +1095,10 @@ fbtk_create_writable_text(fbtk_widget_t *parent,
 	fbtk_set_handler(neww, FBTK_CBT_CLICK, text_input_click, pw);
 	fbtk_set_handler(neww, FBTK_CBT_STRIP_FOCUS, text_input_strip_focus, NULL);
 	fbtk_set_handler(neww, FBTK_CBT_INPUT, text_input, neww);
+#ifdef __webos__
+	neww->u.text.drag = -1;
+	fbtk_set_handler(neww, FBTK_CBT_POINTERMOVE, text_input_move, NULL);
+#endif
 
 	return neww;
 }

@@ -153,6 +153,8 @@ box_create(css_select_results *styles,
 	box->float_children = NULL;
 	box->float_container = NULL;
 	box->next_float = NULL;
+	box->layer_floats = NULL;
+	box->next_layer_float = NULL;
 	box->cached_place_below_level = 0;
 	box->list_value = 1;
 	box->list_marker = NULL;

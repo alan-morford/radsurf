@@ -256,6 +256,42 @@ static int layout_text_indent(
  * \post  table->min_width and table->max_width filled in,
  *        0 <= table->min_width <= table->max_width
  */
+/**
+ * The width an auto width table wants so its percentage columns get their
+ * share (CSS 2.1 17.5.2.2, as browsers do it): a column of p% holding
+ * content of max width m needs a table of m * 100 / p, and the other
+ * columns need theirs to be the rest.  0 when there are no such columns.
+ */
+static int table_percent_max(const struct column *col, unsigned columns)
+{
+	int need = 0, other = 0, pct = 0;
+	unsigned i;
+
+	for (i = 0; i != columns; i++) {
+		if (col[i].positioned)
+			continue;
+		if (col[i].type == COLUMN_WIDTH_PERCENT && col[i].width > 0) {
+			int w = col[i].max * 100 / col[i].width;
+			pct += col[i].width;
+			if (need < w)
+				need = w;
+		} else {
+			other += col[i].max;
+		}
+	}
+	if (pct == 0)
+		return 0;
+	if (pct < 100) {
+		int w = other * 100 / (100 - pct);
+		if (need < w)
+			need = w;
+	}
+	/* as WebKit, keep it finite */
+	if (need > 1000000)
+		need = 1000000;
+	return need;
+}
+
 static void layout_minmax_table(struct box *table,
 		const struct gui_layout_table *font_func,
 		const html_content *content)
@@ -414,6 +450,11 @@ static void layout_minmax_table(struct box *table,
 		}
 		table_min += col[i].min;
 		table_max += col[i].max;
+	}
+	{
+		int pm = table_percent_max(col, table->columns);
+		if (table_max < pm)
+			table_max = pm;
 	}
 
 	/* fixed width takes priority, unless it is too narrow */
@@ -1858,6 +1899,7 @@ bool layout_table(
 	int min_height = 0;
 	int *xs;  /* array of column x positions */
 	int auto_width;
+	int pct_table_width = 0;
 	int spare_width;
 	int relative_sum = 0;
 	int border_spacing_h = 0, border_spacing_v = 0;
@@ -2080,6 +2122,16 @@ bool layout_table(
 	required_width += (columns + 1 - positioned_columns) *
 			border_spacing_h;
 
+	/* an auto width table with percentage columns is as wide as they
+	 * need, up to the space there is */
+	if (table_width == AUTO) {
+		int pm = table_percent_max(col, columns);
+		if (pm > 0) {
+			pm += (columns + 1) * border_spacing_h;
+			pct_table_width = pm < auto_width ? pm : auto_width;
+		}
+	}
+
 	NSLOG(layout, DEBUG,
 	      "width %i, min %i, max %i, auto %i, required %i", table_width,
 	      table->min_width, table->max_width, auto_width, required_width);
@@ -2142,6 +2194,12 @@ bool layout_table(
 	}
 	min_width += (columns + 1) * border_spacing_h;
 	max_width += (columns + 1) * border_spacing_h;
+
+	if (table_width == AUTO && pct_table_width > max_width &&
+	    max_width <= auto_width)
+		/* sized for its percentage columns (see above): the other
+		 * columns share the rest */
+		table_width = pct_table_width;
 
 	if (auto_width <= min_width) {
 		/* not enough space: minimise column widths */
@@ -6003,6 +6061,9 @@ static void layout_calculate_descendant_bboxes(
 	assert(box->height != AUTO);
 	/* assert((box->width >= 0) && (box->height >= 0)); */
 
+	box->layer_floats = NULL;
+	box->flags &= ~FLOAT_IN_LAYER;
+
 	/* Initialise box's descendant box to border edge box */
 	layout_get_box_bbox(unit_len_ctx, box,
 			&box->descendant_x0, &box->descendant_y0,
@@ -6124,6 +6185,40 @@ static void layout_calculate_descendant_bboxes(
 		layout_calculate_descendant_bboxes(unit_len_ctx, child);
 
 		layout_update_descendant_bbox(unit_len_ctx, box, child, 0, 0);
+
+		/* the boxes between the float and its block formatting
+		 * context cover it too; the nearest positioned one paints
+		 * it (it paints after the context's floats, see redraw.c),
+		 * and must not be culled without it */
+		if (child->parent != NULL && child->parent != box) {
+			struct box *a, *layer = NULL;
+			int ox = 0, oy = 0;
+			for (a = child->parent; a != NULL && a != box;
+					a = a->parent) {
+				ox += a->x;
+				oy += a->y;
+				if (layer == NULL && a->style != NULL &&
+				    css_computed_position(a->style) !=
+						CSS_POSITION_STATIC)
+					layer = a;
+			}
+			if (a == box) {
+				for (a = child->parent; a != box;
+						a = a->parent) {
+					layout_update_descendant_bbox(
+							unit_len_ctx, a,
+							child, ox, oy);
+					ox -= a->x;
+					oy -= a->y;
+				}
+				if (layer != NULL) {
+					child->flags |= FLOAT_IN_LAYER;
+					child->next_layer_float =
+							layer->layer_floats;
+					layer->layer_floats = child;
+				}
+			}
+		}
 	}
 
 	if (box->list_marker) {
@@ -6134,6 +6229,86 @@ static void layout_calculate_descendant_bboxes(
 	}
 }
 
+
+/* the right and bottom of what can be scrolled to inside box (relative
+ * to it): its descendant box, but position: fixed boxes do not count, as
+ * they belong to the viewport (an off-screen fixed drawer or tab must not
+ * widen the page) */
+static void layout_scroll_extent_box(const css_unit_ctx *unit_len_ctx,
+		struct box *box, int *x1, int *y1, int depth)
+{
+	struct box *child;
+	int bx0, by0, bx1, by1;
+
+	layout_get_box_bbox(unit_len_ctx, box, &bx0, &by0, &bx1, &by1);
+	*x1 = bx1;
+	*y1 = by1;
+	if (box->type == BOX_INLINE || box->type == BOX_TEXT ||
+	    box->type == BOX_INLINE_END || (box->flags & REPLACE_DIM) ||
+	    depth > 200) {
+		if (box->descendant_x1 > *x1) *x1 = box->descendant_x1;
+		if (box->descendant_y1 > *y1) *y1 = box->descendant_y1;
+		return;
+	}
+	if (box->list_marker != NULL) {
+		child = box->list_marker;
+		if (child->x - 0 + child->descendant_x1 > *x1)
+			*x1 = child->x + child->descendant_x1;
+		if (child->y + child->descendant_y1 > *y1)
+			*y1 = child->y + child->descendant_y1;
+	}
+	for (child = box->children; child != NULL; child = child->next) {
+		int cx1, cy1;
+		if (child->type == BOX_FLOAT_LEFT ||
+		    child->type == BOX_FLOAT_RIGHT)
+			continue;
+		if (child->style != NULL && css_computed_position(child->style)
+				== CSS_POSITION_FIXED)
+			continue;
+		if (box->style && css_computed_overflow_x(box->style) ==
+				CSS_OVERFLOW_HIDDEN &&
+		    css_computed_overflow_y(box->style) ==
+				CSS_OVERFLOW_HIDDEN)
+			break;
+		if (child->style != NULL &&
+		    (css_computed_overflow_x(child->style) !=
+				CSS_OVERFLOW_VISIBLE ||
+		     css_computed_overflow_y(child->style) !=
+				CSS_OVERFLOW_VISIBLE)) {
+			/* clips its content: as layout_update_descendant_bbox */
+			cx1 = child->descendant_x1;
+			cy1 = child->descendant_y1;
+			layout_get_box_bbox(unit_len_ctx, child,
+					&bx0, &by0, &bx1, &by1);
+			if (css_computed_overflow_x(child->style) !=
+					CSS_OVERFLOW_VISIBLE)
+				cx1 = bx1;
+			if (css_computed_overflow_y(child->style) !=
+					CSS_OVERFLOW_VISIBLE)
+				cy1 = by1;
+		} else {
+			layout_scroll_extent_box(unit_len_ctx, child,
+					&cx1, &cy1, depth + 1);
+		}
+		if (child->x + cx1 > *x1) *x1 = child->x + cx1;
+		if (child->y + cy1 > *y1) *y1 = child->y + cy1;
+	}
+	for (child = box->float_children; child != NULL;
+			child = child->next_float) {
+		int cx1, cy1;
+		layout_scroll_extent_box(unit_len_ctx, child, &cx1, &cy1,
+				depth + 1);
+		if (child->x + cx1 > *x1) *x1 = child->x + cx1;
+		if (child->y + cy1 > *y1) *y1 = child->y + cy1;
+	}
+}
+
+/* exported function documented in html/layout.h */
+void layout_scroll_extent(const css_unit_ctx *unit_len_ctx,
+		struct box *box, int *x1, int *y1)
+{
+	layout_scroll_extent_box(unit_len_ctx, box, x1, y1, 0);
+}
 
 /* exported function documented in html/layout.h */
 bool layout_document(html_content *content, int width, int height)

@@ -243,6 +243,10 @@ typedef struct JSValueLink {
 } JSValueLink;
 
 struct JSRuntime {
+    /* NetSurf: source of functions read without it (JS_SetLazySource) */
+    int (*lazy_source)(void *opaque, uint32_t key, int off, int len, char *buf);
+    void *lazy_source_opaque;
+    uint32_t lazy_source_key;
     JSMallocFunctions mf;
     JSMallocState malloc_state;
     const char *rt_info;
@@ -692,6 +696,10 @@ typedef struct JSFunctionBytecode {
     int pc2line_len;
     uint8_t *pc2line_buf;
     char *source;
+    /* where the source is in its script, when it was not kept (NetSurf:
+     * Function.prototype.toString reads it back through lazy_source) */
+    int source_off;
+    uint32_t source_key;
 } JSFunctionBytecode;
 
 typedef struct JSBoundFunction {
@@ -1867,6 +1875,19 @@ void *JS_GetRuntimeOpaque(JSRuntime *rt)
 void JS_SetRuntimeOpaque(JSRuntime *rt, void *opaque)
 {
     rt->user_opaque = opaque;
+}
+
+void JS_SetLazySource(JSRuntime *rt,
+                      int (*fn)(void *opaque, uint32_t key, int off, int len, char *buf),
+                      void *opaque)
+{
+    rt->lazy_source = fn;
+    rt->lazy_source_opaque = opaque;
+}
+
+void JS_SetLazySourceKey(JSRuntime *rt, uint32_t key)
+{
+    rt->lazy_source_key = key;
 }
 
 int JS_AddRuntimeFinalizer(JSRuntime *rt, JSRuntimeFinalizer *finalizer,
@@ -20483,6 +20504,7 @@ typedef struct JSFunctionDef {
 
     char *source;  /* raw source, utf-8 encoded */
     int source_len;
+    int source_off; /* offset of source in the script, -1 unknown */
 
     JSModuleDef *module; /* != NULL when parsing a module */
     bool has_await; /* true if await is used (used in module eval) */
@@ -24018,6 +24040,7 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
     /* store the class source code in the constructor. */
     js_free(ctx, ctor_fd->source);
     ctor_fd->source_len = s->buf_ptr - class_start_ptr;
+    ctor_fd->source_off = class_start_ptr - s->buf_start;
     ctor_fd->source = js_strndup(ctx, (const char *)class_start_ptr, ctor_fd->source_len);
     if (!ctor_fd->source)
         goto fail;
@@ -30096,6 +30119,7 @@ static JSFunctionDef *js_new_function_def(JSContext *ctx,
     fd = js_mallocz(ctx, sizeof(*fd));
     if (!fd)
         return NULL;
+    fd->source_off = -1;
 
     fd->ctx = ctx;
     init_list_head(&fd->child_list);
@@ -34132,6 +34156,7 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
     b->pc2line_len = fd->pc2line.size;
     b->source = fd->source;
     b->source_len = fd->source_len;
+    b->source_off = fd->source_off;
 
     if (fd->scopes != fd->def_scope_array)
         js_free(ctx, fd->scopes);
@@ -34805,6 +34830,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
             /* the end of the function source code is after the last
                 token of the function source stored into s->last_ptr */
             fd->source_len = s->last_ptr - ptr;
+            fd->source_off = ptr - s->buf_start;
             fd->source = js_strndup(ctx, (const char *)ptr, fd->source_len);
             if (!fd->source)
                 goto fail;
@@ -34832,6 +34858,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
 
     /* save the function source code */
     fd->source_len = s->buf_ptr - ptr;
+    fd->source_off = ptr - s->buf_start;
     fd->source = js_strndup(ctx, (const char *)ptr, fd->source_len);
     if (!fd->source)
         goto fail;
@@ -35857,8 +35884,16 @@ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
         if (s->allow_source && b->source) {
             bc_put_leb128(s, b->source_len);
             dbuf_put(&s->dbuf, b->source, b->source_len);
+            bc_put_leb128(s, 0);
         } else {
             bc_put_leb128(s, 0);
+            /* where it is, to be read back when asked for */
+            if (b->source_off >= 0 && b->source_len > 0) {
+                bc_put_leb128(s, b->source_off + 1);
+                bc_put_leb128(s, b->source_len);
+            } else {
+                bc_put_leb128(s, 0);
+            }
         }
     }
     return 0;
@@ -36922,6 +36957,22 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
             goto fail;
         if (bc_get_buf(s, b->source, b->source_len))
             goto fail;
+    }
+    {
+        int off1 = 0;
+        b->source_off = -1;
+        if (bc_get_leb128_int(s, &off1))
+            goto fail;
+        if (off1 > 0) {
+            int sl = 0;
+            if (bc_get_leb128_int(s, &sl))
+                goto fail;
+            if (!b->source) {
+                b->source_off = off1 - 1;
+                b->source_len = sl;
+                b->source_key = ctx->rt->lazy_source_key;
+            }
+        }
     }
     bc_read_trace(s, "}\n");
 
@@ -39502,6 +39553,21 @@ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
     if (js_class_has_bytecode(p->class_id)) {
         JSFunctionBytecode *b = p->u.func.function_bytecode;
         /* `b->source` must be pure ASCII or UTF-8 encoded */
+        if (!b->source && b->source_off >= 0 && b->source_len > 0 &&
+            ctx->rt->lazy_source) {
+            /* read back now, and kept: few functions are asked for */
+            char *t = js_malloc_rt(ctx->rt, b->source_len + 1);
+            if (t) {
+                if (ctx->rt->lazy_source(ctx->rt->lazy_source_opaque,
+                                         b->source_key, b->source_off,
+                                         b->source_len, t) == 0) {
+                    t[b->source_len] = '\0';
+                    b->source = t;
+                } else {
+                    js_free_rt(ctx->rt, t);
+                }
+            }
+        }
         if (b->source)
             return JS_NewStringLen(ctx, b->source, b->source_len);
     }

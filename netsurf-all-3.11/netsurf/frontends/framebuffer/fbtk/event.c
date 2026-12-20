@@ -88,6 +88,9 @@ fbtk_click(fbtk_widget_t *widget, nsfb_event_t *event)
 	NSLOG(netsurf, DEEPDEBUG, "clicked %p at %d,%d", clicked, x, y);
 
 #ifdef __webos__
+	if (event->type == NSFB_EVENT_KEY_DOWN &&
+	    event->value.keycode == NSFB_KEY_MOUSE_1)
+		webos_touch_down_hook();
 	{
 		/* buttons glow while the finger is on them */
 		static fbtk_widget_t *pressed = NULL;

@@ -1,0 +1,58 @@
+# Changelog
+
+## 0.2.0 (alpha), 2026-12-20
+
+### Touch and editing
+- **Text selection works like the stock browser.** Tap and hold a word to highlight it. Drag the arrows at either end to grow or shrink the selection. A Copy button appears when you lift your finger and hides while you drag.
+- **Address bar editing:**
+  - The first tap selects the whole address.
+  - Tapping the selection adds arrows and a Cut / Copy / Paste bar.
+  - Tapping again places the cursor.
+  - Typing replaces only the selected text.
+- **Keyboard cursor tool:** the on-screen keyboard's cursor tool now moves the cursor. Before, it typed box characters.
+- **Clipboard notices:** Cut and Copy show the system notice.
+- **Edit menus** are a dark horizontal bar. The first touch on a selection arrow starts the drag; it no longer just closes the menu.
+- **Rollover menus:** tapping opens CSS hover menus, such as site navigation bars, and they draw above the page content.
+- **Pinch zoom** snaps back to the page width when you zoom close to it.
+
+### Address bar history
+- Sites you have visited complete inline as you type. A list of matching pages from your history drops down under the address bar.
+- Pressing Enter on a single word that starts a visited site's name goes to that site; "wi" opens Wikipedia. Other words are still searched.
+
+### Speed
+- **Smoother scrolling:** drag frames take a median of 8 ms on a heavy page; before, about one frame in three took over 30 ms. Flings run on a steady 16 ms step.
+- **Faster script-driven toggles:** checkboxes and menus driven by script respond in about 1 s on Wikipedia.
+- **Less memory in the background:** 3 s after the card is hidden, RadSurf trims caches, JavaScript heaps and layer buffers. It does not restart the engine while hidden or after the card closes.
+
+### Layout and CSS (standards fixes, checked with Web Platform Tests)
+- **Flexbox:**
+  - The `flex` shorthand is parsed to spec, so Bootstrap-style grids no longer collapse.
+  - `border-box` flex-basis.
+  - Image aspect ratio is used in an item's base size.
+  - Stretched and flexed items give their children a definite height (equal-height cards).
+  - An item's automatic minimum size is capped by its specified size.
+- **Units:** absolute units are exact (72pt = 96px). `vw` and `vh` were swapped and now aren't.
+- **Margins and sizes:**
+  - Empty blocks honour min-/max-height.
+  - A top margin that collapses through its parent sits above that parent.
+- **Positioning:**
+  - `position: fixed` percentage heights are measured against the viewport.
+  - Absolute boxes get the correct static position.
+  - Pages no longer scroll sideways into hidden or fixed content.
+- **Backgrounds and effects:** `background-attachment: fixed`, 2D transforms (matrix, rotate, scale, skew) and real `opacity`.
+- **Floats:** floats inside positioned containers now paint, which fixes the Wikipedia infobox.
+- **Layering:** positioned menus layer over later content, and taps reach the layer you can see.
+- **Tables:** auto-width tables with percentage columns are sized as other browsers size them, which fixes the Wikipedia search box.
+- **SVG:** width/height attributes, percentage sizes on inline SVG, and `<use>` of a `<symbol>` with a viewBox.
+- **Default styles:** the default stylesheet follows the WHATWG HTML rendering section.
+- **Test scores:** Flexbox WPT 360 → 386 of 864; CSS2 normal-flow sample 217 → 259 of 354.
+
+### JavaScript
+- Cached scripts keep their source text on flash storage and load it only when a page calls `Function.prototype.toString`. This fixes sites that save their code in localStorage, such as Wikipedia's endless loading and repeated module errors, without the memory cost of keeping source in RAM.
+- Changing a checkbox or radio button, by tap or by script, updates the page layout.
+
+### Tests
+- `tests/wpt`: a Web Platform Tests reftest runner for the device, with a static server.
+
+## 0.1.0 (alpha), 2026-12-14
+First public alpha: NetSurf 3.11 with QuickJS-ng as a webOS hybrid app for the HP TouchPad.

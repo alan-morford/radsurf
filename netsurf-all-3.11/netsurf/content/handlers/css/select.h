@@ -41,6 +41,15 @@ typedef struct nscss_select_ctx
 	const css_computed_style *parent_style;
 } nscss_select_ctx;
 
+/**
+ * Set the element a document's :hover chain starts at (the last tapped
+ * element); NULL clears it.  \a owner identifies the document.
+ */
+void nscss_hover_set(const void *owner, struct dom_node *node);
+
+/** Whether \a node is in \a owner's :hover chain. */
+bool nscss_hover_contains(const void *owner, struct dom_node *node);
+
 css_stylesheet *nscss_create_inline_style(const uint8_t *data, size_t len,
 		const char *charset, const char *url, bool allow_quirks);
 

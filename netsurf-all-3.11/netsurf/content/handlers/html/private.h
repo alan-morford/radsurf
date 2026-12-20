@@ -177,6 +177,13 @@ typedef struct html_content {
 		int x, y;
 	} *webos_scroll;
 	unsigned int webos_scroll_n;
+	/** touch hover: the element last tapped; whether hovering it
+	 * revealed content (a later tap elsewhere hides it again) */
+	struct dom_node *hover_node;
+	bool hover_revealed;
+	/** when the user last tapped the page (monotonic ms): changes that
+	 * follow it are its answer and are shown at once, not throttled */
+	uint64_t webos_tap_ms;
 #endif
 
 	/** Whether scripts are enabled for this content */
@@ -297,6 +304,8 @@ void html_finish_conversion(html_content *htmlc);
  * a rebuild of the box tree so the change shows.
  */
 void html_webos_document_changed(html_content *htmlc);
+/** Rebuild the box tree and lay it out now; false if it could not run. */
+bool html_webos_rebox_sync(html_content *htmlc);
 
 /**
  * Should the page's timer and fetch callbacks wait?  True while the first

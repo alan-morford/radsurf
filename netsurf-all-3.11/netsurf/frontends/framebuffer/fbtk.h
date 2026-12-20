@@ -587,6 +587,23 @@ void fbtk_writable_text(fbtk_widget_t *widget, fbtk_enter_t enter, void *pw);
  */
 void fbtk_set_text(fbtk_widget_t *widget, const char *text);
 
+#ifdef __webos__
+/** the edit menu should show for a writable text's selection (once) */
+bool fbtk_text_take_menu(fbtk_widget_t *widget);
+/** a writable text's selected text (to free), or NULL */
+char *fbtk_text_get_selected(fbtk_widget_t *widget);
+/** replace a writable text's selection (or insert at its caret) */
+void fbtk_text_replace_selection(fbtk_widget_t *widget, const char *text);
+/** whether a writable text's selection arrows are being dragged */
+bool fbtk_text_dragging(fbtk_widget_t *widget);
+/** whether a writable text is being typed at its end (caret at the end,
+ * nothing selected) */
+bool fbtk_text_typing_at_end(fbtk_widget_t *widget);
+/** inline completion: the text becomes full, the part after the first
+ * typed bytes selected (typing replaces it, Enter takes it) */
+void fbtk_text_complete(fbtk_widget_t *widget, const char *full, int typed);
+#endif
+
 /** Get the text of a text widget (owned by the widget) or NULL. */
 const char *fbtk_get_text(fbtk_widget_t *widget);
 

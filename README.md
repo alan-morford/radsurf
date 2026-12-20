@@ -2,7 +2,7 @@
 
 A fast, light web browser for the **HP TouchPad** (webOS 3.0.5 and webOS Community Edition 3.x), built on the [NetSurf](https://www.netsurf-browser.org/) 3.11 engine with a modern JavaScript engine ([QuickJS-ng](https://github.com/quickjs-ng/quickjs)).
 
-**Status: 0.1.0 alpha.** It is usable for everyday browsing and stable in testing, but expect rough edges on some sites. Please report pages that break: use **Report** in the app menu, or open an issue here.
+**Status: 0.2.0 alpha.** See [CHANGELOG.md](CHANGELOG.md) for what's new. It is usable for everyday browsing and stable in testing, but expect rough edges on some sites. Please report pages that break: use **Report** in the app menu, or open an issue here.
 
 ## Why
 
@@ -21,7 +21,8 @@ The TouchPad's built-in browser is from 2011 and can no longer open much of the 
 ### Browsing and touch
 - Drag to scroll, flick for momentum, and stock-style scroll indicators.
 - Pinch to zoom with re-layout, so text reflows at the new size.
-- Tap and hold to select text and copy it.
+- Tap and hold a word to select it, then drag the arrows at either end to change the selection; a **Copy** button appears when you let go.
+- Tap a CSS rollover (hover) menu to open it.
 - Tap and hold a link to **Open In New Card**, **Share Link** or **Copy URL**.
 - Tap and hold an image to **Copy To Photos**, **Share Image** or **Set Wallpaper**.
 - Portrait and landscape, following the TouchPad's rotation.
@@ -30,7 +31,7 @@ The TouchPad's built-in browser is from 2011 and can no longer open much of the 
 
 ### Toolbar and menus
 - **Back and forward.**
-- **Address bar:** type an address or search words, a lock on HTTPS pages, and a loading line that always completes.
+- **Address bar:** type an address or search words, a lock on HTTPS pages, and a loading line that always completes. Sites you have visited complete as you type and show in a list below ("wi" finds Wikipedia). Tap once to select the address, again for arrows and **Cut / Copy / Paste**, again to place the cursor; the keyboard's cursor tool moves the cursor.
 - **Reload and Stop.**
 - **Share:** Add Bookmark, Share Link by email, Add to Launcher (a home-screen icon for the page).
 - **New Card.**
@@ -91,10 +92,10 @@ The TouchPad's built-in browser is from 2011 and can no longer open much of the 
 
 ## Install
 
-1. Download `com.radsurf.browser_0.1.0_all.ipk` from [Releases](https://github.com/alan-morford/radsurf/releases).
+1. Download `com.radsurf.browser_0.2.0_all.ipk` from [Releases](https://github.com/alan-morford/radsurf/releases).
 2. Install it with Preware, WebOS Quick Install, or from a shell on the device:
 
-       luna-send -n 1 palm://com.palm.appinstaller/installNoVerify '{"subscribe":true,"target":"/media/internal/com.radsurf.browser_0.1.0_all.ipk"}'
+       luna-send -n 1 palm://com.palm.appinstaller/installNoVerify '{"subscribe":true,"target":"/media/internal/com.radsurf.browser_0.2.0_all.ipk"}'
 
 RadSurf installs as its own app. It does not replace the stock browser or earlier NetSurf test builds.
 
@@ -124,7 +125,7 @@ The report includes the page address, so check that it holds nothing private bef
 
 - Very script-heavy sites (large React/Next.js apps) can keep the CPU busy for many seconds after the page appears. Scrolling stays responsive during that time, but new content fills in slowly.
 - No audio or video playback, and no Flash.
-- Not yet supported in CSS: `:has()`, partial transparency (`opacity` between 0 and 1), radial and conic gradients, `text-shadow`, and transforms other than translation. Page text uses the TouchPad's own fonts, not the site's.
+- Not yet supported in CSS: `:has()`, radial and conic gradients, `text-shadow`, and 3D transforms. Page text uses the TouchPad's own fonts, not the site's.
 - Some layouts are still off: for example, column content on nytimes.com.
 - Text input relies on the webOS on-screen keyboard. Hardware keyboards are lightly tested.
 

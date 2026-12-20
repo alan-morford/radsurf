@@ -187,7 +187,12 @@ struct fbtk_widget_s {
 			int len; /* text length */
 			int width; /* text width in px */
 			int idx_offset; /* caret pos in pixels */
-			bool select_all; /* whole text selected, typing replaces */
+			bool select_all; /* text selected (sel_s..sel_e), typing replaces */
+			int sel_s, sel_e; /* the selected bytes */
+			bool handles; /* arrows at the selection's ends */
+			int drag; /* end whose arrow is dragged: -1 none, 0, 1 */
+			bool menu_wanted; /* the edit menu should show */
+			int scroll; /* text scroll last drawn, px (<= 0) */
 		} text;
 
 		/* application driven widget */

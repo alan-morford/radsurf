@@ -884,6 +884,28 @@ bool html_webos_defer_scripts(html_content *htmlc)
 	return now - htmlc->webos_conv_start < 8000;
 }
 
+/* exported function documented in html/private.h */
+bool html_webos_rebox_sync(html_content *c)
+{
+	unsigned int n = c->webos_rebox_count;
+
+	if (c->base.locked || c->reflowing ||
+	    c->box_conversion_context != NULL || c->layout == NULL ||
+	    c->had_initial_layout == false || c->select_ctx == NULL ||
+	    c->aborted || c->webos_closed ||
+	    (c->base.status != CONTENT_STATUS_READY &&
+	     c->base.status != CONTENT_STATUS_DONE))
+		return false;
+	guit->misc->schedule(-1, html_webos_rebox, c);
+	c->webos_rebox_css_wait = 1500;	/* now: sheets as they are */
+	html_webos_rebox(c);
+	if (c->webos_rebox_pending) {
+		/* it put itself off: leave it scheduled */
+		return false;
+	}
+	return c->webos_rebox_count != n;
+}
+
 void html_webos_document_changed(html_content *htmlc)
 {
 	unsigned int delay;
@@ -898,6 +920,14 @@ void html_webos_document_changed(html_content *htmlc)
 	delay = htmlc->webos_rebox_ms * 3;
 	if (delay < 300)
 		delay = 300;
+	{
+		/* the answer to a tap (a menu opening, a checkbox's :checked
+		 * style) is shown as soon as the tap's events are done */
+		uint64_t now;
+		nsu_getmonotonic_ms(&now);
+		if (htmlc->webos_tap_ms != 0 && now - htmlc->webos_tap_ms < 700)
+			delay = 10;
+	}
 	htmlc->webos_rebox_retries = 0;
 	htmlc->webos_rebox_pending = true;
 	guit->misc->schedule(delay, html_webos_rebox, htmlc);
@@ -1585,10 +1615,34 @@ static void html_reformat(struct content *c, int width, int height)
 		layout->margin[BOTTOM];
 
 	/* if boxes overflow right or bottom edge, expand to contain it */
-	if (c->width < layout->x + layout->descendant_x1)
-		c->width = layout->x + layout->descendant_x1;
-	if (c->height < layout->y + layout->descendant_y1)
-		c->height = layout->y + layout->descendant_y1;
+	if (c->width < layout->x + layout->descendant_x1 ||
+	    c->height < layout->y + layout->descendant_y1) {
+		/* fixed boxes do not count: they are in the viewport */
+		int x1 = 0, y1 = 0;
+		bool clip_x = false;
+		layout_scroll_extent(&htmlc->unit_len_ctx, layout, &x1, &y1);
+		/* overflow-x: hidden on the root (else on body) applies to
+		 * the viewport: no sideways scrolling (CSS Overflow 3.3) */
+		if (layout->style != NULL) {
+			enum css_overflow_e o =
+				css_computed_overflow_x(layout->style);
+			struct box *b;
+			if (o == CSS_OVERFLOW_VISIBLE) {
+				for (b = layout->children; b != NULL;
+						b = b->next)
+					if (b->type == BOX_BLOCK &&
+					    b->style != NULL)
+						break;
+				if (b != NULL)
+					o = css_computed_overflow_x(b->style);
+			}
+			clip_x = o == CSS_OVERFLOW_HIDDEN;
+		}
+		if (!clip_x && c->width < layout->x + x1)
+			c->width = layout->x + x1;
+		if (c->height < layout->y + y1)
+			c->height = layout->y + y1;
+	}
 
 	selection_reinit(htmlc->sel);
 
@@ -1738,6 +1792,11 @@ static void html_destroy(struct content *c)
 	html_css_sync_select_ctx_free(html);
 	guit->misc->schedule(-1, html_webos_rebox, html);
 	guit->misc->schedule(-1, html_webos_scroll_redraw, html);
+	nscss_hover_set(html, NULL);
+	if (html->hover_node != NULL) {
+		dom_node_unref(html->hover_node);
+		html->hover_node = NULL;
+	}
 	guit->misc->schedule(-1, html_webos_scroll_expire, html);
 	html_webos_scroll_clear(html);
 #endif

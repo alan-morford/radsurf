@@ -52,6 +52,10 @@ setter HTMLInputElement::checked()
 	if (htmlc == NULL)
 		return 0;
 	htmlc->dom_generation++;
+#ifdef __webos__
+	/* :checked rules (CSS-only menus and toggles) see it */
+	html_webos_document_changed(htmlc);
+#endif
 	ctl = html_forms_get_control_for_node(htmlc->forms, node);
 	if (ctl != NULL && ctl->selected != b) {
 		ctl->selected = b;

@@ -2021,6 +2021,10 @@ void form_radio_set(struct form_control *radio)
 	radio->selected = true;
 	dom_html_input_element_set_checked(radio->node, true);
 	html__redraw_a_box(radio->html, radio->box);
+#ifdef __webos__
+	/* :checked rules (CSS-only tabs and toggles) */
+	html_webos_document_changed(radio->html);
+#endif
 }
 
 

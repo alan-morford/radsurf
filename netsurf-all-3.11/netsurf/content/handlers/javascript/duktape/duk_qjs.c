@@ -656,7 +656,9 @@ static char *dq_mod_normalize(JSContext *q, const char *base,
 #define DQ_CACHE_MAX (256 * 1024 * 1024)  /* evict down to 3/4 of this (one big site writes ~30 MB) */
 #define DQ_CACHE_MAGIC 0x4251534eu        /* "NSQB" */
 /* 3: function source kept for obfuscated scripts (dq_keep_source) */
-#define DQ_CACHE_FORMAT 4u
+/* 5: the script's text follows the bytecode; functions stripped of their
+ * source read it from there when Function.prototype.toString asks */
+#define DQ_CACHE_FORMAT 5u
 #define DQ_STR2(x) #x
 #define DQ_STR(x) DQ_STR2(x)
 #define QJS_VERSION_STR DQ_STR(QJS_VERSION_MAJOR) "." \
@@ -700,6 +702,55 @@ static JSValue dq_read_bytecode(JSContext *q, const uint8_t *bc, size_t len)
 	return r;
 }
 
+/* the cache files whose script text functions may ask for: key - 1 */
+static struct dq_srcfile { char *path; long base; } *dq_srcfiles;
+static uint32_t dq_nsrcfiles;
+
+static uint32_t dq_srcfile_key(const char *path, long base)
+{
+	uint32_t i;
+	for (i = 0; i < dq_nsrcfiles; i++)
+		if (strcmp(dq_srcfiles[i].path, path) == 0) {
+			dq_srcfiles[i].base = base;
+			return i + 1;
+		}
+	if ((dq_nsrcfiles & 63) == 0) {
+		struct dq_srcfile *n = realloc(dq_srcfiles,
+				(dq_nsrcfiles + 64) * sizeof *n);
+		if (n == NULL)
+			return 0;
+		dq_srcfiles = n;
+	}
+	dq_srcfiles[dq_nsrcfiles].path = strdup(path);
+	if (dq_srcfiles[dq_nsrcfiles].path == NULL)
+		return 0;
+	dq_srcfiles[dq_nsrcfiles].base = base;
+	return ++dq_nsrcfiles;
+}
+
+/* JS_SetLazySource: a function's text, from its script in the cache */
+static int dq_lazy_source(void *opaque, uint32_t key, int off, int len,
+		char *buf)
+{
+	struct dq_cache_hdr hd;
+	FILE *f;
+	int ok;
+
+	(void)opaque;
+	if (key == 0 || key > dq_nsrcfiles || off < 0 || len <= 0)
+		return -1;
+	f = fopen(dq_srcfiles[key - 1].path, "rb");
+	if (f == NULL)
+		return -1;
+	ok = fread(&hd, sizeof hd, 1, f) == 1 &&
+	     hd.magic == DQ_CACHE_MAGIC && hd.format == DQ_CACHE_FORMAT &&
+	     (uint64_t)off + len <= hd.srclen &&
+	     fseek(f, dq_srcfiles[key - 1].base + off, SEEK_SET) == 0 &&
+	     fread(buf, 1, len, f) == (size_t)len;
+	fclose(f);
+	return ok ? 0 : -1;
+}
+
 static JSValue dq_cache_read(JSContext *q, const char *name,
 		const char *src, size_t len, uint64_t srchash)
 {
@@ -721,8 +772,13 @@ static JSValue dq_cache_read(JSContext *q, const char *name,
 		return r;
 	}
 	bc = malloc(hd.bclen);
-	if (bc != NULL && fread(bc, 1, hd.bclen, f) == hd.bclen)
+	if (bc != NULL && fread(bc, 1, hd.bclen, f) == hd.bclen) {
+		/* the script text follows the bytecode */
+		JS_SetLazySourceKey(JS_GetRuntime(q), dq_srcfile_key(path,
+				(long)(sizeof hd + hd.bclen)));
 		r = dq_read_bytecode(q, bc, hd.bclen);
+		JS_SetLazySourceKey(JS_GetRuntime(q), 0);
+	}
 	free(bc);
 	fclose(f);
 	if (JS_IsException(r)) {
@@ -807,7 +863,7 @@ static bool dq_keep_source(const char *src, size_t len)
 }
 
 static void dq_cache_write(JSContext *q, JSValueConst v, const char *name,
-		size_t len, uint64_t srchash, bool keepsrc)
+		const char *src, size_t len, uint64_t srchash, bool keepsrc)
 {
 	static size_t written = DQ_CACHE_MAX;	/* trim on the first write */
 	char path[256], tmp[264];
@@ -834,7 +890,8 @@ static void dq_cache_write(JSContext *q, JSValueConst v, const char *name,
 		hd.srchash = srchash;
 		hd.bclen = bl;
 		ok = fwrite(&hd, sizeof hd, 1, f) == 1 &&
-		     fwrite(bc, 1, bl, f) == bl;
+		     fwrite(bc, 1, bl, f) == bl &&
+		     (keepsrc || fwrite(src, 1, len, f) == len);
 		ok = (fclose(f) == 0) && ok;
 		if (!ok || rename(tmp, path) != 0)
 			unlink(tmp);
@@ -887,7 +944,8 @@ static JSValue dq_compile(JSContext *q, const char *src, size_t len,
 			       (t1.tv_nsec - t0.tv_nsec) / 1000000),
 			(unsigned)len, name);
 	if (use && !JS_IsException(r))
-		dq_cache_write(q, r, name, len, hsh, dq_keep_source(src, len));
+		dq_cache_write(q, r, name, src, len, hsh,
+			       dq_keep_source(src, len));
 	return r;
 }
 
@@ -1364,6 +1422,7 @@ duk_context *duk_qjs_create_heap(duk_alloc_function a, duk_realloc_function r,
 		return NULL;
 	}
 	JS_SetRuntimeOpaque(h->rt, h);
+	JS_SetLazySource(h->rt, dq_lazy_source, NULL);
 	JS_SetMemoryLimit(h->rt, DQ_MEMORY_LIMIT);
 	JS_SetMaxStackSize(h->rt, DQ_STACK_LIMIT);
 	JS_SetInterruptHandler(h->rt, dq_interrupt, h);

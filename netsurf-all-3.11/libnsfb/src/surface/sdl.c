@@ -1,3 +1,4 @@
+#include <string.h>
 /*
  * Copyright 2009 Vincent Sanders <vince@simtec.co.uk>
  *
@@ -364,6 +365,25 @@ enum nsfb_key_code_e sdl_nsfb_map[] = {
     NSFB_KEY_UNDO,
 };
 
+/* keysym to nsfb key; out of range keysyms are unknown */
+static enum nsfb_key_code_e sdl_key_map(const SDL_keysym *ks)
+{
+#ifdef __webos__
+	/* the webOS keyboard's cursor tool sends these private codes */
+	switch ((int)ks->sym) {
+	case 0xE0A0: return NSFB_KEY_UP;
+	case 0xE0A1: return NSFB_KEY_DOWN;
+	case 0xE0A2: return NSFB_KEY_LEFT;
+	case 0xE0A3: return NSFB_KEY_RIGHT;
+	default: break;
+	}
+#endif
+	if ((unsigned)ks->sym >= sizeof(sdl_nsfb_map) / sizeof(sdl_nsfb_map[0]))
+		return NSFB_KEY_UNKNOWN;
+	return sdl_nsfb_map[ks->sym];
+}
+
+
 
 static void
 set_palette(nsfb_t *nsfb)
@@ -416,6 +436,33 @@ sdlcopy(nsfb_t *nsfb, nsfb_bbox_t *srcbox, nsfb_bbox_t *dstbox)
     dst.w = dstbox->x1 - dstbox->x0;
     dst.h = dstbox->y1 - dstbox->y0;
  
+#ifdef __webos__
+    /* Palm's SDL blits an overlapping area moving down (scrolling up)
+     * about ten times slower than one moving up: move the rows ourselves,
+     * bottom up when the area moves down */
+    if (src.w == dst.w && src.h == dst.h && src.w > 0 && src.h > 0 &&
+        src.x >= 0 && src.y >= 0 && dst.x >= 0 && dst.y >= 0 &&
+        src.x + src.w <= sdl_screen->w && dst.x + dst.w <= sdl_screen->w &&
+        src.y + src.h <= sdl_screen->h && dst.y + dst.h <= sdl_screen->h &&
+        (!SDL_MUSTLOCK(sdl_screen) || SDL_LockSurface(sdl_screen) == 0)) {
+        int bpp = sdl_screen->format->BytesPerPixel;
+        int pitch = sdl_screen->pitch;
+        Uint8 *base = sdl_screen->pixels;
+        size_t len = (size_t)src.w * bpp;
+        int row;
+        if (dst.y > src.y) {
+            for (row = src.h - 1; row >= 0; row--)
+                memmove(base + (dst.y + row) * pitch + dst.x * bpp,
+                        base + (src.y + row) * pitch + src.x * bpp, len);
+        } else {
+            for (row = 0; row < src.h; row++)
+                memmove(base + (dst.y + row) * pitch + dst.x * bpp,
+                        base + (src.y + row) * pitch + src.x * bpp, len);
+        }
+        if (SDL_MUSTLOCK(sdl_screen))
+            SDL_UnlockSurface(sdl_screen);
+    } else
+#endif
     SDL_BlitSurface(sdl_screen, &src, sdl_screen , &dst);
 
     if ((cursor != NULL) && 
@@ -806,7 +853,7 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
     switch (sdlevent.type) {
     case SDL_KEYDOWN:
 	event->type = NSFB_EVENT_KEY_DOWN;
-	event->value.keycode = sdl_nsfb_map[sdlevent.key.keysym.sym];
+	event->value.keycode = sdl_key_map(&sdlevent.key.keysym);
 #ifdef __webos__
 	/* on screen keyboard characters without their own keysym */
 	if (event->value.keycode == NSFB_KEY_UNKNOWN &&
@@ -819,7 +866,7 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
 
     case SDL_KEYUP:
 	event->type = NSFB_EVENT_KEY_UP;
-	event->value.keycode = sdl_nsfb_map[sdlevent.key.keysym.sym];
+	event->value.keycode = sdl_key_map(&sdlevent.key.keysym);
 	break;
 
     case SDL_MOUSEBUTTONDOWN:

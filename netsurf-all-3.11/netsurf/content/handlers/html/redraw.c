@@ -2046,11 +2046,60 @@ static bool redraw_child_layer(const struct box *c, int *z)
 			c->type == BOX_FLOAT_RIGHT)
 		return false;
 	pos = css_computed_position(c->style) != CSS_POSITION_STATIC;
-	if (css_computed_z_index(c->style, z) == CSS_Z_INDEX_SET)
-		return pos || redraw_is_flex_item(c) ? true : (*z = 0, false);
-	if (!pos)
+	if (css_computed_z_index(c->style, z) == CSS_Z_INDEX_SET &&
+	    (pos || redraw_is_flex_item(c)))
+		return true;
+	*z = 0;
+	if (!(c->flags & HOIST_Z_DONE)) {
+		int hz = redraw_hoisted_z(c, 3, &budget);
+		((struct box *) c)->hoist_z = hz > 32767 ? 32767 : hz;
+		((struct box *) c)->flags |= HOIST_Z_DONE;
+	}
+	if (!pos) {
+		/* a plain box: a positive z-index inside it (a site header
+		 * with z-index over the page) is painted above the in-flow
+		 * siblings after it (CSS 2.1 appendix E); the box is painted
+		 * at that level with it */
+		if (c->hoist_z > 0 && c->type != BOX_INLINE_CONTAINER &&
+		    c->type != BOX_TEXT) {
+			*z = c->hoist_z;
+			return true;
+		}
 		return false;
-	*z = redraw_hoisted_z(c, 3, &budget);
+	}
+	*z = c->hoist_z;
+	return true;
+}
+
+/* paint the floats a positioned box carries for its formatting context
+ * (box->layer_floats, see layout.c); x, y: the box's own position */
+static bool redraw_layer_floats(const html_content *html, struct box *box,
+		int x, int y, const struct rect *clip, float scale,
+		colour current_background_color,
+		const struct redraw_context *ctx)
+{
+	struct box *f;
+
+	for (f = box->layer_floats; f != NULL; f = f->next_layer_float) {
+		struct box *p;
+		int ox = 0, oy = 0;
+		/* floats have coordinates in their formatting context */
+		for (p = box; p != NULL && p != f->float_container;
+				p = p->parent) {
+			ox += p->x;
+			oy += p->y;
+		}
+		if (p == NULL)
+			continue;
+		if (!html_redraw_box(html, f, x + box->x - ox, y + box->y - oy,
+				clip, scale, current_background_color, ctx))
+			return false;
+	}
+	/* a float box leaves its own clip set (html_redraw_box puts the
+	 * clip back only for some box types): what follows is unclipped */
+	if (box->layer_floats != NULL &&
+	    ctx->plot->clip(ctx, clip) != NSERROR_OK)
+		return false;
 	return true;
 }
 
@@ -2086,11 +2135,16 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
 		for (pass = 0; pass < 5; pass++) {
 			if (pass == 2) {
 				for (c = box->float_children; c; c = c->next_float)
-					if (!html_redraw_box(html, c, dx, dy,
+					if (!(c->flags & FLOAT_IN_LAYER) &&
+					    !html_redraw_box(html, c, dx, dy,
 							clip, scale,
 							current_background_color,
 							ctx))
 						return false;
+				if (!redraw_layer_floats(html, box, x_parent,
+						y_parent, clip, scale,
+						current_background_color, ctx))
+					return false;
 				continue;
 			}
 			lo = pass == 0 ? zmin : pass == 4 ? 1 : 0;
@@ -2139,8 +2193,13 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
 					ctx))
 				return false;
 	}
+	if (box->layer_floats != NULL &&
+	    !redraw_layer_floats(html, box, x_parent, y_parent, clip, scale,
+			current_background_color, ctx))
+		return false;
 	for (c = box->float_children; c; c = c->next_float)
-		if (!html_redraw_box(html, c,
+		if (!(c->flags & FLOAT_IN_LAYER) &&
+		    !html_redraw_box(html, c,
 				x_parent + box->x -
 				scrollbar_get_offset(box->scroll_x),
 				y_parent + box->y -

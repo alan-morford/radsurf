@@ -42,4 +42,11 @@ struct gui_layout_table;
  */
 bool layout_document(struct html_content *content, int width, int height);
 
+/**
+ * Right and bottom edges (relative to \a box) of what can be scrolled to
+ * in a laid out tree: descendants, but not position: fixed ones.
+ */
+void layout_scroll_extent(const struct css_unit_ctx *unit_len_ctx,
+		struct box *box, int *x1, int *y1);
+
 #endif

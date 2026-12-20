@@ -559,6 +559,19 @@ void selection_set_position(struct selection *s, unsigned start, unsigned end)
 }
 
 
+#ifdef __webos__
+/* exported interface documented in desktop/selection.h */
+bool selection_get_range(const struct selection *s, unsigned *start,
+		unsigned *end)
+{
+	if (s == NULL || !s->defined || s->end_idx <= s->start_idx)
+		return false;
+	*start = s->start_idx;
+	*end = s->end_idx;
+	return true;
+}
+#endif
+
 /* exported interface documented in desktop/selection.h */
 bool
 selection_highlighted(const struct selection *s,

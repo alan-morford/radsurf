@@ -451,6 +451,13 @@ JS_EXTERN JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque);
 JS_EXTERN void JS_FreeRuntime(JSRuntime *rt);
 JS_EXTERN void *JS_GetRuntimeOpaque(JSRuntime *rt);
 JS_EXTERN void JS_SetRuntimeOpaque(JSRuntime *rt, void *opaque);
+/* NetSurf: functions read from bytecode written without their source keep
+ * where it was; fn(opaque, key, off, len) writes it to buf (len bytes), returning 0, when
+ * Function.prototype.toString asks.  key is the one set before reading. */
+JS_EXTERN void JS_SetLazySource(JSRuntime *rt,
+    int (*fn)(void *opaque, uint32_t key, int off, int len, char *buf),
+    void *opaque);
+JS_EXTERN void JS_SetLazySourceKey(JSRuntime *rt, uint32_t key);
 JS_EXTERN int JS_AddRuntimeFinalizer(JSRuntime *rt,
                                      JSRuntimeFinalizer *finalizer, void *arg);
 typedef void JS_MarkFunc(JSRuntime *rt, JSGCObjectHeader *gp);

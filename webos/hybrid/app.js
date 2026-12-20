@@ -26,7 +26,13 @@ enyo.kind({
 		/* tap and hold on a link or an image, as in the stock browser */
 		{name: "contextMenu", kind: "PopupSelect", onSelect: "contextSelect"},
 		/* tap and hold in a text field or the address bar */
-		{name: "editMenu", kind: "PopupSelect", onSelect: "editSelect"},
+		/* pages from history matching what is typed in the address bar */
+		{name: "urlList", kind: "Popup", className: "url-list", modal: false,
+			dismissWithClick: false, dismissWithEscape: false, scrim: false, lazy: false,
+			components: [{name: "urlItems"}]},
+		{name: "editMenu", kind: "Popup", className: "edit-bar", modal: false,
+			dismissWithClick: false, dismissWithEscape: false, scrim: false, lazy: false,
+			components: [{name: "editItems", kind: "HFlexBox"}]},
 		{name: "importWallpaperService", kind: "PalmService", service: "palm://com.palm.systemservice/",
 			method: "wallpaper/importWallpaper", onSuccess: "wallpaperImported", onFailure: "wallpaperError"},
 		{name: "setWallpaperService", kind: "PalmService", service: "palm://com.palm.systemservice/",
@@ -120,6 +126,7 @@ enyo.kind({
 		this.$.plugin.addCallback("selectionCopied", enyo.bind(this, "selectionCopied"), true);
 		this.$.plugin.addCallback("closeMenus", enyo.bind(this, "closeMenus"), true);
 		this.$.plugin.addCallback("editMenu", enyo.bind(this, "editMenu"), true);
+		this.$.plugin.addCallback("urlSuggest", enyo.bind(this, "urlSuggest"), true);
 		/* DEBUG-BEGIN (removed from release packages) */
 		this.$.plugin.addCallback("debugEval", enyo.bind(this, function(s) {
 			try { console.log("NSHYB eval " + eval(s)); } catch (e) { console.log("NSHYB eval error " + e); }
@@ -497,25 +504,103 @@ enyo.kind({
 	wallpaperError: function() {
 		enyo.windows.addBannerMessage($L("Failed to set wallpaper"), enyo.json.stringify({dontLaunch: true}));
 	},
-	/* {x, y, items: ["cut", "copy", "paste", "selectAll", "copyLink"]} */
+	/* {x, y, items: ["cut", "copy", "paste", "selectAll", "copyLink"]}:
+	 * a bar of buttons, as the webOS browser's, centred on x with its top
+	 * at y.  It does not take the touches around it, so a finger can go
+	 * straight to the page (a selection arrow); the plugin closes it. */
 	editMenu: function(inJson) {
-		var t, items = [], names = {cut: $L("Cut"), copy: $L("Copy"), paste: $L("Paste"),
+		var t, k = 0, names = {cut: $L("Cut"), copy: $L("Copy"), paste: $L("Paste"),
 			selectAll: $L("Select All"), copyLink: $L("Copy Link")};
+		var bar = this.$.editItems, pop = this.$.editMenu, n, w, left;
 		try {
 			t = enyo.json.parse(inJson);
 		} catch (e) {
 			return;
 		}
-		(t.items || []).forEach(function(k) {
-			if (names[k]) {
-				items.push({caption: names[k], value: k});
-			}
-		});
-		if (!items.length) {
+		if (!bar && pop.validateComponents) {
+			pop.validateComponents();
+			bar = this.$.editItems;
+		}
+		if (!bar) {
 			return;
 		}
-		this.$.editMenu.setItems(items);
-		this.$.editMenu.openNear({left: t.x, top: t.y});
+		bar.destroyControls();
+		(t.items || []).forEach(function(v) {
+			if (names[v]) {
+				bar.createComponent({kind: "Control", className: "edit-bar-item" +
+					(k++ ? " edit-bar-sep" : ""), content: names[v], value: v,
+					onclick: "editItem", owner: this});
+			}
+		}, this);
+		if (!k) {
+			pop.close();
+			return;
+		}
+		pop.openAt({left: t.x, top: t.y});
+		bar.render();
+		n = pop.hasNode();
+		if (n) {
+			/* as wide as its buttons */
+			w = 0;
+			bar.getControls().forEach(function(c) {
+				var cn = c.hasNode();
+				if (cn) {
+					cn.style.display = "inline-block";
+					w += cn.offsetWidth;
+				}
+			});
+			if (w > 0) {
+				n.style.width = w + "px";
+				n.style.minWidth = "0";
+			}
+			w = n.offsetWidth;
+			left = Math.max(4, Math.min(t.x - Math.round(w / 2), window.innerWidth - w - 4));
+			n.style.left = left + "px";
+		}
+	},
+	/* {x, w, y, items: [{t: title, u: url}]}, or "" to close */
+	urlSuggest: function(inJson) {
+		var t, list = this.$.urlItems, pop = this.$.urlList, n;
+		try {
+			t = inJson ? enyo.json.parse(inJson) : null;
+		} catch (e) {
+			t = null;
+		}
+		if (!t || !t.items || !t.items.length) {
+			pop.close();
+			return;
+		}
+		if (!list && pop.validateComponents) {
+			pop.validateComponents();
+			list = this.$.urlItems;
+		}
+		if (!list) {
+			return;
+		}
+		list.destroyControls();
+		t.items.forEach(function(it) {
+			var shown = it.u.replace(/^https?:\/\/(www\.)?/, "");
+			list.createComponent({kind: "Control", className: "url-list-item",
+				value: it.u, onclick: "urlPick", owner: this, components: [
+					{className: "url-list-title", content: enyo.string.escapeHtml(it.t || shown)},
+					{className: "url-list-url", content: enyo.string.escapeHtml(shown)}
+				]});
+		}, this);
+		pop.openAt({left: t.x, top: t.y});
+		list.render();
+		n = pop.hasNode();
+		if (n) {
+			n.style.width = t.w + "px";
+			n.style.minWidth = "0";
+		}
+	},
+	urlPick: function(inSender) {
+		this.$.urlList.close();
+		this.refocus();
+		this.command("navigate", inSender.value);
+	},
+	editItem: function(inSender) {
+		this.editSelect(this, inSender.value);
 	},
 	editSelect: function(inSender, inSelected) {
 		var v = inSelected && inSelected.getValue ? inSelected.getValue() : inSelected;
@@ -526,13 +611,16 @@ enyo.kind({
 		}
 	},
 	closeMenus: function() {
+		this.$.urlList.close();
 		this.$.editMenu.close();
 		this.$.contextMenu.close();
 		this.$.sharePopup.close();
 	},
 	/* page text was selected and copied: the system's own banner */
-	selectionCopied: function() {
-		if (window.PalmSystem && PalmSystem.copiedToClipboard) {
+	selectionCopied: function(inWhat) {
+		if (inWhat == "cut") {
+			enyo.windows.addBannerMessage($L("Selection Cut"), enyo.json.stringify({dontLaunch: true}));
+		} else if (window.PalmSystem && PalmSystem.copiedToClipboard) {
 			PalmSystem.copiedToClipboard();
 		} else {
 			enyo.windows.addBannerMessage($L("Selection Copied"), enyo.json.stringify({dontLaunch: true}));

@@ -55,9 +55,13 @@
 #include "html/box_inspect.h"
 #include "html/font.h"
 #include "html/form_internal.h"
+#include <nsutils/time.h>
 #include "html/private.h"
+#include "html/webos_sel.h"
 #include "html/imagemap.h"
 #include "html/interaction.h"
+#include "html/box_construct.h"
+#include "css/select.h"
 
 /**
  * Get pointer shape for given box
@@ -667,6 +671,41 @@ struct mouse_action_state {
  * text_box - text box
  * text_box_x - text_box
  */
+#ifdef __webos__
+/* the positioned box a box is painted with (itself or the nearest
+ * positioned ancestor), or NULL for the in-flow page */
+static struct box *hit_layer(struct box *b)
+{
+	for (; b != NULL; b = b->parent)
+		if (b->style != NULL && css_computed_position(b->style) !=
+				CSS_POSITION_STATIC)
+			return b;
+	return NULL;
+}
+
+/* a paint level to compare layers: negative z-index below the in-flow
+ * page, z-index auto or 0 above it, then each z-index in turn */
+static int hit_level(struct box *layer)
+{
+	int32_t z = 0;
+	if (layer == NULL)
+		return -1;
+	if (css_computed_z_index(layer->style, &z) != CSS_Z_INDEX_SET)
+		z = 0;
+	if (z > 1000000) z = 1000000;
+	if (z < -1000000) z = -1000000;
+	return z < 0 ? z * 2 - 2 : z * 2;
+}
+
+static bool hit_inside(struct box *b, struct box *a)
+{
+	for (; b != NULL; b = b->parent)
+		if (b == a)
+			return true;
+	return false;
+}
+#endif
+
 static nserror
 get_mouse_action_node(html_content *html,
 		      int x, int y,
@@ -675,6 +714,13 @@ get_mouse_action_node(html_content *html,
 	struct box *box;
 	int box_x = 0;
 	int box_y = 0;
+#ifdef __webos__
+	/* the layer of what was last hit: a box later in the tree but
+	 * painted below it (in-flow content after a positioned overlay)
+	 * is not what the finger is on (CSS 2.1 appendix E order) */
+	struct box *hit_top = NULL;
+	int hit_top_level = -1;
+#endif
 
 	/* initialise the mouse action state data */
 	memset(man, 0, sizeof(struct mouse_action_state));
@@ -698,6 +744,21 @@ get_mouse_action_node(html_content *html,
 			goto next_box;
 		}
 
+#ifdef __webos__
+		{
+			struct box *bl = hit_layer(box);
+			if (hit_top != NULL && bl != hit_top &&
+			    !hit_inside(bl, hit_top)) {
+				int lv = hit_level(bl);
+				if (lv < hit_top_level)
+					goto next_box;
+			}
+			if (bl != hit_top) {
+				hit_top = bl;
+				hit_top_level = hit_level(bl);
+			}
+		}
+#endif
 		if (box->node != NULL) {
 			man->node = box->node;
 		}
@@ -868,6 +929,10 @@ gadget_mouse_action(html_content *html,
 				(dom_html_input_element *)(mas->gadget.control->node),
 				mas->gadget.control->selected);
 			html__redraw_a_box(html, mas->gadget.box);
+#ifdef __webos__
+			/* :checked rules (CSS-only menus and toggles) */
+			html_webos_document_changed(html);
+#endif
 		}
 		break;
 
@@ -1372,11 +1437,402 @@ html_select_word(html_content *html, int x, struct mouse_action_state *mas)
 	html_set_selection(html, HTML_SELECTION_SELF, sel_owner, true);
 	return true;
 }
+
+/**
+ * The text box holding byte idx of the selection's text representation.
+ * An end may lie at a box's end (or after its trailing space).
+ */
+static struct box *html_webos_sel_box(struct box *root, unsigned idx, bool end)
+{
+	struct box *b = root;
+
+	while (b != NULL) {
+		if (b->text != NULL && b->object == NULL &&
+		    b->type == BOX_TEXT) {
+			unsigned off = b->byte_offset, len = b->length;
+			if (end ? (idx > off && idx <= off + len + 1) :
+				  (idx >= off && idx < off + len))
+				return b;
+		}
+		if (b->children != NULL) {
+			b = b->children;
+			continue;
+		}
+		while (b != NULL && b != root && b->next == NULL)
+			b = b->parent;
+		if (b == NULL || b == root)
+			break;
+		b = b->next;
+	}
+	return NULL;
+}
+
+/* x of byte idx within text box b, relative to the box */
+static int html_webos_sel_x(html_content *html, struct box *b, unsigned idx)
+{
+	plot_font_style_t fs;
+	size_t n = idx - b->byte_offset;
+	int w = 0;
+
+	if (n > b->length)
+		n = b->length;
+	font_plot_style_from_css(&html->unit_len_ctx, b->style, &fs);
+	if (n > 0 && guit->layout->width(&fs, b->text, n, &w) != NSERROR_OK)
+		w = 0;
+	return w;
+}
+
+/* exported interface documented in html/webos_sel.h */
+bool html_webos_selection_ends(struct content *c, int *sx, int *sy, int *sh,
+		int *ex, int *ey, int *eh)
+{
+	html_content *html = (html_content *) c;
+	struct box *b;
+	unsigned s, e;
+	int x, y;
+
+	if (c == NULL || html->layout == NULL || html->sel == NULL ||
+	    html->selection_type != HTML_SELECTION_SELF ||
+	    !selection_get_range(html->sel, &s, &e))
+		return false;
+	b = html_webos_sel_box(html->layout, s, false);
+	if (b == NULL || b->style == NULL)
+		return false;
+	box_coords(b, &x, &y);
+	*sx = x + html_webos_sel_x(html, b, s);
+	*sy = y;
+	*sh = b->height;
+	b = html_webos_sel_box(html->layout, e, true);
+	if (b == NULL || b->style == NULL)
+		return false;
+	box_coords(b, &x, &y);
+	*ex = x + html_webos_sel_x(html, b, e);
+	*ey = y;
+	*eh = b->height;
+	return true;
+}
+
+/* exported interface documented in html/webos_sel.h */
+int html_webos_selection_move(struct content *c, int which, int x, int y)
+{
+	html_content *html = (html_content *) c;
+	struct box *box;
+	plot_font_style_t fs;
+	unsigned s, e, anchor, idx;
+	size_t i = 0;
+	int dx, dy, pix;
+
+	if (html->layout == NULL || html->sel == NULL ||
+	    !selection_get_range(html->sel, &s, &e))
+		return which;
+	box = box_pick_text_box(html, x, y, which ? 1 : -1, &dx, &dy);
+	if (box == NULL || box->text == NULL)
+		return which;
+	font_plot_style_from_css(&html->unit_len_ctx, box->style, &fs);
+	guit->layout->position(&fs, box->text, box->length, dx, &i, &pix);
+	idx = box->byte_offset + i;
+
+	anchor = which ? s : e;
+	if (idx == anchor)
+		return which;
+	if (idx < anchor) {
+		s = idx;
+		e = anchor;
+		which = 0;
+	} else {
+		s = anchor;
+		e = idx;
+		which = 1;
+	}
+	selection_set_position(html->sel, s, e);
+	return which;
+}
 #endif
 
 /**
  * handle non dragging mouse actions
  */
+
+#ifdef __webos__
+/*
+ * Touch hover.  A touch screen has no pointer, so the element last tapped
+ * (and its ancestors) are :hover, and get mouseover / mouseenter (and
+ * mouseout / mouseleave when the hover moves on), as in mobile browsers.
+ * When that reveals content (a drop-down menu opened by :hover or by a
+ * mouseover handler), the tap only opens it: a second tap activates.
+ */
+
+#define HOVER_CHAIN_MAX 48
+
+enum touch_hover_result {
+	TOUCH_HOVER_NONE,	/**< box tree unchanged: carry on */
+	TOUCH_HOVER_REBOXED,	/**< box tree rebuilt: hit test again */
+	TOUCH_HOVER_CONSUMED,	/**< the tap opened something: stop */
+};
+
+/* the element chain from n (or its parent element) up; refs held */
+static unsigned int touch_hover_chain(dom_node *n, dom_node **chain)
+{
+	unsigned int count = 0;
+
+	if (n == NULL)
+		return 0;
+	dom_node_ref(n);
+	while (n != NULL && count < HOVER_CHAIN_MAX) {
+		dom_node *parent = NULL;
+		dom_node_type type;
+		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE) {
+			chain[count++] = n;
+		} else {
+			dom_node_unref(n);
+		}
+		if (dom_node_get_parent_node(n, &parent) != DOM_NO_ERR)
+			parent = NULL;
+		n = parent;
+	}
+	if (n != NULL)
+		dom_node_unref(n);
+	return count;
+}
+
+static void touch_hover_chain_free(dom_node **chain, unsigned int count)
+{
+	unsigned int i;
+	for (i = 0; i < count; i++)
+		dom_node_unref(chain[i]);
+}
+
+static bool touch_hover_in(dom_node **chain, unsigned int count, dom_node *n)
+{
+	unsigned int i;
+	for (i = 0; i < count; i++)
+		if (chain[i] == n)
+			return true;
+	return false;
+}
+
+/* elements that never show, hidden or not */
+static bool touch_hover_ignored(dom_node *el)
+{
+	static const char *const names[] = { "SCRIPT", "STYLE", "TEMPLATE",
+		"NOSCRIPT", "LINK", "META", "TITLE", "HEAD", "BR", "WBR",
+		"OPTION", "OPTGROUP", "DATALIST", "PARAM", "SOURCE", "TRACK",
+		"AREA", "MAP", "BASE", "COL", "COLGROUP", NULL };
+	dom_string *name = NULL;
+	bool ignored = false;
+	unsigned int i;
+
+	if (dom_node_get_node_name(el, &name) != DOM_NO_ERR || name == NULL)
+		return true;
+	for (i = 0; names[i] != NULL; i++)
+		if (strcasecmp(dom_string_data(name), names[i]) == 0) {
+			ignored = true;
+			break;
+		}
+	if (!ignored && strcasecmp(dom_string_data(name), "INPUT") == 0) {
+		dom_string *type = NULL;
+		if (dom_element_get_attribute(el, corestring_dom_type, &type) ==
+				DOM_NO_ERR && type != NULL) {
+			ignored = strcasecmp(dom_string_data(type),
+					"hidden") == 0;
+			dom_string_unref(type);
+		}
+	}
+	dom_string_unref(name);
+	return ignored;
+}
+
+/* has e a child or grandchild element that is not shown: no box, or
+ * visibility: hidden (the usual drop-down menu) */
+static bool touch_hover_has_hidden(dom_node *e, int depth)
+{
+	dom_node *c = NULL, *next;
+	bool found = false;
+
+	if (dom_node_get_first_child(e, &c) != DOM_NO_ERR)
+		return false;
+	while (c != NULL && !found) {
+		dom_node_type type;
+		if (dom_node_get_node_type(c, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE && !touch_hover_ignored(c)) {
+			struct box *b = box_for_node(c);
+			if (b == NULL || (b->style != NULL &&
+					css_computed_visibility(b->style) ==
+					CSS_VISIBILITY_HIDDEN))
+				found = true;
+			else if (depth > 1)
+				found = touch_hover_has_hidden(c, depth - 1);
+		}
+		next = NULL;
+		if (dom_node_get_next_sibling(c, &next) != DOM_NO_ERR)
+			next = NULL;
+		dom_node_unref(c);
+		c = next;
+	}
+	if (c != NULL)
+		dom_node_unref(c);
+	return found;
+}
+
+/* how much is shown: boxes that are visible, and those with an area */
+static unsigned long touch_hover_measure(struct box *root)
+{
+	unsigned long m = 0;
+	struct box *b = root;
+
+	while (b != NULL) {
+		bool shown = true;
+		if (b->style != NULL) {
+			css_fixed opacity = INTTOFIX(1);
+			if (css_computed_visibility(b->style) ==
+					CSS_VISIBILITY_HIDDEN)
+				shown = false;
+			else if (css_computed_opacity(b->style, &opacity) ==
+					CSS_OPACITY_SET && opacity <= 0)
+				shown = false;
+		}
+		if (shown && b->node != NULL) {
+			m++;
+			if (b->width > 0 && b->height > 0)
+				m++;
+		}
+		if (shown && b->children != NULL) {
+			b = b->children;
+			continue;
+		}
+		while (b != NULL && b != root && b->next == NULL)
+			b = b->parent;
+		if (b == NULL || b == root)
+			break;
+		b = b->next;
+	}
+	return m;
+}
+
+/* does following this link leave the document */
+static bool touch_hover_link_leaves(html_content *html, nsurl *url)
+{
+	nsurl *doc = content_get_url(&html->base);
+	lwc_string *scheme;
+	bool web = false;
+
+	if (url == NULL || doc == NULL)
+		return false;
+	scheme = nsurl_get_component(url, NSURL_SCHEME);
+	if (scheme != NULL) {
+		bool m1 = false, m2 = false;
+		lwc_string_caseless_isequal(scheme, corestring_lwc_http, &m1);
+		lwc_string_caseless_isequal(scheme, corestring_lwc_https, &m2);
+		web = m1 || m2;
+		lwc_string_unref(scheme);
+	}
+	return web && !nsurl_compare(url, doc,
+			NSURL_COMPLETE & ~NSURL_FRAGMENT);
+}
+
+static enum touch_hover_result
+touch_hover(html_content *html, struct mouse_action_state *mas)
+{
+	dom_node *oldc[HOVER_CHAIN_MAX], *newc[HOVER_CHAIN_MAX];
+	unsigned int no, nn, i;
+	unsigned int mut0;
+	bool candidate = false, mutated, revealed, closing;
+	unsigned long before, after;
+	dom_node *target = mas->node;
+
+	if (html->layout == NULL || html->document == NULL || target == NULL)
+		return TOUCH_HOVER_NONE;
+
+	nn = touch_hover_chain(target, newc);
+	if (nn == 0)
+		return TOUCH_HOVER_NONE;
+	no = touch_hover_chain(html->hover_node, oldc);
+
+	if (no > 0 && oldc[0] == newc[0]) {
+		/* the same element again: a revealed menu's own (non link)
+		 * element closes it; anything else is a normal tap */
+		enum touch_hover_result r = TOUCH_HOVER_NONE;
+		if (html->hover_revealed && mas->link.url == NULL &&
+		    mas->gadget.control == NULL) {
+			for (i = 0; i < no; i++)
+				fire_generic_dom_event(corestring_dom_mouseleave,
+						oldc[i], false, false);
+			fire_generic_dom_event(corestring_dom_mouseout,
+					oldc[0], true, true);
+			nscss_hover_set(html, NULL);
+			dom_node_unref(html->hover_node);
+			html->hover_node = NULL;
+			html->hover_revealed = false;
+			if (html_webos_rebox_sync(html))
+				r = TOUCH_HOVER_CONSUMED;
+			else
+				html_webos_document_changed(html);
+		}
+		touch_hover_chain_free(oldc, no);
+		touch_hover_chain_free(newc, nn);
+		return r;
+	}
+
+	/* would hovering show something hidden near the tapped element */
+	for (i = 0; i < nn && i < 4 && !candidate; i++)
+		if (!touch_hover_in(oldc, no, newc[i]))
+			candidate = touch_hover_has_hidden(newc[i], 2);
+
+	mut0 = html->mut_generation;
+	if (no > 0) {
+		fire_generic_dom_event(corestring_dom_mouseout, oldc[0],
+				true, true);
+		for (i = 0; i < no; i++)
+			if (!touch_hover_in(newc, nn, oldc[i]))
+				fire_generic_dom_event(
+						corestring_dom_mouseleave,
+						oldc[i], false, false);
+	}
+	fire_generic_dom_event(corestring_dom_mouseover, newc[0], true, true);
+	for (i = nn; i-- > 0; )
+		if (!touch_hover_in(oldc, no, newc[i]))
+			fire_generic_dom_event(corestring_dom_mouseenter,
+					newc[i], false, false);
+	mutated = html->mut_generation != mut0;
+
+	if (html->hover_node != NULL)
+		dom_node_unref(html->hover_node);
+	html->hover_node = newc[0];
+	dom_node_ref(html->hover_node);
+	nscss_hover_set(html, html->hover_node);
+	touch_hover_chain_free(oldc, no);
+	touch_hover_chain_free(newc, nn);
+
+	closing = html->hover_revealed;
+	if (!candidate && !mutated && !closing)
+		return TOUCH_HOVER_NONE;
+	if (!candidate && !mutated &&
+	    touch_hover_link_leaves(html, mas->link.url)) {
+		/* leaving the page anyway: no point closing a menu */
+		html->hover_revealed = false;
+		return TOUCH_HOVER_NONE;
+	}
+
+	before = touch_hover_measure(html->layout);
+	if (!html_webos_rebox_sync(html)) {
+		/* busy: restyle soon instead */
+		html_webos_document_changed(html);
+		return TOUCH_HOVER_NONE;
+	}
+	after = touch_hover_measure(html->layout);
+	revealed = after > before;
+	html->hover_revealed = revealed;
+	NSLOG(netsurf, INFO, "touch hover: candidate %d mutated %d "
+			"shown %lu -> %lu", candidate, mutated, before, after);
+
+	if (revealed && (candidate || mutated) &&
+	    mas->gadget.control == NULL)
+		return TOUCH_HOVER_CONSUMED;
+	return TOUCH_HOVER_REBOXED;
+}
+#endif
+
 static nserror
 mouse_action_drag_none(html_content *html,
 		       struct browser_window *bw,
@@ -1401,6 +1857,28 @@ mouse_action_drag_none(html_content *html,
 	}
 
 #ifdef __webos__
+	if (mouse & (BROWSER_MOUSE_CLICK_1 | BROWSER_MOUSE_PRESS_1))
+		nsu_getmonotonic_ms(&html->webos_tap_ms);
+	/* a form control does its own thing when tapped (a checkbox laid
+	 * over a menu button opens the menu by :checked): hovering it first
+	 * would only rebuild the page once more */
+	if ((mouse & BROWSER_MOUSE_CLICK_1) &&
+	    mouse != BROWSER_MOUSE_DOUBLE_CLICK && mas.scroll.bar == NULL &&
+	    mas.iframe == NULL && mas.gadget.control == NULL) {
+		switch (touch_hover(html, &mas)) {
+		case TOUCH_HOVER_CONSUMED:
+			return NSERROR_OK;
+		case TOUCH_HOVER_REBOXED:
+			if (html->layout == NULL)
+				return NSERROR_OK;
+			res = get_mouse_action_node(html, x, y, &mas);
+			if (res != NSERROR_OK)
+				return res;
+			break;
+		case TOUCH_HOVER_NONE:
+			break;
+		}
+	}
 	if (mouse == BROWSER_MOUSE_DOUBLE_CLICK &&
 	    mas.gadget.control == NULL &&
 	    mas.iframe == NULL &&

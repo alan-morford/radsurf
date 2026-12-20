@@ -72,6 +72,10 @@ extern volatile unsigned nsfb_webos_present_gate_ms;
 /** address pill geometry within the action bar */
 #define WEBOS_PILL_Y 12
 #define WEBOS_PILL_H 30
+/* the address bar widget reaches under its pill, for selection arrows */
+#define WEBOS_URL_H (WEBOS_TOOLBAR_HEIGHT - WEBOS_PILL_Y - 1)
+/* selection arrows, as the webOS browser's */
+#define WEBOS_HANDLE_COLOUR 0xFFD96F1E /* 0xAABBGGRR: #1E6FD9 */
 /* address pill extent, and the three stock buttons right of it (share,
  * new card, bookmarks), as laid out in the webOS 3 browser */
 #define WEBOS_PILL_LEFT 117
@@ -195,5 +199,8 @@ enum webos_input_kind webos_peek_input(int *x, int *y);
  * empty address bar and is left out of history.
  */
 bool webos_is_start_page(const char *url);
+
+/** a finger went down anywhere (closes the card's edit bar) */
+void webos_touch_down_hook(void);
 
 #endif

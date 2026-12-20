@@ -65,6 +65,8 @@
 #include "desktop/global_history.h"
 #include "content/urldb.h"
 #include "content/handlers/html/site_js.h"
+#include "content/handlers/html/webos_sel.h"
+#include "content/hlcache.h"
 #include "netsurf/content.h"
 #include <sys/stat.h>
 #include <stdio.h>
@@ -632,7 +634,17 @@ static void sbi_poke(struct gui_window *gw)
 	sbi.alpha = 1;
 	framebuffer_schedule(-1, sbi_fade, NULL);
 	framebuffer_schedule(SBI_HOLD, sbi_start_fade, NULL);
-	fbtk_request_redraw(gw->browser);
+	{
+		/* a pending pan redraws the page and the bars with it; with
+		 * nothing to move (a drag past the top or bottom) only the
+		 * bars are drawn: asking for a redraw here would repaint the
+		 * whole page on every touch move */
+		struct browser_widget_s *bw = fbtk_get_userpw(gw->browser);
+		if (bw != NULL && bw->pan_required)
+			fbtk_request_redraw(gw->browser);
+		else
+			sbi_draw();
+	}
 }
 
 /* off at once (a pinch, a new page, the window going) */
@@ -642,6 +654,238 @@ static void sbi_hide(void)
 	framebuffer_schedule(-1, sbi_start_fade, NULL);
 	sbi_restore();
 	sbi.alpha = 0;
+}
+
+/*
+ * Selection handles, as in the webOS browser: after a tap and hold selects
+ * a word, an arrow under each end of the selection can be dragged to
+ * change it.  They are blended onto the screen like the scroll bars, the
+ * pixels under them kept and put back before the page moves or is drawn.
+ */
+#define SELH_W 22              /* arrow width */
+#define SELH_H 16              /* arrow height, under the text line */
+#define SELH_HIT 34            /* touch radius around an arrow */
+#define SELH_COLOUR 0x1E6FD9   /* 0xRRGGBB */
+
+static struct {
+	struct gui_window *gw;
+	bool on;
+	int drag;                  /* end being dragged: -1 none, 0, 1 */
+	int gdx, gdy;              /* finger offset from the end's point */
+	int n;
+	nsfb_bbox_t r[2];
+	uint32_t *under[2];
+	int cap[2];
+	int px[2], py[2], ph[2];   /* ends, widget relative (x, top, h) */
+} selh;
+
+static bool selh_bgr;           /* the screen is XBGR (red lowest) */
+
+static struct content *selh_content(struct gui_window *gw)
+{
+	struct hlcache_handle *h;
+
+	if (gw == NULL || gw->bw == NULL)
+		return NULL;
+	h = browser_window_get_content(gw->bw);
+	if (h == NULL || content_get_type(h) != CONTENT_HTML)
+		return NULL;
+	return hlcache_handle_get_content(h);
+}
+
+/* the selection's ends in widget co-ordinates */
+static bool selh_ends(struct gui_window *gw)
+{
+	struct browser_widget_s *bw = fbtk_get_userpw(gw->browser);
+	struct content *c = selh_content(gw);
+	float sc;
+	int sx, sy, sh, ex, ey, eh;
+
+	if (c == NULL || bw == NULL ||
+	    !html_webos_selection_ends(c, &sx, &sy, &sh, &ex, &ey, &eh))
+		return false;
+	sc = browser_window_get_scale(gw->bw);
+	selh.px[0] = (int)(sx * sc) - bw->scrollx;
+	selh.py[0] = (int)(sy * sc) - bw->scrolly;
+	selh.ph[0] = (int)(sh * sc);
+	selh.px[1] = (int)(ex * sc) - bw->scrollx;
+	selh.py[1] = (int)(ey * sc) - bw->scrolly;
+	selh.ph[1] = (int)(eh * sc);
+	return true;
+}
+
+static void selh_restore(void)
+{
+	nsfb_t *nsfb;
+	uint8_t *fb;
+	int ll, i, y, w;
+
+	if (selh.n == 0 || selh.gw == NULL) {
+		selh.n = 0;
+		return;
+	}
+	nsfb = fbtk_get_nsfb(selh.gw->browser);
+	if (sbi_buffer(nsfb, &fb, &ll)) {
+		for (i = selh.n - 1; i >= 0; i--) {
+			nsfb_bbox_t *r = &selh.r[i];
+			w = r->x1 - r->x0;
+			nsfb_claim(nsfb, r);
+			for (y = r->y0; y < r->y1; y++)
+				memcpy((uint32_t *)(void *)(fb + y * ll) + r->x0,
+				       selh.under[i] + (y - r->y0) * w, w * 4);
+			nsfb_update(nsfb, r);
+		}
+	}
+	selh.n = 0;
+}
+
+/* one arrow: a thin bar along the text line and an arrow head under it,
+ * pointing up at the end of the selection; (cx, top) absolute */
+static void selh_arrow(nsfb_t *nsfb, uint8_t *fb, int ll, int cx, int top,
+		int h, const nsfb_bbox_t *area)
+{
+	nsfb_bbox_t r;
+	int i = selh.n, w, hh, x, y;
+	int bottom = top + h;
+
+	r.x0 = cx - SELH_W / 2 - 1;
+	r.x1 = cx + SELH_W / 2 + 2;
+	r.y0 = top;
+	r.y1 = bottom + SELH_H + 1;
+	if (r.x0 < area->x0) r.x0 = area->x0;
+	if (r.y0 < area->y0) r.y0 = area->y0;
+	if (r.x1 > area->x1) r.x1 = area->x1;
+	if (r.y1 > area->y1) r.y1 = area->y1;
+	w = r.x1 - r.x0;
+	hh = r.y1 - r.y0;
+	if (w <= 0 || hh <= 0)
+		return;
+	if (selh.cap[i] < w * hh) {
+		uint32_t *n = realloc(selh.under[i], w * hh * 4);
+		if (n == NULL)
+			return;
+		selh.under[i] = n;
+		selh.cap[i] = w * hh;
+	}
+	nsfb_claim(nsfb, &r);
+	for (y = r.y0; y < r.y1; y++) {
+		uint32_t *row = (uint32_t *)(void *)(fb + y * ll);
+		memcpy(selh.under[i] + (y - r.y0) * w, row + r.x0, w * 4);
+		for (x = r.x0; x < r.x1; x++) {
+			float px = x + 0.5f - cx, cov = 0;
+			uint32_t p = row[x];
+			int k;
+			if (y < bottom) {
+				/* the bar, 2 px */
+				cov = 1.5f - fabsf(px);
+			} else {
+				/* the head: wide at the bottom */
+				float hw = (y + 1 - bottom) * (SELH_W / 2.0f) /
+					SELH_H;
+				cov = hw + 0.5f - fabsf(px);
+			}
+			if (cov <= 0)
+				continue;
+			if (cov > 1)
+				cov = 1;
+			for (k = 0; k < 24; k += 8) {
+				/* SELH_COLOUR is 0xRRGGBB; the screen XRGB
+				 * (red high) or XBGR (red low) */
+				int c = (p >> k) & 0xff;
+				int t = (SELH_COLOUR >> (selh_bgr ? 16 - k : k))
+					& 0xff;
+				c = (int)(c * (1 - cov) + t * cov + 0.5f);
+				p = (p & ~(0xffu << k)) | ((uint32_t)c << k);
+			}
+			row[x] = p;
+		}
+	}
+	nsfb_update(nsfb, &r);
+	selh.r[i] = r;
+	selh.n++;
+}
+
+static void selh_draw(void)
+{
+	struct gui_window *gw = selh.gw;
+	nsfb_t *nsfb;
+	nsfb_bbox_t area;
+	uint8_t *fb;
+	int ll, ax, ay, i;
+
+	if (selh.n != 0)
+		selh_restore();
+	if (!selh.on || gw == NULL)
+		return;
+	if (!selh_ends(gw)) {
+		selh.on = false;
+		return;
+	}
+	nsfb = fbtk_get_nsfb(gw->browser);
+	if (!sbi_buffer(nsfb, &fb, &ll))
+		return;
+	{
+		enum nsfb_format_e fmt;
+		nsfb_get_geometry(nsfb, NULL, NULL, &fmt);
+		selh_bgr = (fmt == NSFB_FMT_XBGR8888 ||
+			    fmt == NSFB_FMT_ABGR8888);
+	}
+	ax = fbtk_get_absx(gw->browser);
+	ay = fbtk_get_absy(gw->browser);
+	area.x0 = ax;
+	area.y0 = ay;
+	area.x1 = ax + fbtk_get_width(gw->browser);
+	area.y1 = ay + fbtk_get_height(gw->browser);
+	for (i = 0; i < 2; i++)
+		selh_arrow(nsfb, fb, ll, ax + selh.px[i], ay + selh.py[i],
+			   selh.ph[i], &area);
+}
+
+/* selection and arrows gone */
+static void selh_clear(bool clear_selection)
+{
+	struct gui_window *gw = selh.gw;
+
+	selh_restore();
+	selh.on = false;
+	selh.drag = -1;
+	if (clear_selection && gw != NULL)
+		browser_window_key_press(gw->bw, NS_KEY_CLEAR_SELECTION);
+}
+
+/* the end of the selection whose arrow is under the finger (widget
+ * co-ordinates), or -1 */
+static int selh_hit(struct gui_window *gw, int x, int y)
+{
+	int i, best = -1, bd = SELH_HIT * SELH_HIT + 1;
+
+	if (!selh.on || selh.gw != gw || !selh_ends(gw))
+		return -1;
+	for (i = 0; i < 2; i++) {
+		int hx = selh.px[i];
+		int hy = selh.py[i] + selh.ph[i] + SELH_H / 2;
+		int d = (x - hx) * (x - hx) + (y - hy) * (y - hy);
+		if (d < bd) {
+			bd = d;
+			best = i;
+		}
+	}
+	return best;
+}
+
+/* the arrow of end `which` is under the finger at (x, y): move that end */
+static void selh_move(struct gui_window *gw, int x, int y)
+{
+	struct browser_widget_s *bw = fbtk_get_userpw(gw->browser);
+	struct content *c = selh_content(gw);
+	float sc = browser_window_get_scale(gw->bw);
+	int dx, dy;
+
+	if (c == NULL || bw == NULL || selh.drag < 0)
+		return;
+	dx = (int)((x - selh.gdx + bw->scrollx) / sc);
+	dy = (int)((y - selh.gdy + bw->scrolly) / sc);
+	selh.drag = html_webos_selection_move(c, selh.drag, dx, dy);
 }
 
 /** a pinch preview owns the page area; see pinch_start */
@@ -669,6 +913,8 @@ fb_browser_window_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	/* the scroll bars come off before the page moves or is drawn */
 	if (sbi.n != 0 && sbi.gw == gw)
 		sbi_restore();
+	if (selh.n != 0 && selh.gw == gw)
+		selh_restore();
 #endif
 
 	if (bwidget->pan_required) {
@@ -685,6 +931,8 @@ fb_browser_window_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		fb_redraw(widget, bwidget, gw->bw);
 	}
 #ifdef __webos__
+	if (selh.gw == gw && selh.on)
+		selh_draw();
 	if (sbi.gw == gw && sbi.alpha > 0)
 		sbi_draw();
 	selmenu_page_redrawn();
@@ -1024,8 +1272,9 @@ void webos_gui_paste(const char *text)
 	if (window_list == NULL || text == NULL)
 		return;
 	if (selmenu_take_url_paste()) {
-		/* into the address bar, replacing what is there */
-		fbtk_set_text(window_list->url, text);
+		/* into the address bar: over its selection, at its caret,
+		 * or replacing it all when it is not being edited */
+		fbtk_text_replace_selection(window_list->url, text);
 		return;
 	}
 	framebuffer_clipboard_set_local(text, strlen(text));
@@ -1130,7 +1379,7 @@ static void gui_quit(void)
 
 static struct {
 	enum { TOUCH_NONE, TOUCH_DOWN, TOUCH_PAN, TOUCH_LEGACY,
-	       TOUCH_PINCH, TOUCH_HELD } state;
+	       TOUCH_PINCH, TOUCH_HELD, TOUCH_HANDLE } state;
 	struct gui_window *gw;
 	fbtk_widget_t *widget;
 	int sx, sy;            /* press position, widget relative */
@@ -1140,6 +1389,7 @@ static struct {
 	float vx, vy;          /* velocity, pixels per ms */
 	float rx, ry;          /* sub pixel remainder for momentum */
 	bool kinetic;
+	bool kinetic_start;      /* first momentum step not run yet */
 	bool grabbed;
 } touch;
 
@@ -1188,6 +1438,8 @@ static void touch_scroll(struct gui_window *gw, int dx, int dy)
 	}
 }
 
+static uint64_t kinetic_due;	/* when the next momentum step is due */
+
 static void touch_kinetic_step(void *p)
 {
 	struct gui_window *gw = touch.gw;
@@ -1197,21 +1449,51 @@ static void touch_kinetic_step(void *p)
 	if (!touch.kinetic || gw == NULL)
 		return;
 
-	dx = touch.vx * KINETIC_TICK + touch.rx;
-	dy = touch.vy * KINETIC_TICK + touch.ry;
-	idx = (int)dx;
-	idy = (int)dy;
-	touch.rx = dx - idx;
-	touch.ry = dy - idy;
-	touch_scroll(gw, idx, idy);
+	{
+		/* move by the time that really passed, so a step that comes
+		 * late (a redraw took a while) does not slow the fling */
+		static uint64_t last;
+		uint64_t now;
+		float dt, decay;
+		nsu_getmonotonic_ms(&now);
+		dt = touch.kinetic_start ? KINETIC_TICK : (float)(now - last);
+		if (touch.kinetic_start)
+			kinetic_due = now;
+		touch.kinetic_start = false;
+		last = now;
+		if (dt < 1)
+			dt = 1;
+		if (dt > 4 * KINETIC_TICK)
+			dt = 4 * KINETIC_TICK;
+		dx = touch.vx * dt + touch.rx;
+		dy = touch.vy * dt + touch.ry;
+		idx = (int)dx;
+		idy = (int)dy;
+		touch.rx = dx - idx;
+		touch.ry = dy - idy;
+		touch_scroll(gw, idx, idy);
 
-	touch.vx *= 0.95f;
-	touch.vy *= 0.95f;
+		decay = powf(0.95f, dt / KINETIC_TICK);
+		touch.vx *= decay;
+		touch.vy *= decay;
+	}
 	if ((touch.vx * touch.vx + touch.vy * touch.vy) < 0.0025f) {
 		touch.kinetic = false;
 		return;
 	}
-	framebuffer_schedule(KINETIC_TICK, touch_kinetic_step, NULL);
+	{
+		/* keep a steady 16 ms beat: the wait counts from when this
+		 * step was due, not from when its redraw finished */
+		uint64_t now;
+		int delay;
+		nsu_getmonotonic_ms(&now);
+		kinetic_due += KINETIC_TICK;
+		if (kinetic_due < now)
+			kinetic_due = now;
+		delay = (int)(kinetic_due - now);
+		framebuffer_schedule(delay > 0 ? delay : 1,
+				     touch_kinetic_step, NULL);
+	}
 }
 
 static void touch_stop_kinetic(void)
@@ -1377,10 +1659,13 @@ static struct {
 	bool editable;          /* the long press was in a text field */
 	bool url;               /* the menu is for the address bar */
 	bool paste_url;         /* a requested paste goes to the address bar */
+	bool copy_only;         /* page text with arrows: just Copy */
+	bool url_sel;           /* address bar text selected: Cut too */
 	int x, y;               /* where it was shown, browser relative */
 } selmenu;
 
 static void selmenu_show(struct gui_window *gw, int fx, int fy);
+static void selh_menu(struct gui_window *gw);
 
 /* a menu the card shows (edit or hold menu) may be open */
 static bool card_menu_open = false;
@@ -1411,9 +1696,30 @@ static void selmenu_page_redrawn(void)
 		fbtk_request_redraw(selmenu.win);
 }
 
+/* any finger down closes the card's edit bar (it does not take touches
+ * itself); the page and the address bar may open it again */
+static bool uh_list_open;	/* the card shows history matches */
+
+void webos_touch_down_hook(void)
+{
+	if (uh_list_open) {
+		uh_list_open = false;
+		webos_js_call("urlSuggest", "");
+	}
+	if (card_menu_open) {
+		card_menu_open = false;
+		webos_js_call("closeMenus", "");
+	}
+}
+
 static void selmenu_hide(void)
 {
 	selmenu_mapped = false;
+	if (card_menu_open) {
+		/* the card shows it: close it there */
+		card_menu_open = false;
+		webos_js_call("closeMenus", "");
+	}
 	if (selmenu.win != NULL) {
 		fbtk_set_mapping(selmenu.win, false);
 		/* never destroy a widget from inside its own handler */
@@ -1478,10 +1784,19 @@ static void selmenu_do(enum selmenu_item item)
 		return;
 	if (selmenu.url) {
 		/* the address bar */
-		if (item == SM_COPY) {
-			const char *t = fbtk_get_text(gw->url);
-			if (t != NULL && *t)
+		if (item == SM_COPY || item == SM_CUT) {
+			/* the selected text, else all of it */
+			char *sel = fbtk_text_get_selected(gw->url);
+			const char *t = sel != NULL ? sel :
+				fbtk_get_text(gw->url);
+			if (t != NULL && *t) {
 				webos_copy_text(t);
+				webos_js_call("selectionCopied",
+					item == SM_CUT ? "cut" : "");
+			}
+			if (sel != NULL && item == SM_CUT)
+				fbtk_text_replace_selection(gw->url, "");
+			free(sel);
 		} else if (item == SM_PASTE) {
 			selmenu.paste_url = true;
 			if (webos_is_hybrid()) {
@@ -1505,9 +1820,17 @@ static void selmenu_do(enum selmenu_item item)
 	switch (item) {
 	case SM_CUT:
 		browser_window_key_press(gw->bw, NS_KEY_CUT_SELECTION);
+		webos_js_call("selectionCopied", "cut");
 		break;
 	case SM_COPY:
 		browser_window_key_press(gw->bw, NS_KEY_COPY_SELECTION);
+		if (selmenu.copy_only) {
+			/* as the webOS browser: copied, and the selection
+			 * goes */
+			selmenu.copy_only = false;
+			selh_clear(true);
+		}
+		webos_js_call("selectionCopied", "");
 		break;
 	case SM_PASTE:
 		if (webos_is_hybrid()) {
@@ -1552,7 +1875,7 @@ static void selmenu_show(struct gui_window *gw, int fx, int fy)
 	selmenu.y = fy;
 
 	if (selmenu.url) {
-		want[SM_CUT] = false;
+		want[SM_CUT] = selmenu.url_sel;
 		want[SM_COPY] = true;
 		want[SM_PASTE] = true;
 		want[SM_SELECT_ALL] = false;
@@ -1560,10 +1883,17 @@ static void selmenu_show(struct gui_window *gw, int fx, int fy)
 	} else {
 		want[SM_CUT] = (ef & BW_EDITOR_CAN_CUT) != 0;
 		want[SM_COPY] = (ef & BW_EDITOR_CAN_COPY) != 0;
+		if (selmenu.copy_only) {
+			want[SM_CUT] = false;
+			want[SM_PASTE] = false;
+			want[SM_SELECT_ALL] = false;
+			want[SM_COPY_LINK] = false;
+		}
 		want[SM_PASTE] = selmenu.editable &&
-			(ef & BW_EDITOR_CAN_PASTE) != 0;
-		want[SM_SELECT_ALL] = true;
-		want[SM_COPY_LINK] = selmenu.link != NULL;
+			(ef & BW_EDITOR_CAN_PASTE) != 0 && !selmenu.copy_only;
+		want[SM_SELECT_ALL] = !selmenu.copy_only;
+		want[SM_COPY_LINK] = selmenu.link != NULL &&
+			!selmenu.copy_only;
 	}
 	for (i = 0; i < SM_COUNT; i++)
 		if (want[i])
@@ -1637,6 +1967,28 @@ static void selmenu_show(struct gui_window *gw, int fx, int fy)
 	selmenu_mapped = true;
 }
 
+/* Copy for the page text selected with arrows, over the selection */
+static void selh_menu(struct gui_window *gw)
+{
+	int x, y;
+
+	if (!selh.on || !selh_ends(gw))
+		return;
+	/* above the selection's first line, clear of the text and the
+	 * arrows (below the last line's arrow near the top) */
+	x = (selh.py[1] != selh.py[0]) ? selh.px[0] :
+		(selh.px[0] + selh.px[1]) / 2;
+	/* the card centres the bar (40 px high) on x, its top at y */
+	y = selh.py[0] - 50;
+	if (y < 4)
+		y = selh.py[1] + selh.ph[1] + SELH_H + 8;
+	selmenu_forget_link();
+	selmenu.editable = false;
+	selmenu.url = false;
+	selmenu.copy_only = true;
+	selmenu_show(gw, x, y);
+}
+
 /*
  * Tap and hold in the address bar offers Copy / Paste.
  */
@@ -1657,9 +2009,11 @@ static void url_longpress(void *p)
 	by = fbtk_get_absy(gw->browser);
 	selmenu_forget_link();
 	selmenu.editable = false;
+	selmenu.copy_only = false;
 	selmenu.url = true;
+	selmenu.url_sel = false;
 	selmenu_show(gw, fbtk_get_absx(gw->url) + url_lp_x - bx,
-		     WEBOS_PILL_Y + WEBOS_PILL_H / 2 - by);
+		     WEBOS_TOOLBAR_HEIGHT + 4 - by);
 }
 
 static int webos_url_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
@@ -1668,6 +2022,9 @@ static int webos_url_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 	if (cbi->event->type == NSFB_EVENT_KEY_DOWN) {
 		selmenu_hide();
+		if (selh.on)
+			/* the page's selection goes */
+			selh_clear(true);
 		url_lp_gw = gw;
 		url_lp_x = cbi->x;
 		url_lp_fired = false;
@@ -1679,7 +2036,24 @@ static int webos_url_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 			return 1;
 		}
 	}
-	return url_text_click(widget, cbi);
+	url_text_click(widget, cbi);
+	if (fbtk_text_dragging(widget)) {
+		/* an arrow, not a hold */
+		framebuffer_schedule(-1, url_longpress, NULL);
+	} else if (fbtk_text_take_menu(widget)) {
+		/* the selection got arrows: Cut / Copy / Paste */
+		int bx = fbtk_get_absx(gw->browser);
+		int by = fbtk_get_absy(gw->browser);
+		framebuffer_schedule(-1, url_longpress, NULL);
+		selmenu_forget_link();
+		selmenu.editable = false;
+		selmenu.copy_only = false;
+		selmenu.url = true;
+		selmenu.url_sel = true;
+		selmenu_show(gw, fbtk_get_absx(gw->url) + cbi->x - bx,
+			     WEBOS_TOOLBAR_HEIGHT + 4 - by);
+	}
+	return 1;
 }
 
 /*
@@ -1850,6 +2224,7 @@ static void touch_longpress(void *p)
 	selmenu_hide();
 	selmenu_forget_link();
 	selmenu.url = false;
+	selmenu.copy_only = false;
 	memset(&feat, 0, sizeof(feat));
 	browser_window_get_features(gw->bw, x, y, &feat);
 	selmenu.editable = (feat.form_features == CTX_FORM_TEXT);
@@ -1907,6 +2282,7 @@ static struct {
 	float cx, cy;               /* current midpoint */
 	float s0;                   /* starting scale */
 	float smin;                 /* smallest: the page fits the width */
+	float sfit;                 /* the scale the page fits the width at */
 	float ratio;                /* current zoom relative to s0 */
 	uint32_t *snap;             /* page area at the start */
 	int w, h;
@@ -2036,6 +2412,7 @@ static void pinch_start(int f2x, int f2y)
 		if (browser_window_get_extents(gw->bw, false, &cw, &ch) ==
 		    NSERROR_OK && cw > pinch.w)
 			pinch.smin = (float)pinch.w / cw;
+		pinch.sfit = pinch.smin;
 		if (pinch.smin < PINCH_MIN)
 			pinch.smin = PINCH_MIN;
 		if (pinch.smin > pinch.s0)
@@ -2075,7 +2452,11 @@ static void pinch_end(bool finger2_up)
 	free(pinch.snap);
 	pinch.snap = NULL;
 
-	if (fabsf(s1 - 1.0f) < 0.06f)
+	/* close to the page fitting the width (or to 100%): snap to it,
+	 * as a near miss leaves a sliver of sideways scrolling */
+	if (fabsf(s1 - pinch.sfit) < 0.10f * pinch.sfit)
+		s1 = pinch.sfit;
+	else if (fabsf(s1 - 1.0f) < 0.10f)
 		s1 = 1.0f;
 
 	/* document point under the starting midpoint */
@@ -2157,6 +2538,23 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 				card_menu_open = false;
 				webos_js_call("closeMenus", "");
 			}
+			{
+				/* a finger on a selection arrow drags it */
+				int end = selh_hit(gw, cbi->x, cbi->y);
+				if (end >= 0) {
+					touch.state = TOUCH_HANDLE;
+					touch.gw = gw;
+					touch.widget = widget;
+					selh.drag = end;
+					selh.gdx = cbi->x - selh.px[end];
+					selh.gdy = cbi->y - (selh.py[end] +
+						selh.ph[end] / 2);
+					if (!touch.grabbed)
+						touch.grabbed =
+						    fbtk_tgrab_pointer(widget);
+					return 1;
+				}
+			}
 			touch.state = TOUCH_DOWN;
 			touch.gw = gw;
 			touch.widget = widget;
@@ -2178,6 +2576,13 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		framebuffer_schedule(-1, touch_longpress, NULL);
 		switch (touch.state) {
 		case TOUCH_DOWN:
+			if (selh.on && selh.gw == gw) {
+				/* a tap away from a selection ends it */
+				touch_release_grab();
+				touch.state = TOUCH_NONE;
+				selh_clear(true);
+				return 1;
+			}
 			/* a tap: press now, the click follows below */
 			webos_note_activation();
 			touch_release_grab();
@@ -2202,6 +2607,7 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 				    (touch.vx * touch.vx +
 				     touch.vy * touch.vy) > 0.01f) {
 					touch.kinetic = true;
+					touch.kinetic_start = true;
 					framebuffer_schedule(KINETIC_TICK,
 						touch_kinetic_step, NULL);
 				}
@@ -2224,17 +2630,27 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 				selmenu_show(gw, cbi->x, cbi->y);
 			} else if (browser_window_get_editor_flags(gw->bw) &
 				   BW_EDITOR_CAN_COPY) {
-				/* page text: copied when the finger lifts,
-				 * as the stock browser ("Selection Copied") */
-				browser_window_key_press(gw->bw,
-						NS_KEY_COPY_SELECTION);
-				webos_js_call("selectionCopied", "");
+				/* page text: arrows at its ends to change it,
+				 * and Copy, as the webOS browser */
+				selh.gw = gw;
+				selh.on = true;
+				selh.drag = -1;
+				fbtk_request_redraw(gw->browser);
+				selh_menu(gw);
 			}
 			return 1;
 
 		case TOUCH_HELD:
 			touch_release_grab();
 			touch.state = TOUCH_NONE;
+			return 1;
+
+		case TOUCH_HANDLE:
+			/* an arrow let go: Copy comes back */
+			touch_release_grab();
+			touch.state = TOUCH_NONE;
+			selh.drag = -1;
+			selh_menu(gw);
 			return 1;
 
 		case TOUCH_PINCH:
@@ -2395,6 +2811,10 @@ fb_browser_window_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	int y = cbi->y + bwidget->scrolly;
 
 #ifdef __webos__
+	if (touch.state == TOUCH_HANDLE) {
+		selh_move(gw, cbi->x, cbi->y);
+		return 0;
+	}
 	if (touch.state == TOUCH_PINCH) {
 		if (pinch.active) {
 			pinch.f1x = cbi->x;
@@ -2794,6 +3214,309 @@ fb_scroll_callback(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	return 0;
 }
 
+#ifdef __webos__
+#include <ctype.h>
+#include <strings.h>
+
+/*
+ * Address bar history: as the address is typed, the rest of a site visited
+ * before is filled in, selected (typing goes on over it, Enter takes it),
+ * and the card lists the pages from history that match.  A word that is no
+ * address ("wi") goes, on Enter, to the site from history it begins a name
+ * of (en.wikipedia.org), else it is searched for.
+ */
+#define UH_MAX 6
+
+struct uh_cand {
+	char *disp;		/* the address without scheme and "www." */
+	char *url;
+	char *title;
+	int kind;		/* 3 address prefix, 2 host label, 1 title word */
+	unsigned visits;
+	time_t last;
+};
+
+static struct {
+	char typed[256];	/* lower case, scheme and "www." stripped */
+	size_t tl;
+	struct uh_cand c[UH_MAX];
+	int n;
+	/* the best site the typed text is the start of (inline) */
+	char host[256];
+	unsigned host_visits;
+	/* the best site a word begins a name part of (Enter) */
+	char label_site[300];
+	unsigned label_visits;
+} uh;
+
+static struct gui_window *uh_gw;
+static bool uh_no_inline;	/* the last key deleted: no completion */
+
+static const char *uh_strip(const char *s)
+{
+	if (strncasecmp(s, "https://", 8) == 0)
+		s += 8;
+	else if (strncasecmp(s, "http://", 7) == 0)
+		s += 7;
+	if (strncasecmp(s, "www.", 4) == 0)
+		s += 4;
+	return s;
+}
+
+static bool uh_better(const struct uh_cand *a, int kind, unsigned visits,
+		time_t last, size_t dl)
+{
+	if (kind != a->kind)
+		return kind > a->kind;
+	if (visits != a->visits)
+		return visits > a->visits;
+	if (dl != strlen(a->disp))
+		return dl < strlen(a->disp);
+	return last > a->last;
+}
+
+static bool uh_entry(nsurl *url, const struct url_data *d)
+{
+	const char *full, *disp, *p;
+	lwc_string *hs;
+	char host[256];
+	size_t dl, hl;
+	int kind = 0, i, at;
+
+	if (d->visits == 0)
+		return true;
+	full = nsurl_access(url);
+	if (strncmp(full, "http://", 7) != 0 &&
+	    strncmp(full, "https://", 8) != 0)
+		return true;
+	disp = uh_strip(full);
+	dl = strlen(disp);
+	hs = nsurl_get_component(url, NSURL_HOST);
+	if (hs == NULL)
+		return true;
+	hl = lwc_string_length(hs);
+	if (hl >= sizeof host)
+		hl = sizeof host - 1;
+	memcpy(host, lwc_string_data(hs), hl);
+	host[hl] = '\0';
+	lwc_string_unref(hs);
+	p = uh_strip(host);
+
+	if (strncasecmp(disp, uh.typed, uh.tl) == 0) {
+		kind = 3;
+		/* the site, when what is typed is still within its name */
+		if (uh.tl <= strlen(p) &&
+		    strncasecmp(p, uh.typed, uh.tl) == 0) {
+			unsigned v = d->visits;
+			if (strcasecmp(uh.host, p) == 0) {
+				uh.host_visits += v;
+			} else if (v > uh.host_visits) {
+				snprintf(uh.host, sizeof uh.host, "%s", p);
+				uh.host_visits = v;
+			}
+		}
+	} else if (strchr(uh.typed, '.') == NULL &&
+		   strchr(uh.typed, '/') == NULL) {
+		/* the start of a later part of the host name */
+		for (i = 0; host[i] != '\0'; i++) {
+			if (host[i] == '.' &&
+			    strncasecmp(host + i + 1, uh.typed, uh.tl) == 0)
+				break;
+		}
+		if (host[i] != '\0') {
+			kind = 2;
+			if (d->visits > uh.label_visits) {
+				snprintf(uh.label_site, sizeof uh.label_site,
+					 "%.*s%s/", (int)(strstr(full, "://") -
+					 full + 3), full, host);
+				uh.label_visits = d->visits;
+			}
+		} else if (uh.tl >= 3 && d->title != NULL) {
+			/* a word of the page's title */
+			const char *t = d->title;
+			while (*t) {
+				if ((t == d->title || !isalnum((unsigned char)t[-1])) &&
+				    strncasecmp(t, uh.typed, uh.tl) == 0) {
+					kind = 1;
+					break;
+				}
+				t++;
+			}
+		}
+	}
+	if (kind == 0)
+		return true;
+
+	/* keep the best UH_MAX, no address twice */
+	for (i = 0; i < uh.n; i++)
+		if (strcmp(uh.c[i].disp, disp) == 0)
+			return true;
+	at = uh.n;
+	if (uh.n == UH_MAX) {
+		/* replace the worst, if this is better */
+		int w = 0;
+		for (i = 1; i < uh.n; i++)
+			if (uh_better(&uh.c[w], uh.c[i].kind, uh.c[i].visits,
+				      uh.c[i].last, strlen(uh.c[i].disp)))
+				w = i;
+		if (!uh_better(&uh.c[w], kind, d->visits, d->last_visit, dl))
+			return true;
+		free(uh.c[w].disp);
+		free(uh.c[w].url);
+		free(uh.c[w].title);
+		at = w;
+	} else {
+		uh.n++;
+	}
+	uh.c[at].disp = strdup(disp);
+	uh.c[at].url = strdup(full);
+	uh.c[at].title = strdup(d->title != NULL ? d->title : "");
+	uh.c[at].kind = kind;
+	uh.c[at].visits = d->visits;
+	uh.c[at].last = d->last_visit;
+	if (uh.c[at].disp == NULL || uh.c[at].url == NULL ||
+	    uh.c[at].title == NULL) {
+		free(uh.c[at].disp);
+		free(uh.c[at].url);
+		free(uh.c[at].title);
+		uh.c[at] = uh.c[--uh.n];
+	}
+	return true;
+}
+
+static void uh_reset(void)
+{
+	int i;
+	for (i = 0; i < uh.n; i++) {
+		free(uh.c[i].disp);
+		free(uh.c[i].url);
+		free(uh.c[i].title);
+	}
+	memset(&uh, 0, sizeof uh);
+}
+
+/* look text up in history; false if there is nothing to look up */
+static bool uh_match(const char *text)
+{
+	const char *t;
+	size_t i;
+
+	uh_reset();
+	while (*text == ' ')
+		text++;
+	t = uh_strip(text);
+	uh.tl = strlen(t);
+	if (uh.tl == 0 || uh.tl >= sizeof uh.typed || strchr(t, ' ') != NULL)
+		return false;
+	for (i = 0; i <= uh.tl; i++)
+		uh.typed[i] = tolower((unsigned char)t[i]);
+	urldb_iterate_entries(uh_entry);
+	return true;
+}
+
+static int uh_cmp(const void *a, const void *b)
+{
+	const struct uh_cand *x = a, *y = b;
+	if (uh_better(x, y->kind, y->visits, y->last, strlen(y->disp)))
+		return 1;
+	if (uh_better(y, x->kind, x->visits, x->last, strlen(x->disp)))
+		return -1;
+	return 0;
+}
+
+static void uh_close_list(void)
+{
+	if (uh_list_open) {
+		uh_list_open = false;
+		webos_js_call("urlSuggest", "");
+	}
+}
+
+/* after typing in the address bar settles: complete it and list matches */
+static void uh_update(void *p)
+{
+	struct gui_window *gw = uh_gw;
+	const char *text;
+	char json[4096];
+	size_t n;
+	int i, px0, px1;
+
+	(void)p;
+	if (gw == NULL || gw->url == NULL)
+		return;
+	if (!fbtk_text_typing_at_end(gw->url) ||
+	    (text = fbtk_get_text(gw->url)) == NULL ||
+	    !uh_match(text)) {
+		uh_close_list();
+		return;
+	}
+	if (!uh_no_inline && uh.host[0] != '\0' &&
+	    strlen(uh.host) > uh.tl) {
+		/* what was typed, then the rest of the site's name */
+		char full[600];
+		snprintf(full, sizeof full, "%s%s", text, uh.host + uh.tl);
+		fbtk_text_complete(gw->url, full, strlen(text));
+	}
+	if (uh.n == 0) {
+		uh_close_list();
+		return;
+	}
+	qsort(uh.c, uh.n, sizeof uh.c[0], uh_cmp);
+	webos_chrome_pill(&px0, &px1);
+	n = snprintf(json, sizeof json, "{\"x\":%d,\"w\":%d,\"y\":%d,\"items\":[",
+		     px0, px1 - px0, WEBOS_TOOLBAR_HEIGHT);
+	for (i = 0; i < uh.n && n + 1200 < sizeof json; i++) {
+		char t[512], u[700];
+		t[0] = u[0] = '\0';
+		ctx_json_esc(t, sizeof t, uh.c[i].title);
+		ctx_json_esc(u, sizeof u, uh.c[i].url);
+		n += snprintf(json + n, sizeof json - n,
+			      "%s{\"t\":\"%s\",\"u\":\"%s\"}", i ? "," : "",
+			      t, u);
+	}
+	snprintf(json + n, sizeof json - n, "]}");
+	uh_list_open = true;
+	webos_js_call("urlSuggest", json);
+}
+
+/* a key in the address bar */
+static fbtk_callback url_text_input;
+static int webos_url_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+{
+	int r, k;
+
+	r = url_text_input(widget, cbi);
+	if (cbi->event == NULL || cbi->event->type != NSFB_EVENT_KEY_DOWN)
+		return r;
+	k = cbi->event->value.keycode;
+	if (k == NSFB_KEY_RETURN) {
+		framebuffer_schedule(-1, uh_update, NULL);
+		uh_close_list();
+		return r;
+	}
+	if (k == NSFB_KEY_LSHIFT || k == NSFB_KEY_RSHIFT ||
+	    k == NSFB_KEY_LCTRL || k == NSFB_KEY_RCTRL)
+		return r;
+	uh_gw = cbi->context;
+	uh_no_inline = (k == NSFB_KEY_BACKSPACE || k == NSFB_KEY_DELETE);
+	framebuffer_schedule(120, uh_update, NULL);
+	return r;
+}
+
+/* Enter on a word that is no address: the site from history it starts a
+ * name part of, or NULL */
+static char *uh_resolve_word(const char *text)
+{
+	char *r = NULL;
+	if (!uh_match(text))
+		return NULL;
+	if (uh.label_site[0] != '\0')
+		r = strdup(uh.label_site);
+	uh_reset();
+	return r;
+}
+#endif
+
 static int
 fb_url_enter(void *pw, char *text)
 {
@@ -2808,13 +3531,22 @@ fb_url_enter(void *pw, char *text)
 		const char *t = text;
 		while (*t == ' ')
 			t++;
+		char *site = NULL;
+		uh_close_list();
 		if (strchr(t, ' ') != NULL ||
 		    (strchr(t, '.') == NULL && strchr(t, ':') == NULL &&
 		     strncmp(t, "localhost", 9) != 0)) {
-			/* words, not an address */
+			/* words, not an address: a site visited before whose
+			 * name it begins, else a search */
 			flags = SEARCH_WEB_OMNI_SEARCHONLY;
+			site = uh_resolve_word(t);
 		}
-		error = search_web_omni(t, flags, &url);
+		if (site != NULL) {
+			error = nsurl_create(site, &url);
+			free(site);
+		} else {
+			error = search_web_omni(t, flags, &url);
+		}
 	}
 #else
 	error = nsurl_create(text, &url);
@@ -3360,12 +4092,14 @@ create_webos_toolbar(struct gui_window *gw)
 
 	gw->url = fbtk_create_writable_text(toolbar,
 			px0 + 16, WEBOS_PILL_Y,
-			rx - px0 - 16, WEBOS_PILL_H,
+			rx - px0 - 16, WEBOS_URL_H,
 			FBTK_CHROME_BG, 0xFFCCCCCC,
 			false, fb_url_enter, gw->bw);
 	fbtk_set_handler(gw->url, FBTK_CBT_POINTERENTER, fb_url_move, gw->bw);
 	url_text_click = fbtk_set_handler(gw->url, FBTK_CBT_CLICK,
 					  webos_url_click, gw);
+	url_text_input = fbtk_set_handler(gw->url, FBTK_CBT_INPUT,
+					  webos_url_input, gw);
 
 	fbtk_set_mapping(toolbar, true);
 
@@ -3402,7 +4136,7 @@ static void webos_relayout_window(struct gui_window *gw, int width, int height)
 					lock_image.width, WEBOS_PILL_H);
 		if (gw->url != NULL) {
 			fbtk_set_pos_and_size(gw->url, px0 + 16, WEBOS_PILL_Y,
-					rx - px0 - 16, WEBOS_PILL_H);
+					rx - px0 - 16, WEBOS_URL_H);
 			t = fbtk_get_text(gw->url);
 			webos_update_lock(gw, t != NULL ? t : "");
 		}
@@ -3428,7 +4162,7 @@ webos_update_lock(struct gui_window *gw, const char *url)
 	x = secure ? px0 + 10 + lock_image.width : px0 + 16;
 	fbtk_set_mapping(gw->lock, secure);
 	fbtk_set_pos_and_size(gw->url, x, WEBOS_PILL_Y,
-			fbtk_get_absx(gw->reload) - x, WEBOS_PILL_H);
+			fbtk_get_absx(gw->reload) - x, WEBOS_URL_H);
 	fbtk_request_redraw(gw->toolbar);
 }
 #endif

@@ -1741,12 +1741,92 @@ css_error node_is_visited(void *pw, void *node, bool *match)
  *
  * \post \a match will contain true if the node matches and false otherwise.
  */
+/* touch hover: each document's hovered element and its ancestors */
+#define NSCSS_HOVER_SLOTS 8
+#define NSCSS_HOVER_DEPTH 48
+static struct nscss_hover_slot {
+	const void *owner;
+	dom_node *chain[NSCSS_HOVER_DEPTH];
+	unsigned int n;
+} nscss_hover_slots[NSCSS_HOVER_SLOTS];
+static unsigned int nscss_hover_used;
+
+/* exported interface documented in css/select.h */
+void nscss_hover_set(const void *owner, dom_node *node)
+{
+	struct nscss_hover_slot *slot = NULL, *free_slot = NULL;
+	unsigned int i;
+
+	for (i = 0; i < NSCSS_HOVER_SLOTS; i++) {
+		if (nscss_hover_slots[i].owner == owner)
+			slot = &nscss_hover_slots[i];
+		else if (nscss_hover_slots[i].owner == NULL && free_slot == NULL)
+			free_slot = &nscss_hover_slots[i];
+	}
+	if (slot != NULL) {
+		for (i = 0; i < slot->n; i++)
+			dom_node_unref(slot->chain[i]);
+		slot->n = 0;
+		if (node == NULL) {
+			slot->owner = NULL;
+			nscss_hover_used--;
+			return;
+		}
+	} else {
+		if (node == NULL || free_slot == NULL)
+			return;
+		slot = free_slot;
+		slot->owner = owner;
+		slot->n = 0;
+		nscss_hover_used++;
+	}
+	dom_node_ref(node);
+	while (node != NULL && slot->n < NSCSS_HOVER_DEPTH) {
+		dom_node *parent = NULL;
+		dom_node_type type;
+		if (dom_node_get_node_type(node, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE) {
+			slot->chain[slot->n++] = node;	/* keeps the ref */
+		} else {
+			dom_node_unref(node);
+		}
+		if (dom_node_get_parent_node(node, &parent) != DOM_NO_ERR)
+			parent = NULL;
+		node = parent;
+	}
+	if (node != NULL)
+		dom_node_unref(node);
+}
+
+/* exported interface documented in css/select.h */
+bool nscss_hover_contains(const void *owner, dom_node *node)
+{
+	unsigned int i, j;
+	for (i = 0; i < NSCSS_HOVER_SLOTS; i++) {
+		if (nscss_hover_slots[i].owner != owner)
+			continue;
+		for (j = 0; j < nscss_hover_slots[i].n; j++)
+			if (nscss_hover_slots[i].chain[j] == node)
+				return true;
+	}
+	return false;
+}
+
 css_error node_is_hover(void *pw, void *node, bool *match)
 {
-	/** \todo Support hovering */
+	unsigned int i, j;
 
 	*match = false;
-
+	if (nscss_hover_used == 0)
+		return CSS_OK;
+	/* a touch screen has no pointer: the element last tapped (and its
+	 * ancestors) are hovered, as in mobile browsers */
+	for (i = 0; i < NSCSS_HOVER_SLOTS; i++)
+		for (j = 0; j < nscss_hover_slots[i].n; j++)
+			if (nscss_hover_slots[i].chain[j] == node) {
+				*match = true;
+				return CSS_OK;
+			}
 	return CSS_OK;
 }
 

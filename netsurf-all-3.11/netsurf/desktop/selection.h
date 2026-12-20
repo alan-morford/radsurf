@@ -179,6 +179,11 @@ char *selection_get_copy(struct selection *s);
  * \param  end_idx    receives the end index (in bytes)
  * \return true iff part of the given box lies within the selection
  */
+#ifdef __webos__
+/** the selected range of the text representation, if any */
+bool selection_get_range(const struct selection *s, unsigned *start, unsigned *end);
+#endif
+
 bool selection_highlighted(const struct selection *s, unsigned start, unsigned end, unsigned *start_idx, unsigned *end_idx);
 
 bool

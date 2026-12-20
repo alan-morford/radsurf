@@ -92,8 +92,12 @@ typedef enum {
 	DEFINITE_H  = 1 << 14,	/* height set by its flex container (stretched
 				 * or flexed): percentages of it resolve
 				 * (CSS Flexbox 9.8) */
-	IS_CONTENTS = 1 << 13	/* display: contents: not in the tree; only
+	IS_CONTENTS = 1 << 13,	/* display: contents: not in the tree; only
 				 * passes its style on to its children */
+	HOIST_Z_DONE = 1 << 15,	/* hoist_z is computed */
+	FLOAT_IN_LAYER = 1 << 16 /* float painted by a positioned box between
+				  * it and its float_container (in that box's
+				  * layer_floats), not by the container */
 } box_flags;
 
 
@@ -190,6 +194,11 @@ struct box {
 	 */
 	box_flags flags;
 
+	/** for a box without a stacking context of its own: the highest
+	 * positive z-index among its descendants, painted with its parent's
+	 * stacking context (valid with HOIST_Z_DONE) */
+	short hoist_z;
+
 	/**
 	 * DOM node that generated this box or NULL
 	 */
@@ -264,6 +273,16 @@ struct box {
 	 * If box is a float, points to box's containing block
 	 */
 	struct box *float_container;
+
+	/**
+	 * Floats inside this positioned box whose float_container is outside
+	 * it: painted with this box (after its in-flow content), not by the
+	 * container, which paints before this box and would be covered.
+	 */
+	struct box *layer_floats;
+
+	/** Next in the layer_floats list. */
+	struct box *next_layer_float;
 
 	/**
 	 * Level below which subsequent floats must be cleared.  This
