@@ -552,8 +552,26 @@ html_forms_get_control_for_node(struct form *forms, dom_node *node)
 	/* Step one, see if we already have a control */
 	for (f = forms; f != NULL; f = f->prev) {
 		for (ctl = f->controls; ctl != NULL; ctl = ctl->next) {
-			if (ctl->node == node)
-				return ctl;
+			if (ctl->node != node)
+				continue;
+			if (ctl->type == GADGET_PASSWORD ||
+			    ctl->type == GADGET_TEXTBOX) {
+				/* a script switched type="password" on or
+				 * off ("show password"): follow it (the text
+				 * widget is remade to match) */
+				dom_string *t = NULL;
+				bool pw = false;
+				if (dom_element_get_attribute(node,
+						corestring_dom_type, &t) ==
+				    DOM_NO_ERR && t != NULL) {
+					pw = dom_string_caseless_lwc_isequal(t,
+						corestring_lwc_password);
+					dom_string_unref(t);
+				}
+				ctl->type = pw ? GADGET_PASSWORD :
+						GADGET_TEXTBOX;
+			}
+			return ctl;
 		}
 	}
 
@@ -584,6 +602,25 @@ html_forms_get_control_for_node(struct form *forms, dom_node *node)
 	/* If all else fails, fake gadget time */
 	if (ctl == NULL)
 		ctl = invent_fake_gadget(node);
+
+	/* in no form we know (none, or one a script made): keep it on the
+	 * orphan list, the oldest entry of the list of forms */
+	if (ctl != NULL && ctl->form == NULL && forms != NULL) {
+		f = forms;
+		while (f->prev != NULL)
+			f = f->prev;
+		if (f->orphans) {
+			ctl->orphan_of = f;
+			dom_node_ref(node);
+			ctl->prev = f->last_control;
+			ctl->next = NULL;
+			if (f->last_control != NULL)
+				f->last_control->next = ctl;
+			else
+				f->controls = ctl;
+			f->last_control = ctl;
+		}
+	}
 
 	if (ds_name != NULL)
 		dom_string_unref(ds_name);

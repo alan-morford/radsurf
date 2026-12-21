@@ -152,6 +152,19 @@ bool fire_dom_keyboard_event(dom_string *type, dom_node *target,
 		case NS_KEY_ESCAPE:
 			dom_key = dom_string_ref(corestring_dom_Escape);
 			break;
+		case NS_KEY_CR:
+		case NS_KEY_NL:
+			dom_key = dom_string_ref(corestring_dom_Enter);
+			break;
+		case NS_KEY_DELETE_LEFT:
+			dom_key = dom_string_ref(corestring_dom_Backspace);
+			break;
+		case NS_KEY_TAB:
+			dom_key = dom_string_ref(corestring_dom_Tab);
+			break;
+		case NS_KEY_DELETE_RIGHT:
+			dom_key = dom_string_ref(corestring_dom_Delete);
+			break;
 		case NS_KEY_LEFT:
 			dom_key = dom_string_ref(corestring_dom_ArrowLeft);
 			break;
@@ -188,7 +201,7 @@ bool fire_dom_keyboard_event(dom_string *type, dom_node *target,
 		exc = dom_string_create((const uint8_t *)utf8, strlen(utf8),
 				&dom_key);
 		if (exc != DOM_NO_ERR) {
-			return exc;
+			return true;
 		}
 	}
 
@@ -1525,6 +1538,22 @@ html_begin_conversion(html_content *htmlc)
 		}
 	}
 
+	/* controls in no known form are kept here (see forms.c) */
+	{
+		struct form *o = calloc(1, sizeof(*o));
+		if (o != NULL) {
+			o->orphans = true;
+			if (htmlc->forms == NULL) {
+				htmlc->forms = o;
+			} else {
+				for (f = htmlc->forms; f->prev != NULL;
+				     f = f->prev)
+					;
+				f->prev = o;
+			}
+		}
+	}
+
 	dom_node_unref(html);
 
 	if (htmlc->base.active == htmlc->webos_script_fetches) {
@@ -1797,6 +1826,7 @@ static void html_destroy(struct content *c)
 		dom_node_unref(html->hover_node);
 		html->hover_node = NULL;
 	}
+	html_webos_focus_free(html);
 	guit->misc->schedule(-1, html_webos_scroll_expire, html);
 	html_webos_scroll_clear(html);
 #endif

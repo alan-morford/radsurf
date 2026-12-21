@@ -78,7 +78,7 @@ extern volatile unsigned nsfb_webos_present_gate_ms;
 #define WEBOS_HANDLE_COLOUR 0xFFD96F1E /* 0xAABBGGRR: #1E6FD9 */
 /* address pill extent, and the three stock buttons right of it (share,
  * new card, bookmarks), as laid out in the webOS 3 browser */
-#define WEBOS_PILL_LEFT 117
+#define WEBOS_PILL_LEFT 165	/* after back, forward and home */
 #define WEBOS_PILL_RIGHT 167
 #define WEBOS_CHROME_BUTTON_W 50
 #define WEBOS_CHROME_BUTTONS_X 153	/* from the right edge */
@@ -146,6 +146,18 @@ void webos_user_options(void);
 /* provided by gui.c for the bridge */
 void webos_gui_navigate(const char *url);
 
+/** reload the Home page (and the data it loads), if it is showing */
+void webos_gui_reload_start(void);
+
+/** the Shift / Ctrl keys held now, as fbtk_modifier_type bits: widgets
+ * track them from their own key events, which miss a release when the
+ * focus moves while a key is held */
+int webos_key_mods(void);
+
+struct hlcache_handle;
+/** keep the site's favicon for the Home page (page: the page's url) */
+void webos_save_favicon(const char *page, struct hlcache_handle *icon);
+
 /** whether a tap at x,y is on back/forward (when usable), stop or reload */
 bool webos_gui_toolbar_nav_hit(int x, int y);
 void webos_gui_paste(const char *text);
@@ -163,6 +175,12 @@ void webos_gui_edit_menu(const char *key);
 
 /** a page finished loading: tell the app (history, share) */
 void webos_page_loaded(const char *url, const char *title);
+
+/**
+ * Tell the card that a bot check (Cloudflare's) is not letting this page
+ * through: it offers the link to open elsewhere (QR code, share).
+ */
+void webos_cf_blocked(const char *url, const char *title);
 
 /** which NetSurf card this process is: 0 for the first */
 extern int webos_instance;

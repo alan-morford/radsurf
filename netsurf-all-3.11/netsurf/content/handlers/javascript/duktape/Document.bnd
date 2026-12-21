@@ -422,10 +422,21 @@ setter Document::cookie()
 		/* At this point we need to get the given cookie string parsed
 		 * and inserted into the urldb
 		 */
-		bool ok = urldb_set_cookie(cookie_str, /* The cookie string to set */
+		/* urldb_set_cookie takes a Set-Cookie header line: it drops
+		 * the last two characters as the CRLF.  A script's string has
+		 * none (and may not carry line breaks into the header) */
+		size_t cl = strcspn(cookie_str, "\r\n");
+		char *line = malloc(cl + 3);
+		bool ok = false;
+		if (line != NULL) {
+			memcpy(line, cookie_str, cl);
+			memcpy(line + cl, "\r\n", 3);
+			ok = urldb_set_cookie(line, /* The cookie string to set */
 					   /* The location to set the cookie for */
 					   llcache_handle_get_url(htmlc->base.llcache),
 					   NULL); /* The referer, which we trust */
+			free(line);
+		}
 		if (!ok) {
 			NSLOG(netsurf, DEEPDEBUG, "unable to set cookie: %s", cookie_str);
 			/* However there's no useful way to signal that to JS */

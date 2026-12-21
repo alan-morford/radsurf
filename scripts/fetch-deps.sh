@@ -12,6 +12,7 @@ get https://github.com/google/brotli/archive/refs/tags/v1.1.0.tar.gz brotli-1.1.
 get https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz freetype-2.13.3.tar.xz
 get https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.5.0.tar.gz libwebp-1.5.0.tar.gz
 get https://curl.se/download/curl-8.11.1.tar.xz curl-8.11.1.tar.xz
+get https://github.com/nghttp2/nghttp2/releases/download/v1.64.0/nghttp2-1.64.0.tar.xz nghttp2-1.64.0.tar.xz
 get https://github.com/libexpat/libexpat/releases/download/R_2_6_4/expat-2.6.4.tar.xz expat-2.6.4.tar.xz
 get https://curl.se/ca/cacert.pem cacert.pem
 echo "deps fetched into $NSROOT/deps"

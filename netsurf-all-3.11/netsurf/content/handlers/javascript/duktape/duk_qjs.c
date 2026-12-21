@@ -48,6 +48,7 @@
 #define DQ_STACK_LIMIT (256 * 1024)
 
 extern duk_bool_t dukky_check_timeout(void *udata);
+extern void dukky_jobs_start(void *udata);
 
 struct dq_slot {
 	JSValue v;
@@ -1112,6 +1113,11 @@ static void dq_idle(struct dq_heap *h)
 		return;
 	}
 	h->depth++;
+	/* the jobs get a time budget of their own: the script that queued
+	 * them may have used up its own, or have been stopped at it, and
+	 * with its start time every job would be stopped at once */
+	if (JS_IsJobPending(h->rt))
+		dukky_jobs_start(h->mf.udata);
 	for (round = 0; round < 8; round++) {
 		while (JS_IsJobPending(h->rt) && guard++ < 10000) {
 			if (JS_ExecutePendingJob(h->rt, &jc) < 0) {
@@ -1246,15 +1252,24 @@ int duk_qjs_pcompile_cached(duk_context *ctx, const char *name,
 			    JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
 		free(buf);
 		if (!JS_IsException(r) && bc == NULL) {
+			/* kept without its source text: the functions it
+			 * supplies are the browser's own to the page, so
+			 * Function.prototype.toString gives them the native
+			 * form (ECMA-262 20.2.3.5), as for the engine's
+			 * built-ins; scripts checking for tampered APIs (bot
+			 * checks) reject JavaScript source there */
 			size_t n = 0;
 			uint8_t *w = JS_WriteObject(q, &n, r,
-						    JS_WRITE_OBJ_BYTECODE);
+						    JS_WRITE_OBJ_BYTECODE |
+						    JS_WRITE_OBJ_STRIP_SOURCE);
 			if (w != NULL) {
 				bc = malloc(n);
 				if (bc != NULL) {
 					memcpy(bc, w, n);
 					bclen = n;
 					bcsrc = src;
+					JS_FreeValue(q, r);
+					r = dq_read_bytecode(q, bc, bclen);
 				}
 				js_free(q, w);
 			}
@@ -1299,6 +1314,8 @@ void duk_qjs_mem_report(FILE *f)
 			(void *)h, h->root->top, h->npend, (long long)mu.malloc_size / 1024,
 			(long long)mu.obj_count, (long long)mu.str_size / 1024,
 			(long long)mu.js_func_count, mods / 1024);
+		if (access("/media/internal/.netsurf/memdump", F_OK) == 0)
+			JS_DumpMemoryUsage(f, &mu, h->rt);
 		total += mu.malloc_size;
 		n++;
 	}
@@ -1414,6 +1431,11 @@ duk_context *duk_qjs_create_heap(duk_alloc_function a, duk_realloc_function r,
 	h->mf.realloc_func = r;
 	h->mf.free_func = f;
 	h->mf.udata = udata;
+	{
+		extern int js_log_throws;
+		/* DEBUG switch: log every exception thrown (QJSTHROW) */
+		js_log_throws = access("/media/internal/.netsurf/logthrows", F_OK) == 0;
+	}
 	h->rt = JS_NewRuntime();
 	h->live_next = dq_live;
 	dq_live = h;
@@ -2526,8 +2548,54 @@ static duk_bool_t dq_get_atom(duk_context *ctx, duk_idx_t obj_idx, JSAtom a)
 	return !JS_IsUndefined(v);
 }
 
+/* A binding's C function gets the name of the property it is installed
+ * as, like the platform's functions in browsers ("fetch", "get
+ * userAgent"): Function.prototype.toString and .name show it */
+static void dq_name_fn(duk_context *ctx, JSValueConst f, JSAtom a,
+		const char *pre)
+{
+	JSContext *q = Q(ctx);
+	JSValue v;
+	const char *ks;
+	bool named = true;
+	char buf[96];
+
+	if (!JS_IsFunction(q, f))
+		return;
+	v = JS_GetProperty(q, f, ctx->h->a_cfn);
+	if (JS_IsUndefined(v) || JS_IsException(v)) {
+		if (JS_IsException(v))
+			JS_FreeValue(q, JS_GetException(q));
+		return;
+	}
+	JS_FreeValue(q, v);
+	v = JS_GetPropertyStr(q, f, "name");
+	if (JS_IsString(v)) {
+		const char *n = JS_ToCString(q, v);
+		named = n != NULL && n[0] != 0;
+		if (n) JS_FreeCString(q, n);
+	} else {
+		named = false;
+		if (JS_IsException(v))
+			JS_FreeValue(q, JS_GetException(q));
+	}
+	JS_FreeValue(q, v);
+	if (named)
+		return;
+	ks = JS_AtomToCString(q, a);
+	if (ks == NULL) {
+		JS_FreeValue(q, JS_GetException(q));
+		return;
+	}
+	snprintf(buf, sizeof buf, "%s%s", pre, ks);
+	JS_FreeCString(q, ks);
+	JS_DefinePropertyValueStr(q, f, "name", JS_NewString(q, buf),
+				  JS_PROP_CONFIGURABLE);
+}
+
 static void dq_put_atom(duk_context *ctx, JSValue o, JSAtom a, JSValue val)
 {
+	dq_name_fn(ctx, val, a, "");
 	dq_note_put(ctx, o, a, val);
 	dq_check_int(ctx, JS_SetProperty(Q(ctx), o, a, JS_DupValue(Q(ctx), val)));
 }
@@ -2703,6 +2771,12 @@ void duk_def_prop(duk_context *ctx, duk_idx_t obj_idx, duk_uint_t flags)
 	 * NetSurf declares but does not implement */
 	qf |= JS_PROP_HAS_CONFIGURABLE | JS_PROP_CONFIGURABLE;
 	a = JS_ValueToAtom(Q(ctx), ctx->s[k].v);
+	if (flags & DUK_DEFPROP_HAVE_VALUE)
+		dq_name_fn(ctx, val, a, "");
+	if (flags & DUK_DEFPROP_HAVE_GETTER)
+		dq_name_fn(ctx, get, a, "get ");
+	if (flags & DUK_DEFPROP_HAVE_SETTER)
+		dq_name_fn(ctx, set, a, "set ");
 	if (flags & DUK_DEFPROP_HAVE_VALUE)
 		dq_note_put(ctx, o, a, val);
 	i = JS_DefineProperty(Q(ctx), o, a, val, get, set, qf);

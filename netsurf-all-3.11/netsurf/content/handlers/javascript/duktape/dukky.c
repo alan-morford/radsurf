@@ -706,6 +706,8 @@ static void dukky_destroyheap(jsheap *heap)
 /* exported interface documented in js.h */
 void js_destroyheap(jsheap *heap)
 {
+	extern void nsweb_computed_cache_flush(void);
+	nsweb_computed_cache_flush();
 	heap->pending_destroy = true;
 	if (heap->live_threads == 0) {
 		dukky_destroyheap(heap);
@@ -1005,6 +1007,9 @@ volatile int dukky_page_hidden;
 
 #define HOT_BUDGET_MS 2000
 extern bool duk_qjs_stack_file(int idx, char *out, size_t outlen);
+/* DEBUG: nonzero while a test-harness script (inject "jsfile") runs: the
+ * page time limit does not apply to it */
+unsigned int dukky_debug_budget_ms = 0;
 duk_bool_t dukky_check_timeout(void *udata)
 {
 #define JS_EXEC_TIMEOUT_MS 15000 /* framework hydration (MLB) runs ~9 s in one task here */
@@ -1029,7 +1034,7 @@ duk_bool_t dukky_check_timeout(void *udata)
 			}
 		}
 	}
-	if (heap->exec_start_time != 0 && heap->n_hot > 0 &&
+	if (heap->exec_start_time != 0 && heap->n_hot > 0 && dukky_debug_budget_ms == 0 &&
 	    heap->exec_budget == 0 &&
 	    now > heap->exec_start_time + HOT_BUDGET_MS &&
 	    now - heap->hot_checked >= 100) {
@@ -1049,7 +1054,7 @@ duk_bool_t dukky_check_timeout(void *udata)
 			}
 		}
 	}
-	if (heap->exec_start_time != 0 &&
+	if (heap->exec_start_time != 0 && dukky_debug_budget_ms == 0 &&
 	    now > heap->exec_start_time + (heap->exec_budget != 0 ?
 			heap->exec_budget : JS_EXEC_TIMEOUT_MS)) {
 		char file[512];
@@ -1093,6 +1098,18 @@ static void dukky_dump_error(duk_context *ctx)
 	/* ..., errobj */
 }
 
+/* promise jobs run after a script returns (duk_qjs dq_idle): a fresh
+ * time budget for them */
+void dukky_jobs_start(void *udata);
+void dukky_jobs_start(void *udata)
+{
+	jsheap *heap = udata;
+	if (heap == NULL || heap->exec_start_time == 0)
+		return;
+	(void) nsu_getmonotonic_ms(&heap->exec_start_time);
+	heap->exec_budget = 0;
+}
+
 void dukky_reset_start_time(duk_context *ctx)
 {
 	duk_memory_functions funcs;
@@ -1101,6 +1118,13 @@ void dukky_reset_start_time(duk_context *ctx)
 	heap = funcs.udata;
 	(void) nsu_getmonotonic_ms(&heap->exec_start_time);
 	heap->exec_budget = 0;
+	{
+		/* a new task: getComputedStyle's cache is for one task */
+		extern unsigned int nsweb_task_serial;
+		extern void nsweb_computed_cache_flush(void);
+		nsweb_task_serial++;
+		nsweb_computed_cache_flush();
+	}
 	heap->timed_out = false;
 }
 
@@ -1341,7 +1365,12 @@ js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name)
 	/* NSLOG(dukky, DEEPDEBUG, "\n%s\n", txt); */
 
 	uint64_t jt0, jt1, jt2;
-	char *slow_key = slow_script_key(name);
+	/* inline code (named \001 + its page's URL): not a script URL to
+	 * remember as slow */
+	bool inline_code = name != NULL && name[0] == '\001';
+	if (inline_code)
+		name++;
+	char *slow_key = inline_code ? NULL : slow_script_key(name);
 	bool known_slow = false;
 	nsu_getmonotonic_ms(&jt0);
 	dukky_reset_start_time(CTX);
@@ -1640,10 +1669,15 @@ bool dukky_get_current_value_of_event_handler(duk_context *ctx,
 }
 
 static void dukky_generic_event_handler0(dom_event *evt, void *pw);
+static void dukky_generic_event_handler1(dom_event *evt, void *pw);
 
 /* deferred microtask checkpoint after parser-driven mutation events */
 static void dukky_drain_jobs(void *p)
 {
+	/* a new task: its own time budget (left alone, the start time was
+	 * that of the last script run, maybe minutes ago, and every promise
+	 * job drained here was stopped at once as over the time limit) */
+	dukky_reset_start_time((duk_context *)p);
 	duk_qjs_run_jobs((duk_context *)p);
 }
 
@@ -1668,13 +1702,28 @@ static void dukky_generic_event_handler(dom_event *evt, void *pw)
 		return;
 	}
 	duk_qjs_defer_jobs(ctx, 1);
-	dukky_generic_event_handler0(evt, pw);
+	dukky_generic_event_handler1(evt, pw);
 	duk_qjs_defer_jobs(ctx, -1);
 	if (duk_qjs_jobs_pending(ctx))
 		guit->misc->schedule(0, dukky_drain_jobs, duk_qjs_root(ctx));
 }
 
+
+/* window.event (HTML "current event"): the event being dispatched, for
+ * the duration of its listeners, nested dispatches included */
 static void dukky_generic_event_handler0(dom_event *evt, void *pw)
+{
+	duk_context *ctx = (duk_context *)pw;
+	duk_get_global_string(ctx, "__nsCurEvent");
+	/* ... prev */
+	dukky_push_event(ctx, evt);
+	duk_put_global_string(ctx, "__nsCurEvent");
+	dukky_generic_event_handler1(evt, pw);
+	/* ... prev */
+	duk_put_global_string(ctx, "__nsCurEvent");
+}
+
+static void dukky_generic_event_handler1(dom_event *evt, void *pw)
 {
 	duk_context *ctx = (duk_context *)pw;
 	dom_string *name;

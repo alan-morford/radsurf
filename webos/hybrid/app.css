@@ -1,4 +1,4 @@
-body { background: #fff; }
+body { background: #141416; }
 .netsurf-app { width: 100%; height: 100%; }
 .netsurf-prefs { background: url(images/background.png) #e5e5e5; }
 .netsurf-prefs-header { text-align: center; }
@@ -87,3 +87,24 @@ body { background: #fff; }
 .url-list-item:active { background: rgba(255, 255, 255, 0.2); }
 .url-list-title { color: #fff; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .url-list-url { color: #9cf; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* the bot check dialog's QR code */
+.netsurf-qr-box { text-align: center; padding: 0 0 8px 0; }
+.netsurf-qr { width: 240px; height: 240px; }
+.netsurf-qr-url { padding: 0 4px 14px 4px; text-align: center; font-size: 12px; color: #666; word-break: break-all; max-height: 48px; overflow: hidden; }
+/* the update offer: a dark panel like YouTube's (vitayt), RadSurf red */
+.rad-update { width: 620px; background: #212121 !important; border-radius: 24px; padding: 30px 36px 32px 36px;
+	-webkit-border-image: none !important; border: none !important; color: #f1f1f1; -webkit-box-sizing: border-box; }
+.rad-update-title { font-size: 30px; font-weight: bold; color: #f1f1f1; }
+.rad-update-sub { font-size: 19px; color: #aaa; padding-top: 6px; }
+.rad-update-heading { font-size: 21px; font-weight: bold; color: #f1f1f1; padding-top: 22px; padding-bottom: 6px; }
+.rad-update-notes { height: 214px; }
+.rad-update-notes-text { font-size: 19px; line-height: 23px; color: #f1f1f1; }
+.rad-note-h { font-weight: bold; padding-top: 4px; }
+.rad-note-li { padding-left: 1.1em; text-indent: -1.1em; }
+.rad-update-buttons { text-align: right; padding-top: 18px; }
+.rad-btn { display: inline-block; height: 54px; line-height: 54px; border-radius: 27px !important; padding: 0 30px;
+	margin: 0 0 0 16px; font-size: 21px; font-weight: bold; border: none !important; -webkit-border-image: none !important;
+	min-width: 0 !important; }
+.rad-btn-later { background: #3f3f3f !important; color: #f1f1f1 !important; }
+.rad-btn-update { background: #e60012 !important; color: #fff !important; padding: 0 34px; }
+.rad-btn.enyo-button-down { opacity: 0.8; }

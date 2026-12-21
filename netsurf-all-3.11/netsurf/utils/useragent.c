@@ -85,6 +85,28 @@ const char *
 user_agent_string(void)
 {
 #ifdef __webos__
+	/* a user-agent the user chose to send instead (test switch: the
+	 * file's first line; delete the file for the NetSurf one) */
+	static int ovr_loaded;
+	static char *ovr;
+	if (!ovr_loaded) {
+		FILE *f = fopen("/media/internal/.netsurf/ua-override", "r");
+		char b[512];
+		ovr_loaded = 1;
+		if (f != NULL) {
+			if (fgets(b, sizeof b, f) != NULL) {
+				size_t n = strcspn(b, "\r\n");
+				b[n] = 0;
+				if (n > 0)
+					ovr = strdup(b);
+			}
+			fclose(f);
+		}
+		if (ovr != NULL)
+			NSLOG(netsurf, INFO, "user agent override \"%s\"", ovr);
+	}
+	if (ovr != NULL)
+		return ovr;
 	if (nsoption_bool(webos_mobile_ua)) {
 		if (webos_mobile_ua == NULL) {
 			char b[128];

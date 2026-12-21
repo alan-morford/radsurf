@@ -72,6 +72,9 @@ struct image_input_coords {
 /** Form control. */
 struct form_control {
 	void *node;			/**< Corresponding DOM node */
+	/** a control in no known form is kept on this list (and holds a
+	 * reference to its node), so a layout rebuild finds it again */
+	struct form *orphan_of;
 	struct dom_string *node_value;  /**< The last value sync'd with the DOM */
 	bool syncing;                   /**< Set if a DOM sync is in-progress */
 	struct html_content *html;	/**< HTML content containing control */
@@ -127,6 +130,7 @@ typedef enum {
 /** HTML form. */
 struct form {
 	void *node;			/**< Corresponding DOM node */
+	bool orphans;			/**< not a form: the list of controls in none */
 
 	char *action;			/**< Absolute URL to submit to. */
 	char *target;			/**< Target to submit to. */
@@ -333,6 +337,14 @@ void form_radio_set(struct form_control *radio);
  * \param form The form to submit.
  * \param submit_button The control used to submit the form.
  */
+/**
+ * Fire the "submit" event at a form, as a user submission does (HTML
+ * "submit" algorithm, not form.submit()).
+ *
+ * \return false if a listener cancelled it
+ */
+bool form_submit_event(struct form *form);
+
 nserror form_submit(struct nsurl *page_url, struct browser_window *target,
 		struct form *form, struct form_control *submit_button);
 

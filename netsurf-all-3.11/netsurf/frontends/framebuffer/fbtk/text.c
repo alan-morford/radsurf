@@ -479,6 +479,17 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	int border;
 	bool caret_moved = false;
 
+#ifdef __webos__
+	/* a key typed: the keys held now (a release may have gone to
+	 * another widget) */
+	if (cbi->event != NULL && cbi->event->type == NSFB_EVENT_KEY_DOWN &&
+	    cbi->event->value.keycode != NSFB_KEY_LSHIFT &&
+	    cbi->event->value.keycode != NSFB_KEY_RSHIFT &&
+	    cbi->event->value.keycode != NSFB_KEY_LCTRL &&
+	    cbi->event->value.keycode != NSFB_KEY_RCTRL)
+		modifier = webos_key_mods();
+#endif
+
 	fb_text_font_style(widget, &fh, &border, &font_style);
 
 	if (cbi->event == NULL) {

@@ -212,6 +212,14 @@ bool textarea_drop_text(struct textarea *ta, const char *text,
 int textarea_get_text(struct textarea *ta, char *buf, unsigned int len);
 
 /**
+ * The flags a textarea was created with
+ *
+ * \param ta Text area
+ * \return its textarea_flags
+ */
+unsigned int textarea_get_flags(struct textarea *ta);
+
+/**
  * Set the hint shown while the text area is empty (the placeholder
  * attribute); NULL or len 0 removes it.
  */

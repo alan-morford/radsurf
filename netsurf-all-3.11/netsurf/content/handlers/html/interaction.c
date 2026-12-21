@@ -27,6 +27,8 @@
 #include <assert.h>
 #include <stdbool.h>
 #include <string.h>
+#include <ctype.h>
+#include <stdlib.h>
 
 #include <dom/dom.h>
 
@@ -692,6 +694,7 @@ static int hit_level(struct box *layer)
 		return -1;
 	if (css_computed_z_index(layer->style, &z) != CSS_Z_INDEX_SET)
 		z = 0;
+	z /= 1024;	/* libcss's fixed point */
 	if (z > 1000000) z = 1000000;
 	if (z < -1000000) z = -1000000;
 	return z < 0 ? z * 2 - 2 : z * 2;
@@ -1226,6 +1229,85 @@ link_mouse_action(html_content *html,
 }
 
 
+
+
+/* is n an element called name (case-insensitive)? */
+static bool summary_node_named(dom_node *n, const char *name)
+{
+	dom_string *nm = NULL;
+	bool is = false;
+	dom_node_type t;
+	if (dom_node_get_node_type(n, &t) != DOM_NO_ERR ||
+	    t != DOM_ELEMENT_NODE)
+		return false;
+	if (dom_node_get_node_name(n, &nm) == DOM_NO_ERR && nm != NULL) {
+		is = strcasecmp(dom_string_data(nm), name) == 0;
+		dom_string_unref(nm);
+	}
+	return is;
+}
+
+/**
+ * HTML activation behaviour of <summary>: a click on a details element's
+ * summary (not on interactive content inside it) toggles the details'
+ * open attribute and then fires "toggle" at the details.
+ */
+static void html_summary_activate(dom_node *node)
+{
+	static const char *stop[] = { "a", "button", "input", "select",
+		"textarea", "label", "details", NULL };
+	dom_node *n = dom_node_ref(node), *up;
+	while (n != NULL) {
+		int i;
+		for (i = 0; stop[i] != NULL; i++)
+			if (summary_node_named(n, stop[i]))
+				break;
+		if (stop[i] != NULL)
+			break;
+		if (summary_node_named(n, "summary")) {
+			dom_node *d = NULL, *c = NULL, *nx;
+			if (dom_node_get_parent_node(n, &d) == DOM_NO_ERR &&
+			    d != NULL && summary_node_named(d, "details")) {
+				/* only the first summary child counts */
+				dom_node_get_first_child(d, &c);
+				while (c != NULL && !summary_node_named(c, "summary")) {
+					nx = NULL;
+					dom_node_get_next_sibling(c, &nx);
+					dom_node_unref(c);
+					c = nx;
+				}
+				if (c == n) {
+					dom_string *open = NULL, *tog = NULL, *e = NULL;
+					bool has = false;
+					if (dom_string_create((const uint8_t *)"open", 4, &open) == DOM_NO_ERR &&
+					    dom_string_create((const uint8_t *)"toggle", 6, &tog) == DOM_NO_ERR &&
+					    dom_string_create((const uint8_t *)"", 0, &e) == DOM_NO_ERR) {
+						dom_element_has_attribute(d, open, &has);
+						if (has)
+							dom_element_remove_attribute(d, open);
+						else
+							dom_element_set_attribute(d, open, e);
+						fire_generic_dom_event(tog, d, false, false);
+					}
+					if (open) dom_string_unref(open);
+					if (tog) dom_string_unref(tog);
+					if (e) dom_string_unref(e);
+				}
+				if (c != NULL)
+					dom_node_unref(c);
+			}
+			if (d != NULL)
+				dom_node_unref(d);
+			break;
+		}
+		up = NULL;
+		dom_node_get_parent_node(n, &up);
+		dom_node_unref(n);
+		n = up;
+	}
+	if (n != NULL)
+		dom_node_unref(n);
+}
 
 /**
  * process mouse activity if it is not anything else
@@ -1942,7 +2024,20 @@ mouse_action_drag_none(html_content *html,
 
 	/* fire dom click event */
 	if (mouse & BROWSER_MOUSE_CLICK_1) {
-		fire_generic_dom_event(corestring_dom_click, mas.node, true, true);
+		/* a cancelled click skips the activation behaviour (link
+		 * follow, submit): SPA routers handle the link themselves */
+		if (!fire_generic_dom_event(corestring_dom_click, mas.node,
+				true, true)) {
+			if (mas.result.action == ACTION_GO ||
+			    mas.result.action == ACTION_JS ||
+			    mas.result.action == ACTION_SUBMIT)
+				mas.result.action = ACTION_NONE;
+		} else if (mas.node != NULL && mas.link.url == NULL &&
+			   mas.gadget.control == NULL &&
+			   (mas.result.action == ACTION_NONE ||
+			    mas.result.action == ACTION_NOSEND)) {
+			html_summary_activate(mas.node);
+		}
 	}
 
 	/* deferred actions that can cause this browser_window to be destroyed
@@ -1950,6 +2045,8 @@ mouse_action_drag_none(html_content *html,
 	 */
 	switch (mas.result.action) {
 	case ACTION_SUBMIT:
+		if (!form_submit_event(mas.gadget.control->form))
+			break;
 		res = form_submit(content_get_url(c),
 				  browser_window_find_target(bw,
 							     mas.gadget.target,
@@ -1974,9 +2071,28 @@ mouse_action_drag_none(html_content *html,
 	case ACTION_JS:
 		path = nsurl_get_component(mas.link.url, NSURL_PATH);
 		if (path != NULL) {
-			html_exec(c,
-				  lwc_string_data(path),
-				  lwc_string_length(path));
+			/* a javascript: URL's script is its percent-decoded
+			 * path (URL spec / HTML "navigate to a javascript:
+			 * URL"); the stored URL has spaces as %20 etc. */
+			const char *p = lwc_string_data(path);
+			size_t pl = lwc_string_length(path), i, o = 0;
+			char *src = malloc(pl + 1);
+			if (src != NULL) {
+				for (i = 0; i < pl; i++) {
+					if (p[i] == '%' && i + 2 < pl &&
+					    isxdigit((unsigned char)p[i + 1]) &&
+					    isxdigit((unsigned char)p[i + 2])) {
+						char h[3] = { p[i + 1], p[i + 2], 0 };
+						src[o++] = (char)strtol(h, NULL, 16);
+						i += 2;
+					} else {
+						src[o++] = p[i];
+					}
+				}
+				src[o] = 0;
+				html_exec(c, src, o);
+				free(src);
+			}
 			lwc_string_unref(path);
 		}
 		break;
@@ -2096,6 +2212,82 @@ bool html_keypress(struct content *c, uint32_t key)
 	 * `event.preventDefault()` then we won't handle the event when
 	 * we're not supposed to.
 	 */
+#ifdef __webos__
+	/* the key goes to the focused element (else the body), as
+	 * keydown, keypress for characters, the edit and its input event,
+	 * then keyup; a cancelled keydown or keypress stops the edit */
+	dom_node *ktarget = NULL;
+	bool printable = (key >= 0x20 && key < 0x7F) || key > 0x9F ||
+			key == NS_KEY_CR || key == NS_KEY_NL;
+	bool go = true;
+
+	nsu_getmonotonic_ms(&html->webos_key_ms);
+	html_webos_focus_flush(html);
+	if (html->webos_focus_node != NULL) {
+		ktarget = dom_node_ref(html->webos_focus_node);
+	} else if (html->layout != NULL && html->layout->node != NULL) {
+		ktarget = dom_node_ref(html->layout->node);
+		{
+			dom_html_element *body = NULL;
+			if (dom_html_document_get_body(html->document, &body) ==
+			    DOM_NO_ERR && body != NULL) {
+				dom_node_unref(ktarget);
+				ktarget = (dom_node *) body;
+			}
+		}
+	}
+	if (ktarget != NULL) {
+		go = fire_dom_keyboard_event(corestring_dom_keydown,
+				ktarget, true, true, key);
+		if (go && printable)
+			go = fire_dom_keyboard_event(corestring_dom_keypress,
+					ktarget, true, true, key);
+	}
+	if (!go) {
+		fire_dom_keyboard_event(corestring_dom_keyup, ktarget,
+				true, true, key);
+		dom_node_unref(ktarget);
+		return true;
+	}
+
+	switch (html->focus_type) {
+	case HTML_FOCUS_CONTENT:
+		if (ktarget != NULL)
+			dom_node_unref(ktarget);
+		return content_keypress(html->focus_owner.content->object, key);
+
+	case HTML_FOCUS_TEXTAREA:
+	{
+		struct form_control *g = html->focus_owner.textarea->gadget;
+		dom_node *gn = (g->node != NULL) ?
+				dom_node_ref((dom_node *) g->node) : NULL;
+		char *before = strdup(g->value != NULL ? g->value : "");
+		bool ok = box_textarea_keypress(html,
+				html->focus_owner.textarea, key) == NSERROR_OK;
+		if (gn != NULL && before != NULL &&
+		    strcmp(before, g->value != NULL ? g->value : "") != 0)
+			fire_generic_dom_event(corestring_dom_input, gn,
+					true, false);
+		free(before);
+		if (gn != NULL)
+			dom_node_unref(gn);
+		if (ktarget != NULL) {
+			fire_dom_keyboard_event(corestring_dom_keyup,
+					ktarget, true, true, key);
+			dom_node_unref(ktarget);
+		}
+		return ok;
+	}
+
+	default:
+		if (ktarget != NULL) {
+			fire_dom_keyboard_event(corestring_dom_keyup,
+					ktarget, true, true, key);
+			dom_node_unref(ktarget);
+		}
+		break;
+	}
+#else
 	if (html->layout != NULL && html->layout->node != NULL) {
 		fire_dom_keyboard_event(corestring_dom_keydown,
 				html->layout->node, true, true, key);
@@ -2116,6 +2308,7 @@ bool html_keypress(struct content *c, uint32_t key)
 		/* Deal with it below */
 		break;
 	}
+#endif
 
 	switch (key) {
 	case NS_KEY_COPY_SELECTION:
@@ -2225,6 +2418,121 @@ void html_set_drag_type(html_content *html, html_drag_type drag_type,
 	content_broadcast((struct content *)html, CONTENT_MSG_DRAG, &msg_data);
 }
 
+#ifdef __webos__
+/* the value of a text control, for its change event (NULL: not one) */
+static char *html_webos_text_value(html_content *c, dom_node *n)
+{
+	struct form_control *g;
+
+	if (n == NULL || c->forms == NULL)
+		return NULL;
+	g = html_forms_get_control_for_node(c->forms, n);
+	if (g == NULL || (g->type != GADGET_TEXTBOX &&
+			  g->type != GADGET_PASSWORD &&
+			  g->type != GADGET_TEXTAREA))
+		return NULL;
+	return strdup(g->value != NULL ? g->value : "");
+}
+
+static void html_webos_focus_cb(void *p)
+{
+	html_webos_focus_flush(p);
+}
+
+/* exported interface documented in html/private.h */
+bool html_webos_user_active(html_content *c)
+{
+	uint64_t now;
+
+	nsu_getmonotonic_ms(&now);
+	return (c->webos_tap_ms != 0 && now - c->webos_tap_ms < 1000) ||
+	       (c->webos_key_ms != 0 && now - c->webos_key_ms < 1000);
+}
+
+/* exported interface documented in html/private.h */
+void html_webos_set_focus_node(html_content *c, dom_node *n, bool now)
+{
+	if (n == c->webos_focus_node)
+		return;
+	if (!c->webos_focus_queued) {
+		/* the reference moves to the pending "from" */
+		c->webos_focus_from = c->webos_focus_node;
+		c->webos_focus_queued = true;
+	} else if (c->webos_focus_node != NULL) {
+		dom_node_unref(c->webos_focus_node);
+	}
+	c->webos_focus_node = (n != NULL) ? dom_node_ref(n) : NULL;
+	if (now && !c->webos_focus_firing)
+		html_webos_focus_flush(c);
+	else
+		guit->misc->schedule(0, html_webos_focus_cb, c);
+}
+
+/* exported interface documented in html/private.h */
+void html_webos_focus_flush(html_content *c)
+{
+	dom_node *from, *to;
+	char *v;
+
+	if (!c->webos_focus_queued || c->webos_focus_firing)
+		return;
+	guit->misc->schedule(-1, html_webos_focus_cb, c);
+	c->webos_focus_queued = false;
+	from = c->webos_focus_from;
+	c->webos_focus_from = NULL;
+	to = c->webos_focus_node;
+	if (to != NULL)
+		dom_node_ref(to);
+
+	c->webos_focus_firing = true;
+	if (from != to) {
+		if (from != NULL) {
+			/* change (if the user edited it), blur, focusout */
+			v = html_webos_text_value(c, from);
+			if (v != NULL && c->webos_focus_value != NULL &&
+			    strcmp(v, c->webos_focus_value) != 0)
+				fire_generic_dom_event(corestring_dom_change,
+						from, true, false);
+			free(v);
+			fire_generic_dom_event(corestring_dom_blur, from,
+					false, false);
+			fire_generic_dom_event(corestring_dom_focusout, from,
+					true, false);
+		}
+		free(c->webos_focus_value);
+		c->webos_focus_value = html_webos_text_value(c, to);
+		if (to != NULL) {
+			fire_generic_dom_event(corestring_dom_focus, to,
+					false, false);
+			fire_generic_dom_event(corestring_dom_focusin, to,
+					true, false);
+		}
+	}
+	c->webos_focus_firing = false;
+	if (from != NULL)
+		dom_node_unref(from);
+	if (to != NULL)
+		dom_node_unref(to);
+	/* a handler moved focus again: that fires soon */
+	if (c->webos_focus_queued)
+		guit->misc->schedule(0, html_webos_focus_cb, c);
+}
+
+/* the content goes: drop focus state, fire nothing */
+void html_webos_focus_free(html_content *c)
+{
+	guit->misc->schedule(-1, html_webos_focus_cb, c);
+	if (c->webos_focus_node != NULL)
+		dom_node_unref(c->webos_focus_node);
+	if (c->webos_focus_from != NULL)
+		dom_node_unref(c->webos_focus_from);
+	c->webos_focus_node = c->webos_focus_from = NULL;
+	c->webos_focus_queued = false;
+	free(c->webos_focus_value);
+	c->webos_focus_value = NULL;
+}
+#endif
+
 /* Documented in html_internal.h */
 void html_set_focus(html_content *html, html_focus_type focus_type,
 		union html_focus_owner focus_owner, bool hide_caret,
@@ -2242,9 +2550,14 @@ void html_set_focus(html_content *html, html_focus_type focus_type,
 	switch (focus_type) {
 	case HTML_FOCUS_SELF:
 		assert(focus_owner.self == true);
-		if (html->focus_type == HTML_FOCUS_SELF)
+		if (html->focus_type == HTML_FOCUS_SELF) {
+#ifdef __webos__
+			/* an element a script focused loses it */
+			html_webos_set_focus_node(html, NULL, false);
+#endif
 			/* Don't need to tell anyone anything */
 			return;
+		}
 		break;
 
 	case HTML_FOCUS_CONTENT:
@@ -2258,6 +2571,15 @@ void html_set_focus(html_content *html, html_focus_type focus_type,
 
 	html->focus_type = focus_type;
 	html->focus_owner = focus_owner;
+
+#ifdef __webos__
+	if (focus_type == HTML_FOCUS_TEXTAREA &&
+	    focus_owner.textarea->gadget != NULL)
+		html_webos_set_focus_node(html,
+				focus_owner.textarea->gadget->node, false);
+	else if (focus_type == HTML_FOCUS_SELF)
+		html_webos_set_focus_node(html, NULL, false);
+#endif
 
 	if (textarea_lost_focus) {
 		msg_data.caret.type = CONTENT_CARET_REMOVE;

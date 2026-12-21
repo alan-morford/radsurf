@@ -24,6 +24,9 @@ var NetSurfStore = {
 		} catch (e) {
 			console.log("NetSurf store " + inKey + ": " + e);
 		}
+		if ((inKey == "bookmarks" || inKey == "history") && this.onBookmarksChanged) {
+			this.onBookmarksChanged(inKey);
+		}
 	},
 	/* bookmarks, newest first */
 	bookmarks: function() {

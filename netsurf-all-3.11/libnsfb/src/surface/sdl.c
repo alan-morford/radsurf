@@ -634,6 +634,19 @@ static uint32_t wakeeventtimer(uint32_t ival, void *param)
 static nsfb_bbox_t webos_dirty = { 0, 0, 0, 0 };
 struct nsfb_touch_s nsfb_touch2;
 static bool webos_exposed = false;
+/* DEBUG state (fbstate): presents made, SDL ticks of the last one, flushes
+ * held back by the expose gate, and the dirty area waiting */
+volatile unsigned nsfb_webos_presents, nsfb_webos_present_tick;
+volatile unsigned nsfb_webos_held;
+void nsfb_webos_debug(char *buf, int len);
+void nsfb_webos_debug(char *buf, int len)
+{
+    snprintf(buf, len, "exposed %d gate %u presents %u last %u now %u held %u dirty %d,%d-%d,%d",
+             webos_exposed, nsfb_webos_present_gate_ms, nsfb_webos_presents,
+             nsfb_webos_present_tick, (unsigned) SDL_GetTicks(),
+             nsfb_webos_held, webos_dirty.x0, webos_dirty.y0,
+             webos_dirty.x1, webos_dirty.y1);
+}
 
 static void webos_mark_dirty(const nsfb_bbox_t *box)
 {
@@ -665,8 +678,10 @@ static void webos_flush(nsfb_t *nsfb)
          * before ~3 s blocks in Palm's SDL for good */
         if (webos_vm_ticks > 1000 && gate < 3000)
             gate = 3000;
-        if (SDL_GetTicks() < gate)
+        if (SDL_GetTicks() < gate) {
+            nsfb_webos_held++;
             return;
+        }
     }
     webos_dirty.x0 = webos_dirty.y0 = webos_dirty.x1 = webos_dirty.y1 = 0;
     if (d.x0 < 0) d.x0 = 0;
@@ -681,6 +696,8 @@ static void webos_flush(nsfb_t *nsfb)
     SDL_Flip(sdl_screen);
 #endif
     STAGE("flushed");
+    nsfb_webos_presents++;
+    nsfb_webos_present_tick = SDL_GetTicks();
 }
 
 static SDL_Event webos_pending;

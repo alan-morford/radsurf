@@ -67,6 +67,9 @@
 #include "content/handlers/html/html.h"
 #include "desktop/browser_private.h"
 #include "content/handlers/html/css.h"
+#include "content/handlers/html/form_internal.h"
+#include "content/handlers/html/interaction.h"
+#include "desktop/textarea.h"
 #include "content/handlers/css/css.h"
 
 /* ---- direct fetches for fetch()/XMLHttpRequest ----
@@ -396,7 +399,7 @@ static duk_ret_t nsweb_fetch(duk_context *ctx)
 	for (p = hs; *p; p++)
 		if (*p == '\n')
 			n++;
-	r->hdrs = calloc(n + 2, sizeof(char *));
+	r->hdrs = calloc(n + 6, sizeof(char *));
 	if (r->hdrs == NULL) {
 		nsweb_dreq_free(r);
 		goto fail;
@@ -404,8 +407,15 @@ static duk_ret_t nsweb_fetch(duk_context *ctx)
 	for (p = hs; *p; ) {
 		const char *e = strchr(p, '\n');
 		size_t l = e ? (size_t)(e - p) : strlen(p);
-		/* no CR/LF inside a header; name: value only */
-		if (l > 0 && memchr(p, '\r', l) == NULL && memchr(p, ':', l) != NULL)
+		/* no CR/LF inside a header; name: value only; not the
+		 * headers only the browser sets (Fetch: forbidden names) */
+		if (l > 0 && memchr(p, '\r', l) == NULL && memchr(p, ':', l) != NULL &&
+		    strncasecmp(p, "Referer:", 8) != 0 &&
+		    strncasecmp(p, "Origin:", 7) != 0 &&
+		    strncasecmp(p, "Sec-", 4) != 0 &&
+		    strncasecmp(p, "X-NetSurf-", 10) != 0 &&
+		    strncasecmp(p, "Host:", 5) != 0 &&
+		    strncasecmp(p, "Cookie:", 7) != 0)
 			r->hdrs[i++] = strndup(p, l);
 		if (e == NULL)
 			break;
@@ -416,6 +426,52 @@ static duk_ret_t nsweb_fetch(duk_context *ctx)
 		snprintf(mh, sizeof mh, "X-NetSurf-Method: %.40s", method);
 		r->hdrs[i++] = strdup(mh);
 	}
+	/* what browsers add to a script's request: Referer by the default
+	 * policy (strict-origin-when-cross-origin), Origin on cross-origin
+	 * requests and on any but GET/HEAD, and its destination ("empty")
+	 * for the Sec-Fetch-* headers */
+	r->hdrs[i++] = strdup("X-NetSurf-Dest: empty");
+#ifdef __webos__
+	if (r->hc != NULL && content_get_url(&r->hc->base) != NULL) {
+		nsurl *pg = content_get_url(&r->hc->base);
+		lwc_string *ps = nsurl_get_component(pg, NSURL_SCHEME);
+		lwc_string *us = nsurl_get_component(r->url, NSURL_SCHEME);
+		bool web = ps != NULL && (strcmp(lwc_string_data(ps), "https") == 0 ||
+					  strcmp(lwc_string_data(ps), "http") == 0);
+		bool down = ps != NULL && us != NULL &&
+			strcmp(lwc_string_data(ps), "https") == 0 &&
+			strcmp(lwc_string_data(us), "https") != 0;
+		if (web) {
+			char *po = NULL, *uo = NULL, *full = NULL;
+			size_t pl = 0, ul = 0, fl = 0;
+			const unsigned int ORIG = NSURL_SCHEME | NSURL_HOST | NSURL_PORT;
+			bool same = false;
+			if (nsurl_get(pg, ORIG, &po, &pl) == NSERROR_OK &&
+			    nsurl_get(r->url, ORIG, &uo, &ul) == NSERROR_OK)
+				same = pl == ul && strcasecmp(po, uo) == 0;
+			if (po != NULL && !down) {
+				if (same && nsurl_get(pg, NSURL_SCHEME | NSURL_HOST | NSURL_PORT |
+						      NSURL_PATH | NSURL_QUERY, &full, &fl) == NSERROR_OK) {
+					char *hd = malloc(fl + 10);
+					if (hd) { snprintf(hd, fl + 10, "Referer: %s", full); r->hdrs[i++] = hd; }
+				} else if (!same) {
+					char *hd = malloc(pl + 12);
+					if (hd) { snprintf(hd, pl + 12, "Referer: %s/", po); r->hdrs[i++] = hd; }
+				}
+			}
+			if (po != NULL && (!same || (strcmp(method, "GET") != 0 &&
+						    strcmp(method, "HEAD") != 0))) {
+				char *hd = malloc(pl + 10);
+				if (hd) { snprintf(hd, pl + 10, "Origin: %s", po); r->hdrs[i++] = hd; }
+			}
+			free(po);
+			free(uo);
+			free(full);
+		}
+		if (ps) lwc_string_unref(ps);
+		if (us) lwc_string_unref(us);
+	}
+#endif
 	r->hdrs[i] = NULL;
 	if (!nsweb_dreq_start(r)) {
 		nsweb_dreq_free(r);
@@ -1852,18 +1908,24 @@ static duk_ret_t nsweb_css_supports(duk_context *ctx)
 	return 1;
 }
 
+/* one custom property's value, for getPropertyValue('--x'): pages can
+ * define thousands (GitHub: 90 KB a style), so they are not all dumped */
+struct nsweb_custom_want {
+	const char *name;
+	size_t nlen;
+	FILE *f;
+};
 static void nsweb_dump_custom(void *pw, const char *name, size_t nlen,
 		const char *value, size_t vlen)
 {
-	FILE *f = pw;
-	fputc('\x01', f);
-	fwrite(name, 1, nlen, f);
-	fputc('\x02', f);
-	fwrite(value, 1, vlen, f);
+	struct nsweb_custom_want *w = pw;
+	if (nlen == w->nlen && memcmp(name, w->name, nlen) == 0)
+		fwrite(value, 1, vlen, w->f);
 }
 
 /**
- * __nscomputed(element, pseudo): the element's computed style, as the
+ * __nscomputed(element, pseudo[, vw, vh[, "--name"]]): the element's
+ * computed style, or with a custom property name only that value, as the
  * "property: value" text of nscss_dump_computed_style(), or "" if it can't
  * be computed (no document content, not an element).
  */
@@ -2404,6 +2466,8 @@ static html_content *nsweb_ctx_html(duk_context *ctx)
 }
 #endif
 
+#include "ns_ws.inc"
+
 /* the window's scroll offset, CSS px */
 static void nsweb_window_scroll(html_content *c, int *sx, int *sy)
 {
@@ -2434,11 +2498,29 @@ static duk_ret_t nsweb_view(duk_context *ctx)
 	if (c == NULL)
 		return 0;
 	nsweb_window_scroll(c, &sx, &sy);
-	a = duk_push_array(ctx);
-	duk_push_int(ctx, FIXTOINT(c->media.width));
-	duk_put_prop_index(ctx, a, 0);
-	duk_push_int(ctx, FIXTOINT(c->media.height));
-	duk_put_prop_index(ctx, a, 1);
+	{
+		/* before the first layout the window's size: the viewport
+		 * exists before any layout in browsers (innerWidth > 0) */
+		int vw = FIXTOINT(c->media.width), vh = FIXTOINT(c->media.height);
+		if (vw <= 0 || vh <= 0) {
+			int bw_w = 0, bw_h = 0;
+			if (c->bw != NULL &&
+			    browser_window_get_dimensions(c->bw, &bw_w, &bw_h) == NSERROR_OK &&
+			    bw_w > 0 && bw_h > 0) {
+				vw = bw_w; vh = bw_h;
+			} else if (c->base.available_width > 0) {
+				vw = c->base.available_width;
+				vh = c->base.available_height > 0 ? c->base.available_height : 680;
+			} else {
+				vw = 1024; vh = 680;
+			}
+		}
+		a = duk_push_array(ctx);
+		duk_push_int(ctx, vw);
+		duk_put_prop_index(ctx, a, 0);
+		duk_push_int(ctx, vh);
+		duk_put_prop_index(ctx, a, 1);
+	}
 	duk_push_int(ctx, sx);
 	duk_put_prop_index(ctx, a, 2);
 	duk_push_int(ctx, sy);
@@ -2453,6 +2535,24 @@ static duk_ret_t nsweb_view(duk_context *ctx)
 #ifdef __webos__
 /* frontends/framebuffer/webos.h */
 bool webos_ignore_script_scroll_to_top(void);
+void webos_cf_blocked(const char *url, const char *title);
+
+/* __nscfblocked(document): the page is a bot check that has not let us
+ * through; the card offers the link for another device.  The URL and
+ * title are the page's own (never a script's), top level pages only, and
+ * once per page */
+static duk_ret_t nsweb_cfblocked(duk_context *ctx)
+{
+	html_content *c = nsweb_node_html(nsweb_node_arg(ctx, 0));
+	static const html_content *last;
+
+	if (c == NULL || c->bw == NULL || c->bw->parent != NULL || c == last)
+		return 0;
+	last = c;
+	webos_cf_blocked(nsurl_access(content_get_url(&c->base)),
+			 content__get_title(&c->base));
+	return 0;
+}
 #endif
 
 /* __nsscrollto(document, x, y): scroll the document's window */
@@ -2684,6 +2784,7 @@ static duk_ret_t nsweb_element_from_point(duk_context *ctx)
 				if (css_computed_z_index(p->style, &z) !=
 						CSS_Z_INDEX_SET)
 					z = 0;
+				z /= 1024;	/* libcss's fixed point */
 				score = z < 0 ? z : 1 + z;
 				break;
 			}
@@ -2836,6 +2937,163 @@ static duk_ret_t nsweb_quirks(duk_context *ctx)
 	return 1;
 }
 
+/* getComputedStyle cache.  With no laid-out box to read, a computed
+ * style is selected afresh from the root down, ~1 ms an element on a big
+ * sheet: 20-40 ms a call, and pages call it in loops.  Within one script
+ * task the cascade can change only by a DOM change, which moves
+ * dom_generation, so selection results are kept for the task and shared:
+ * an element's ancestors are selected once, not once per call.  The
+ * cache is emptied when the next task starts (dukky_reset_start_time). */
+#define NSCC_SIZE 4096	/* hash slots */
+#define NSCC_MAX 2048	/* entries kept */
+static struct {
+	unsigned int serial, gen, nsheets;
+	html_content *c;
+	css_fixed mw, mh;
+	unsigned int n;
+	dom_node *node[NSCC_SIZE];
+	css_select_results *res[NSCC_SIZE];
+	css_select_results *root_res;
+} nscc;
+unsigned int nsweb_task_serial;
+
+void nsweb_computed_cache_flush(void)
+{
+	unsigned int i;
+	if (nscc.n == 0)
+		return;
+	for (i = 0; i < NSCC_SIZE; i++) {
+		if (nscc.node[i] != NULL) {
+			css_select_results_destroy(nscc.res[i]);
+			dom_node_unref(nscc.node[i]);
+			nscc.node[i] = NULL;
+			nscc.res[i] = NULL;
+		}
+	}
+	nscc.n = 0;
+	nscc.root_res = NULL;
+	nscc.c = NULL;
+}
+
+static unsigned int nscc_slot(dom_node *n)
+{
+	uintptr_t h = (uintptr_t) n;
+	h ^= h >> 7;
+	h *= 2654435761u;
+	return (unsigned int) (h >> 4) & (NSCC_SIZE - 1);
+}
+
+static css_select_results *nscc_get(dom_node *n)
+{
+	unsigned int i = nscc_slot(n);
+	while (nscc.node[i] != NULL) {
+		if (nscc.node[i] == n)
+			return nscc.res[i];
+		i = (i + 1) & (NSCC_SIZE - 1);
+	}
+	return NULL;
+}
+
+static void nscc_put(dom_node *n, css_select_results *r)
+{
+	unsigned int i = nscc_slot(n);
+	while (nscc.node[i] != NULL)
+		i = (i + 1) & (NSCC_SIZE - 1);
+	nscc.node[i] = n;
+	dom_node_ref(n);
+	nscc.res[i] = r;
+	nscc.n++;
+}
+
+/* the cache usable for this page now: emptied if it was for another */
+static bool nscc_valid(html_content *c)
+{
+	if (nscc.serial != nsweb_task_serial || nscc.c != c ||
+	    nscc.gen != c->dom_generation ||
+	    nscc.nsheets != c->stylesheet_count ||
+	    nscc.mw != c->media.width || nscc.mh != c->media.height ||
+	    nscc.n > NSCC_MAX - 256)
+		nsweb_computed_cache_flush();
+	nscc.serial = nsweb_task_serial;
+	nscc.c = c;
+	nscc.gen = c->dom_generation;
+	nscc.nsheets = c->stylesheet_count;
+	nscc.mw = c->media.width;
+	nscc.mh = c->media.height;
+	return true;
+}
+
+/* select n's styles through the cache: the nearest cached ancestor's
+ * style is the parent's; only the elements below it are selected.
+ * Returns results the cache owns, or NULL (not in a document: the
+ * caller selects without the cache). */
+static css_select_results *nscc_select(html_content *c,
+		css_select_ctx *sctx, dom_node *n)
+{
+	dom_node *p, *chain[256];
+	void *saved[256];
+	css_select_results *base = NULL, *r = NULL;
+	dom_node_type type;
+	int depth = 0, nsel, i;
+	bool top_is_root = false;
+
+	nscc_valid(c);
+	if ((r = nscc_get(n)) != NULL)
+		return r;
+	/* the whole chain to the root, as the uncached path takes it:
+	 * libcss reads the node data of ancestors (and their earlier
+	 * siblings) while selecting, so all of it is detached alike */
+	p = n;
+	dom_node_ref(p);
+	while (p != NULL && depth < 256) {
+		dom_node *up = NULL;
+		if (dom_node_get_node_type(p, &type) != DOM_NO_ERR)
+			type = DOM_DOCUMENT_FRAGMENT_NODE;
+		if (type != DOM_ELEMENT_NODE) {
+			top_is_root = (type == DOM_DOCUMENT_NODE);
+			dom_node_unref(p);
+			break;
+		}
+		chain[depth++] = p;
+		dom_node_get_parent_node(p, &up);
+		p = up;
+	}
+	if (!top_is_root || depth == 0) {
+		for (i = 0; i < depth; i++)
+			dom_node_unref(chain[i]);
+		return NULL;
+	}
+	/* chain[0..nsel-1] need selecting; chain[nsel] is cached */
+	for (nsel = 0; nsel < depth; nsel++)
+		if ((base = nscc_get(chain[nsel])) != NULL)
+			break;
+	if (base == NULL)
+		nscc.root_res = NULL;
+	for (i = 0; i < depth; i++)
+		saved[i] = nscss_node_data_detach(chain[i]);
+	r = base;
+	for (i = nsel - 1; i >= 0; i--) {
+		css_select_results *nr = nsweb_select(c, sctx, chain[i],
+				r ? r->styles[CSS_PSEUDO_ELEMENT_NONE] : NULL,
+				nscc.root_res ?
+				nscc.root_res->styles[CSS_PSEUDO_ELEMENT_NONE] :
+				NULL);
+		if (nr == NULL) {
+			r = NULL;
+			break;
+		}
+		nscc_put(chain[i], nr);
+		if (nscc.root_res == NULL)
+			nscc.root_res = nr;
+		r = nr;
+	}
+	for (i = 0; i < depth; i++) {
+		nscss_node_data_restore(chain[i], saved[i]);
+		dom_node_unref(chain[i]);
+	}
+	return r;
+}
+
 static duk_ret_t nsweb_computed(duk_context *ctx)
 {
 	node_private_t *priv;
@@ -2914,6 +3172,17 @@ static duk_ret_t nsweb_computed(duk_context *ctx)
 	sctx = html_css_sync_select_ctx(c, &temps, &ntemps);
 	if (sctx == NULL)
 		goto out;
+	/* the shared per-task cache; a context made just for this call
+	 * (temps) is gone after it, so then select without it */
+	if (!ovr && temps == NULL) {
+		css_select_results *cr = nscc_select(c, sctx, n);
+		if (cr != NULL) {
+			style = cr->styles[pe];
+			if (style == NULL)
+				goto out;
+			goto dump;
+		}
+	}
 	p = n;
 	dom_node_ref(p);
 	while (p != NULL && depth < 256) {
@@ -2954,9 +3223,18 @@ static duk_ret_t nsweb_computed(duk_context *ctx)
 dump:
 	f = open_memstream(&buf, &blen);
 	if (f != NULL) {
-		nscss_dump_computed_style(f, style);
-		/* then its custom properties, for getPropertyValue('--x') */
-		css_computed_custom_properties(style, nsweb_dump_custom, f);
+		if (duk_is_string(ctx, 4)) {
+			/* argument 5: one custom property's value only */
+			struct nsweb_custom_want w;
+			duk_size_t wl;
+			w.name = duk_safe_to_lstring(ctx, 4, &wl);
+			w.nlen = wl;
+			w.f = f;
+			css_computed_custom_properties(style,
+					nsweb_dump_custom, &w);
+		} else {
+			nscss_dump_computed_style(f, style);
+		}
 		fclose(f);
 	}
 out:
@@ -3568,9 +3846,155 @@ static duk_ret_t nsweb_decode_enc(duk_context *ctx)
 }
 #endif
 
+/* __nsformnav(url, post, body): navigate this window for a form
+ * submission made by script (form.submit(), requestSubmit()).  url is
+ * absolute (for GET it already carries the query); post false = GET,
+ * true with a string body = application/x-www-form-urlencoded (or
+ * text/plain), true with an array of [name, value] = multipart. */
+static duk_ret_t nsweb_formnav(duk_context *ctx)
+{
+	html_content *c = NULL;
+	struct browser_window *bw = nsweb_ctx_win(ctx, &c);
+	nsurl *url = NULL, *ref = NULL;
+	bool post = duk_to_boolean(ctx, 1);
+	char *body = NULL;
+	static char empty[] = "";
+	struct fetch_multipart_data *mp = NULL, **tail = &mp;
+
+	if (bw == NULL ||
+	    nsurl_create(duk_safe_to_string(ctx, 0), &url) != NSERROR_OK) {
+		duk_push_false(ctx);
+		return 1;
+	}
+	if (post && duk_is_object(ctx, 2)) {
+		duk_size_t i, n = duk_get_length(ctx, 2);
+		for (i = 0; i < n; i++) {
+			struct fetch_multipart_data *d;
+			duk_get_prop_index(ctx, 2, i);
+			d = calloc(1, sizeof(*d));
+			if (d != NULL) {
+				duk_get_prop_index(ctx, -1, 0);
+				d->name = strdup(duk_safe_to_string(ctx, -1));
+				duk_pop(ctx);
+				duk_get_prop_index(ctx, -1, 1);
+				d->value = strdup(duk_safe_to_string(ctx, -1));
+				duk_pop(ctx);
+				if (d->name == NULL || d->value == NULL) {
+					free(d->name);
+					free(d->value);
+					free(d);
+				} else {
+					*tail = d;
+					tail = &d->next;
+				}
+			}
+			duk_pop(ctx);
+		}
+	} else if (post) {
+		body = strdup(duk_safe_to_string(ctx, 2));
+	}
+	if (c != NULL)
+		ref = content_get_url((struct content *)c);
+	browser_window_navigate(bw, url, ref, BW_NAVIGATE_HISTORY,
+			post ? (body != NULL ? body : (mp == NULL ? empty : NULL)) : NULL,
+			post ? mp : NULL, NULL);
+	free(body);
+	fetch_multipart_data_destroy(mp);
+	nsurl_unref(url);
+	duk_push_true(ctx);
+	return 1;
+}
+
+#ifdef __webos__
+/* __nsfocus(element, focus): focus (the caller checked it can be) or
+ * blur an element; a text control also takes the caret and keys when a
+ * user action asked for it (else no keyboard pops up unasked) */
+static duk_ret_t nsweb_focus(duk_context *ctx)
+{
+	node_private_t *priv;
+	html_content *c;
+	dom_node *n;
+	bool on = duk_to_boolean(ctx, 1);
+
+	duk_get_prop_string(ctx, 0, dukky_magic_string_private);
+	priv = duk_get_pointer(ctx, -1);
+	duk_pop(ctx);
+	if (priv == NULL || priv->node == NULL)
+		return 0;
+	n = priv->node;
+	c = nsweb_node_html(n);
+	if (c == NULL || c->webos_closed)
+		return 0;
+
+	if (!on) {
+		if (c->webos_focus_node != n)
+			return 0;
+		if (c->focus_type == HTML_FOCUS_TEXTAREA) {
+			union html_focus_owner fo;
+			fo.self = true;
+			html_set_focus(c, HTML_FOCUS_SELF, fo, true,
+					0, 0, 0, NULL);
+		}
+		html_webos_set_focus_node(c, NULL, true);
+		return 0;
+	}
+
+	if (c->webos_focus_node == n)
+		return 0;
+	if (c->forms != NULL) {
+		struct form_control *g =
+				html_forms_get_control_for_node(c->forms, n);
+		if (g != NULL && (g->type == GADGET_TEXTBOX ||
+				  g->type == GADGET_PASSWORD ||
+				  g->type == GADGET_TEXTAREA) &&
+		    g->box != NULL && g->data.text.ta != NULL &&
+		    c->bw != NULL && html_webos_user_active(c)) {
+			/* the caret goes to the end: html_set_focus
+			 * makes it the focused element */
+			textarea_set_caret(g->data.text.ta, 0x7fffffff);
+		} else if (c->focus_type == HTML_FOCUS_TEXTAREA) {
+			/* keys no longer go to the old text control */
+			union html_focus_owner fo;
+			fo.self = true;
+			html_set_focus(c, HTML_FOCUS_SELF, fo, true,
+					0, 0, 0, NULL);
+		}
+	}
+	html_webos_set_focus_node(c, n, true);
+	return 0;
+}
+
+/* __nsactive(): the focused element, or null for the body */
+static duk_ret_t nsweb_active(duk_context *ctx)
+{
+	html_content *c = NULL;
+
+	(void) nsweb_ctx_win(ctx, &c);
+	if (c == NULL || c->webos_focus_node == NULL ||
+	    !dukky_push_node(ctx, c->webos_focus_node))
+		duk_push_null(ctx);
+	return 1;
+}
+#endif
+
 /* exported interface documented in ns_web.h */
 void nsweb_install(duk_context *ctx)
 {
+	duk_push_string(ctx, "__nsformnav");
+	duk_push_c_function(ctx, nsweb_formnav, 3);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+#ifdef __webos__
+	duk_push_string(ctx, "__nsfocus");
+	duk_push_c_function(ctx, nsweb_focus, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsactive");
+	duk_push_c_function(ctx, nsweb_active, 0);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+#endif
+
 #ifdef __webos__
 	duk_push_string(ctx, "__nsdecode_enc");
 	duk_push_c_function(ctx, nsweb_decode_enc, 2);
@@ -3730,6 +4154,28 @@ void nsweb_install(duk_context *ctx)
 	duk_push_c_function(ctx, nsweb_offset, 1);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+#ifdef __webos__
+	duk_push_string(ctx, "__nscfblocked");
+	duk_push_c_function(ctx, nsweb_cfblocked, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+#endif
+	duk_push_string(ctx, "__nsws_open");
+	duk_push_c_function(ctx, nsweb_ws_open, 3);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsws_send");
+	duk_push_c_function(ctx, nsweb_ws_send, 3);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsws_close");
+	duk_push_c_function(ctx, nsweb_ws_close, 3);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsws_buffered");
+	duk_push_c_function(ctx, nsweb_ws_buffered, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 	duk_push_string(ctx, "__nsview");
 	duk_push_c_function(ctx, nsweb_view, 1);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
@@ -3755,7 +4201,7 @@ void nsweb_install(duk_context *ctx)
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 	duk_push_string(ctx, "__nscomputed");
-	duk_push_c_function(ctx, nsweb_computed, 4);
+	duk_push_c_function(ctx, nsweb_computed, 5);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 	duk_push_string(ctx, "__nsimg");
@@ -3787,6 +4233,7 @@ void nsweb_install(duk_context *ctx)
 void nsweb_html_gone(html_content *c)
 {
 	nsweb_frames_gone(c);
+	nsws_gone(NULL, c);
 	struct nsweb_dreq **dp = &nsweb_dreqs;
 	while (*dp != NULL) {
 		struct nsweb_dreq *r = *dp;
@@ -3805,6 +4252,7 @@ void nsweb_html_gone(html_content *c)
 
 void nsweb_thread_gone(duk_context *ctx)
 {
+	nsws_gone(ctx, NULL);
 	struct nsweb_img **ip = &nsweb_imgs;
 	while (*ip != NULL) {
 		struct nsweb_img *r = *ip;

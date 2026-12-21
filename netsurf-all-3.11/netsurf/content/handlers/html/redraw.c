@@ -2149,7 +2149,11 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
 			}
 			lo = pass == 0 ? zmin : pass == 4 ? 1 : 0;
 			for (z = lo; z <= (pass == 0 ? -1 : pass == 4 ? zmax : 0); ) {
-				int next = INT_MAX;
+				/* the next z level up: "none yet" is a flag, as
+				 * any int is a z level (z-index comes in libcss's
+				 * fixed point, so huge ones are INT_MAX) */
+				int next = 0;
+				bool have_next = false;
 				for (c = box->children; c; c = c->next) {
 					int cz = 0;
 					bool pos;
@@ -2162,9 +2166,12 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
 							cz != 0 : cz != z))) {
 						/* the next z level wanted */
 						if (pos && (pass == 0 || pass == 4) &&
-								cz > z && cz < next &&
-								(pass == 4 || cz < 0))
+								cz > z &&
+								(!have_next || cz < next) &&
+								(pass == 4 || cz < 0)) {
 							next = cz;
+							have_next = true;
+						}
 						continue;
 					}
 					if (!html_redraw_box(html, c, dx, dy,
@@ -2173,7 +2180,7 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
 							ctx))
 						return false;
 				}
-				if (pass == 1 || pass == 3 || next == INT_MAX)
+				if (pass == 1 || pass == 3 || !have_next)
 					break;
 				z = next;
 			}

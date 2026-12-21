@@ -1287,6 +1287,16 @@ static inline bool layer_sample(float fx, float fy, int *a, int c[4])
 	return true;
 }
 
+/* DEBUG (fbstate): the transform layer state */
+void framebuffer_debug_layer(char *buf, int len);
+void framebuffer_debug_layer(char *buf, int len)
+{
+	snprintf(buf, len, "layer phase %d nsfb %s", layer_phase,
+		 (layer_surf[0] != NULL && nsfb == layer_surf[0]) ? "LAYER0" :
+		 (layer_surf[1] != NULL && nsfb == layer_surf[1]) ? "LAYER1" :
+		 "screen");
+}
+
 /* exported: give the layer surfaces back (the card went out of sight) */
 void framebuffer_layer_release(void)
 {

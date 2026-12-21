@@ -1,0 +1,52 @@
+RadSurf: WebSocket receive fixes for fragmented messages (CURLWS_CONT on every
+non-final fragment; continuation frames keep the TEXT/BINARY type).
+
+diff -ru a/lib/ws.c b/lib/ws.c
+--- a/lib/ws.c	2026-12-21 13:08:01.653147090 +0100
++++ b/lib/ws.c	2026-12-21 13:08:01.657169880 +0100
+@@ -161,6 +161,7 @@
+ static void ws_dec_init(struct ws_decoder *dec)
+ {
+   ws_dec_reset(dec);
++  dec->cont_flags = 0;
+ }
+ 
+ static CURLcode ws_dec_read_head(struct ws_decoder *dec,
+@@ -181,6 +182,26 @@
+         ws_dec_reset(dec);
+         return CURLE_RECV_ERROR;
+       }
++      /* RadSurf (as in later curl): CURLWS_CONT marks every fragment but
++       * the last of a message, and a continuation frame carries the
++       * message's type */
++      if(dec->frame_flags & (CURLWS_TEXT | CURLWS_BINARY | CURLWS_CONT)) {
++        if(dec->frame_flags & CURLWS_CONT)
++          dec->frame_flags = dec->cont_flags;
++        if(dec->head[0] & WSBIT_FIN) {
++          dec->cont_flags = 0;
++        }
++        else {
++          dec->cont_flags = dec->frame_flags &
++                            (CURLWS_TEXT | CURLWS_BINARY);
++          dec->frame_flags |= CURLWS_CONT;
++        }
++        if(!dec->frame_flags) {
++          failf(data, "WS: continuation frame outside a message");
++          ws_dec_reset(dec);
++          return CURLE_RECV_ERROR;
++        }
++      }
+       dec->head_len = 1;
+       /* ws_dec_info(dec, data, "seeing opcode"); */
+       continue;
+diff -ru a/lib/ws.h b/lib/ws.h
+--- a/lib/ws.h	2026-12-21 13:08:01.657169880 +0100
++++ b/lib/ws.h	2026-12-21 13:08:01.657169880 +0100
+@@ -49,6 +49,7 @@
+   unsigned char head[10];
+   int head_len, head_total;
+   enum ws_dec_state state;
++  int cont_flags;       /* RadSurf: type of the fragmented message in progress */
+ };
+ 
+ /* a client-side WS frame encoder, generating frame headers and

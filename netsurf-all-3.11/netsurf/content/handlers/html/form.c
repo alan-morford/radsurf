@@ -1497,6 +1497,21 @@ void form_free_control(struct form_control *control)
 		}
 	}
 
+	/* unlink the control from the orphan list */
+	if (control->orphan_of != NULL) {
+		struct form *o = control->orphan_of;
+		if (control->prev != NULL)
+			control->prev->next = control->next;
+		else
+			o->controls = control->next;
+		if (control->next != NULL)
+			control->next->prev = control->prev;
+		else
+			o->last_control = control->prev;
+		control->orphan_of = NULL;
+		dom_node_unref((dom_node *) control->node);
+	}
+
 	/* unlink the control from the form */
 	if (control->form != NULL) {
 		for (c = control->form->controls; c != NULL; c = c->next) {
@@ -2025,6 +2040,28 @@ void form_radio_set(struct form_control *radio)
 	/* :checked rules (CSS-only tabs and toggles) */
 	html_webos_document_changed(radio->html);
 #endif
+}
+
+
+/* private interface described in html/form_internal.h */
+bool form_submit_event(struct form *form)
+{
+	dom_event *evt;
+	dom_exception exc;
+	bool ok = true;
+
+	if (form == NULL || form->node == NULL)
+		return true;
+	if (dom_event_create(&evt) != DOM_NO_ERR)
+		return true;
+	exc = dom_event_init(evt, corestring_dom_submit, true, true);
+	if (exc == DOM_NO_ERR) {
+		exc = dom_event_target_dispatch_event(form->node, evt, &ok);
+		if (exc != DOM_NO_ERR)
+			ok = true; /* could not ask: submit as before */
+	}
+	dom_event_unref(evt);
+	return ok;
 }
 
 

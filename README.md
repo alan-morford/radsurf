@@ -2,7 +2,7 @@
 
 A fast, light web browser for the **HP TouchPad** (webOS 3.0.5 and webOS Community Edition 3.x), built on the [NetSurf](https://www.netsurf-browser.org/) 3.11 engine with a modern JavaScript engine ([QuickJS-ng](https://github.com/quickjs-ng/quickjs)).
 
-**Status: 0.2.0 alpha.** See [CHANGELOG.md](CHANGELOG.md) for what's new. It is usable for everyday browsing and stable in testing, but expect rough edges on some sites. Please report pages that break: use **Report** in the app menu, or open an issue here.
+**Status: 0.3.0 alpha.** See [CHANGELOG.md](CHANGELOG.md) for what's new. It is usable for everyday browsing and stable in testing, but expect rough edges on some sites. Please report pages that break: use **Report** in the app menu, or open an issue here.
 
 ## Why
 
@@ -27,10 +27,10 @@ The TouchPad's built-in browser is from 2011 and can no longer open much of the 
 - Tap and hold an image to **Copy To Photos**, **Share Image** or **Set Wallpaper**.
 - Portrait and landscape, following the TouchPad's rotation.
 - Several cards at once, each with its own page.
-- The webOS on-screen keyboard for the address bar and web forms.
+- The webOS on-screen keyboard, or a Bluetooth keyboard, for the address bar and web forms. With a Bluetooth keyboard, just start typing to go to the address bar.
 
 ### Toolbar and menus
-- **Back and forward.**
+- **Back, forward and Home.**
 - **Address bar:** type an address or search words, a lock on HTTPS pages, and a loading line that always completes. Sites you have visited complete as you type and show in a list below ("wi" finds Wikipedia). Tap once to select the address, again for arrows and **Cut / Copy / Paste**, again to place the cursor; the keyboard's cursor tool moves the cursor.
 - **Reload and Stop.**
 - **Share:** Add Bookmark, Share Link by email, Add to Launcher (a home-screen icon for the page).
@@ -42,7 +42,8 @@ The TouchPad's built-in browser is from 2011 and can no longer open much of the 
   - **Preferences.**
   - **Report:** emails the address of a page that does not work well.
   - **Help.**
-- **Start page** with a web search box.
+- **Home page** (the Home button) with your 15 most recent sites, shown with their icons; bookmarked ones are marked. Tap and hold a tile to bookmark it.
+- **Update check:** tells you when a newer RadSurf is released and installs it through Preware.
 
 ### Preferences
 - Default search engine: Google, Bing, DuckDuckGo, Wikipedia or Yahoo.
@@ -55,12 +56,12 @@ The TouchPad's built-in browser is from 2011 and can no longer open much of the 
 
 ### Downloads
 - Saves files to `/media/internal/downloads`, with progress, cancel and retry.
-- Opens finished downloads in the right webOS app.
+- Opens finished downloads in the right webOS app; `.ipk` packages open in the package installer (Preware).
 
 ### Web platform
 **JavaScript** runs on QuickJS-ng, a modern engine; NetSurf's own (Duktape) handles only ES5:
 - ES2023 and later language features, `async`/`await`, ES modules and dynamic `import()`.
-- `fetch`, XMLHttpRequest, Blob, FileReader, FormData, `structuredClone`, Streams, `TextEncoder`/`TextDecoder`, `crypto.getRandomValues`.
+- `fetch`, XMLHttpRequest, WebSocket, Blob, FileReader, FormData, `structuredClone`, Streams, `TextEncoder`/`TextDecoder`, `crypto.getRandomValues`.
 - MutationObserver, IntersectionObserver, ResizeObserver.
 - Custom elements, Shadow DOM with slots, and Web Workers (run on the main thread).
 - localStorage and IndexedDB, kept between visits, plus sessionStorage.
@@ -92,10 +93,10 @@ The TouchPad's built-in browser is from 2011 and can no longer open much of the 
 
 ## Install
 
-1. Download `com.radsurf.browser_0.2.0_all.ipk` from [Releases](https://github.com/alan-morford/radsurf/releases).
+1. Download `com.radsurf.browser_0.3.0_all.ipk` from [Releases](https://github.com/alan-morford/radsurf/releases).
 2. Install it with Preware, WebOS Quick Install, or from a shell on the device:
 
-       luna-send -n 1 palm://com.palm.appinstaller/installNoVerify '{"subscribe":true,"target":"/media/internal/com.radsurf.browser_0.2.0_all.ipk"}'
+       luna-send -n 1 palm://com.palm.appinstaller/installNoVerify '{"subscribe":true,"target":"/media/internal/com.radsurf.browser_0.3.0_all.ipk"}'
 
 RadSurf installs as its own app. It does not replace the stock browser or earlier NetSurf test builds.
 

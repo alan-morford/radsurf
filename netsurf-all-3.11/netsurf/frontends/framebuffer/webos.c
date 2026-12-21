@@ -60,6 +60,9 @@ static bool kbd_wanted = false;
 static bool kbd_shown = false;
 static bool kbd_pending = false;
 static bool kbd_manual = false;
+static void webos_fbstate(void);
+void webos_fbstate_pub(void);
+void webos_fbstate_pub(void) { webos_fbstate(); }
 
 /* create a directory and any missing parents */
 static void mkdir_p(const char *path)
@@ -330,6 +333,7 @@ void webos_keyboard_toggle(void)
 #include "netsurf/browser_window.h"
 #include "netsurf/content.h"
 #include "framebuffer/gui.h"
+#include "framebuffer/fbtk.h"
 
 #define INJECT_FILE WEBOS_USER_DIR "/inject"
 static char *inject_buf = NULL;
@@ -595,6 +599,8 @@ static void inject_poll(void *p)
 			inject_mouse(SDL_MOUSEBUTTONUP, x, y);
 		} else if (sscanf(line, "sym %d", &x) == 1) {
 			inject_key(x, 0);
+		} else if (strcmp(line, "fbstate") == 0) {
+			webos_fbstate();
 		} else if (strncmp(line, "key ", 4) == 0) {
 			inject_key((unsigned char)line[4],
 				   (unsigned char)line[4]);
@@ -647,6 +653,29 @@ static void inject_poll(void *p)
 			if (window_list != NULL)
 				browser_window_exec(window_list->bw, line + 7,
 						strlen(line + 7));
+		} else if (strncmp(line, "jsfile ", 7) == 0) {
+			/* DEBUG: run a script file in the current page (the
+			 * compat probe is longer than an inject line) */
+			extern struct gui_window *window_list;
+			FILE *jf = fopen(line + 7, "r");
+			if (jf != NULL) {
+				long jl;
+				char *src;
+				fseek(jf, 0, SEEK_END);
+				jl = ftell(jf);
+				fseek(jf, 0, SEEK_SET);
+				src = (jl > 0) ? malloc(jl + 1) : NULL;
+				if (src != NULL && fread(src, 1, jl, jf) == (size_t)jl) {
+					src[jl] = 0;
+					extern unsigned int dukky_debug_budget_ms;
+					dukky_debug_budget_ms = 1;
+					if (window_list != NULL)
+						browser_window_exec(window_list->bw, src, jl);
+					dukky_debug_budget_ms = 0;
+				}
+				free(src);
+				fclose(jf);
+			}
 		} else if (strncmp(line, "reftests ", 9) == 0) {
 			extern void webos_reftests(const char *file);
 			webos_reftests(line + 9);
@@ -870,6 +899,24 @@ static PDL_bool js_command(PDL_JSParameters *p)
 
 static pthread_mutex_t dlg_lock = PTHREAD_MUTEX_INITIALIZER;
 static int dlg_state;		/* 0 idle, 1 waiting, 2 answered */
+
+/* DEBUG: why the screen may not change (inject "fbstate", SIGUSR1) */
+static void webos_fbstate(void)
+{
+	extern void nsfb_webos_debug(char *buf, int len);
+	extern void framebuffer_debug_layer(char *buf, int len);
+	extern volatile int dukky_page_hidden;
+	extern fbtk_widget_t *fbtk;
+	char a[200], b[64];
+
+	nsfb_webos_debug(a, sizeof a);
+	framebuffer_debug_layer(b, sizeof b);
+	fprintf(stderr, "FBSTATE %s | %s | redraw %d | dlg %d kbd want %d shown %d "
+		"manual %d pending %d | hidden %d bridge %d\n", a, b,
+		fbtk != NULL ? (int) fbtk_get_redraw_pending(fbtk) : -1,
+		dlg_state, kbd_wanted, kbd_shown, kbd_manual, kbd_pending,
+		dukky_page_hidden, js_bridge);
+}
 static bool dlg_ok;
 static char *dlg_text;
 
@@ -1223,13 +1270,30 @@ bool webos_is_start_page(const char *url)
 	return n > e && strcmp(url + n - e, "/res/welcome.html") == 0;
 }
 
+static void webos_page_json_call(const char *fn, const char *url,
+		const char *title);
+
 void webos_page_loaded(const char *url, const char *title)
+{
+	if (url == NULL || webos_is_start_page(url))
+		return;	/* (the start page is not history) */
+	webos_page_json_call("pageLoaded", url, title);
+}
+
+/* exported interface documented in webos.h */
+void webos_cf_blocked(const char *url, const char *title)
+{
+	if (url != NULL)
+		webos_page_json_call("cfBlocked", url, title);
+}
+
+/* fn({"url": url, "title": title}) in the card */
+static void webos_page_json_call(const char *fn, const char *url,
+		const char *title)
 {
 	char *buf = NULL;
 	size_t len = 0, cap = 0;
 
-	if (url == NULL || webos_is_start_page(url))
-		return;	/* (the start page is not history) */
 	json_str(&buf, &len, &cap, "");	/* allocate */
 	len = 0;
 	if (buf == NULL)
@@ -1249,7 +1313,7 @@ void webos_page_loaded(const char *url, const char *title)
 	}
 	buf[len++] = '}';
 	buf[len] = 0;
-	webos_js_call("pageLoaded", buf);
+	webos_js_call(fn, buf);
 	free(buf);
 }
 
@@ -1270,6 +1334,113 @@ void webos_js_call(const char *fn, const char *arg)
 bool webos_is_hybrid(void)
 {
 	return js_bridge;
+}
+
+/* ---- update check: once per launch, the GitHub releases of RadSurf go
+ * to the card (updateChunk... updateDone), which picks the newest release
+ * with an .ipk and offers it (Preware installs it).  The request goes
+ * through NetSurf's own fetcher: webOS's stock TLS cannot reach GitHub.
+ * <data>/update-test.json, when present, stands in for GitHub. */
+#include "content/fetch.h"
+
+#define UPDATE_URL "https://api.github.com/repos/alan-morford/radsurf/releases?per_page=10"
+#define UPDATE_DELAY_MS 15000
+#define UPDATE_TEST "/media/internal/.netsurf/update-test.json"
+
+static struct fetch *update_fetch;
+static char *update_body;
+static size_t update_len, update_cap;
+
+static void update_deliver(const char *b, size_t n)
+{
+	char chunk[4097];
+	size_t i = 0;
+
+	while (i < n) {
+		size_t k = n - i > 4096 ? 4096 : n - i;
+		/* never split a UTF-8 sequence between two calls */
+		while (k > 1 && i + k < n && ((unsigned char)b[i + k] & 0xC0) == 0x80)
+			k--;
+		memcpy(chunk, b + i, k);
+		chunk[k] = 0;
+		webos_js_call("updateChunk", chunk);
+		i += k;
+	}
+	webos_js_call("updateDone", "");
+}
+
+static void update_cb(const fetch_msg *msg, void *p)
+{
+	(void)p;
+	switch (msg->type) {
+	case FETCH_DATA: {
+		size_t n = msg->data.header_or_data.len;
+		if (update_len + n + 1 > update_cap) {
+			size_t nc = update_cap ? update_cap * 2 : 32768;
+			char *nb;
+			while (nc < update_len + n + 1)
+				nc *= 2;
+			if (nc > 4u << 20 || (nb = realloc(update_body, nc)) == NULL)
+				break;
+			update_body = nb;
+			update_cap = nc;
+		}
+		memcpy(update_body + update_len, msg->data.header_or_data.buf, n);
+		update_len += n;
+		break;
+	}
+	case FETCH_FINISHED:
+		update_fetch = NULL;	/* frees itself */
+		if (update_body != NULL && update_len > 0) {
+			update_body[update_len] = 0;
+			update_deliver(update_body, update_len);
+		}
+		free(update_body);
+		update_body = NULL;
+		break;
+	case FETCH_HEADER:
+	case FETCH_PROGRESS:
+		break;
+	default:
+		/* offline, rate limited, ...: no update offer this time */
+		NSLOG(netsurf, INFO, "update check: no answer (%d)", msg->type);
+		if (update_fetch != NULL)
+			fetch_abort(update_fetch);
+		update_fetch = NULL;
+		free(update_body);
+		update_body = NULL;
+		break;
+	}
+}
+
+static void update_check(void *p)
+{
+	static const char *hdrs[] = {
+		"Accept: application/vnd.github+json", NULL
+	};
+	nsurl *url;
+	FILE *f;
+
+	(void)p;
+	f = fopen(UPDATE_TEST, "r");
+	if (f != NULL) {
+		char *b = malloc(1 << 20);
+		size_t n = b ? fread(b, 1, (1 << 20) - 1, f) : 0;
+		fclose(f);
+		if (b != NULL) {
+			fprintf(stderr, "update check: using %s\n", UPDATE_TEST);
+			update_deliver(b, n);
+			free(b);
+		}
+		return;
+	}
+	if (nsurl_create(UPDATE_URL, &url) != NSERROR_OK)
+		return;
+	update_len = 0;
+	if (fetch_start(url, NULL, update_cb, NULL, true, NULL, NULL, false,
+			false, hdrs, &update_fetch) != NSERROR_OK)
+		update_fetch = NULL;
+	nsurl_unref(url);
 }
 
 /* exported interface documented in webos.h */
@@ -1294,6 +1465,8 @@ void webos_js_init(void)
 	webos_prefs_refresh();
 	webos_js_call("ready", "");
 	fprintf(stderr, "hybrid bridge ready\n");
+	if (access("/media/internal/.netsurf/no-update-check", F_OK) != 0)
+		framebuffer_schedule(UPDATE_DELAY_MS, update_check, NULL);
 }
 
 /* The card has been out of sight a while: give memory back.  webOS
@@ -1363,6 +1536,22 @@ static void webos_mem_watch(void *p)
 	framebuffer_schedule(level > 0 ? 5000 : 10000, webos_mem_watch, NULL);
 }
 
+/* the Home page data (res/welcome.html loads this): recent sites and
+ * bookmarked urls, as a JSON object from the card */
+#define START_BOOKMARKS "/media/internal/.netsurf/startpage.js"
+static void webos_start_bookmarks(const char *json, const char *reload)
+{
+	FILE *f = fopen(START_BOOKMARKS ".tmp", "w");
+	if (f == NULL)
+		return;
+	/* {history: [{title, url}], bookmarks: [url]} from the card */
+	fprintf(f, "window.radStart = %s;\n", json[0] == '{' ? json : "{}");
+	if (fclose(f) == 0)
+		rename(START_BOOKMARKS ".tmp", START_BOOKMARKS);
+	if (reload != NULL && reload[0] == '1')
+		webos_gui_reload_start();
+}
+
 static void webos_run_command(char **a)
 {
 	NSLOG(netsurf, INFO, "js command %s(%s, %s)", a[0], a[1], a[2]);
@@ -1372,6 +1561,11 @@ static void webos_run_command(char **a)
 		webos_set_pref(a[1], a[2]);
 	} else if (strcmp(a[0], "clear") == 0) {
 		webos_clear(a[1]);
+	} else if (strcmp(a[0], "startBookmarks") == 0) {
+		webos_start_bookmarks(a[1], a[2]);
+	} else if (strcmp(a[0], "key") == 0) {
+		/* a hardware keyboard key the card caught (SDL keysym, char) */
+		inject_key(atoi(a[1]), atoi(a[2]));
 	} else if (strcmp(a[0], "paste") == 0) {
 		webos_gui_paste(a[1]);
 	} else if (strcmp(a[0], "editMenu") == 0) {
@@ -1485,3 +1679,150 @@ void webos_debug_init(void)
 }
 
 #endif
+
+
+/*
+ * Favicons for the Home page: each site's icon is kept as
+ * FAVICON_DIR/<host>.<width>.<ext> (host lower case, without "www."), and
+ * FAVICON_INDEX lists them, window.radIcons = {host: [file, width]}.
+ */
+#include <strings.h>
+#include "content/hlcache.h"
+#define FAVICON_DIR "/media/internal/.netsurf/favicons"
+#define FAVICON_INDEX "/media/internal/.netsurf/favicons.js"
+#define FAVICON_MAX (64 * 1024)
+
+static void favicon_write_index(void)
+{
+	DIR *d = opendir(FAVICON_DIR);
+	struct dirent *e;
+	FILE *f;
+	bool first = true;
+
+	if (d == NULL)
+		return;
+	f = fopen(FAVICON_INDEX ".tmp", "w");
+	if (f == NULL) {
+		closedir(d);
+		return;
+	}
+	fputs("window.radIcons = {", f);
+	while ((e = readdir(d)) != NULL) {
+		/* host.width.ext: the host is the name up to the last two dots */
+		char name[300], *ext, *w;
+		if (e->d_name[0] == '.' || strlen(e->d_name) >= sizeof name ||
+		    strchr(e->d_name, '"') != NULL ||
+		    strchr(e->d_name, '\\') != NULL)
+			continue;
+		strcpy(name, e->d_name);
+		ext = strrchr(name, '.');
+		if (ext == NULL)
+			continue;
+		*ext = 0;
+		w = strrchr(name, '.');
+		if (w == NULL)
+			continue;
+		*w++ = 0;
+		fprintf(f, "%s\"%s\":[\"%s\",%d]", first ? "" : ",",
+			name, e->d_name, atoi(w));
+		first = false;
+	}
+	fputs("};\n", f);
+	closedir(d);
+	if (fclose(f) == 0)
+		rename(FAVICON_INDEX ".tmp", FAVICON_INDEX);
+}
+
+/* exported interface documented in webos.h */
+void webos_save_favicon(const char *page, struct hlcache_handle *icon)
+{
+	char host[256], path[400], old[400];
+	const char *h, *m, *ext;
+	const uint8_t *data;
+	size_t size = 0, n = 0;
+	lwc_string *mime;
+	struct stat st;
+	DIR *d;
+	struct dirent *e;
+	FILE *f;
+	bool ok;
+
+	if (page == NULL || icon == NULL ||
+	    (strncmp(page, "http://", 7) != 0 &&
+	     strncmp(page, "https://", 8) != 0))
+		return;
+	/* NetSurf's own stand-in, when the site has none */
+	if (strncmp(nsurl_access(hlcache_handle_get_url(icon)),
+		    "resource:", 9) == 0)
+		return;
+	data = content_get_source_data(icon, &size);
+	if (data == NULL || size == 0 || size > FAVICON_MAX)
+		return;
+	h = strstr(page, "://") + 3;
+	if (strncasecmp(h, "www.", 4) == 0)
+		h += 4;
+	for (; h[n] != 0 && h[n] != '/' && h[n] != ':' && h[n] != '?' &&
+		     h[n] != '#' && n < sizeof host - 1; n++) {
+		char c = h[n];
+		if (c >= 'A' && c <= 'Z')
+			c += 'a' - 'A';
+		if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+		      c == '.' || c == '-'))
+			return;
+		host[n] = c;
+	}
+	host[n] = 0;
+	if (n == 0)
+		return;
+
+	mime = content_get_mime_type(icon);
+	m = mime != NULL ? lwc_string_data(mime) : "";
+	ext = strstr(m, "png") ? "png" : strstr(m, "gif") ? "gif" :
+	      strstr(m, "jpeg") ? "jpg" : strstr(m, "svg") ? "svg" :
+	      strstr(m, "webp") ? "webp" : strstr(m, "bmp") ? "bmp" :
+	      strstr(m, "icon") ? "ico" : NULL;
+	if (mime != NULL)
+		lwc_string_unref(mime);
+	if (ext == NULL)
+		return;
+	snprintf(path, sizeof path, FAVICON_DIR "/%s.%d.%s", host,
+		 content_get_width(icon), ext);
+	/* the same icon as last time: nothing to do */
+	if (stat(path, &st) == 0 && (size_t)st.st_size == size)
+		return;
+
+	mkdir(FAVICON_DIR, 0755);
+	/* this host's older icon goes */
+	d = opendir(FAVICON_DIR);
+	if (d != NULL) {
+		while ((e = readdir(d)) != NULL) {
+			char *dot = strchr(e->d_name, '.');
+			if (strncmp(e->d_name, host, n) == 0 &&
+			    e->d_name[n] == '.' && dot != NULL &&
+			    e->d_name[n + 1] >= '0' && e->d_name[n + 1] <= '9') {
+				snprintf(old, sizeof old, FAVICON_DIR "/%s",
+					 e->d_name);
+				unlink(old);
+			}
+		}
+		closedir(d);
+	}
+	f = fopen(path, "wb");
+	if (f == NULL)
+		return;
+	ok = fwrite(data, 1, size, f) == size;
+	if (fclose(f) != 0 || !ok) {
+		unlink(path);
+		return;
+	}
+	favicon_write_index();
+}
+
+
+/* exported interface documented in webos.h */
+int webos_key_mods(void)
+{
+	SDLMod m = SDL_GetModState();
+	return ((m & KMOD_LSHIFT) ? 1 : 0) | ((m & KMOD_RSHIFT) ? 2 : 0) |
+		((m & KMOD_LCTRL) ? 4 : 0) | ((m & KMOD_RCTRL) ? 8 : 0);
+}

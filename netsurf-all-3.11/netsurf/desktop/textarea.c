@@ -1629,10 +1629,22 @@ static bool textarea_replace_text(struct textarea *ta, size_t b_start,
 			return false;
 	}
 
+	size_t was_len = ta->text.len;
+
 	/* Replace the text in the textarea, and reflow it */
 	if (textarea_replace_text_internal(ta, b_start, b_end, rep, rep_len,
 			add_to_clipboard, byte_delta, r) == false) {
 		return false;
+	}
+
+	/* the placeholder shows (or goes) where no text is: all of it is
+	 * redrawn, not just the text that changed */
+	if (ta->placeholder != NULL &&
+			(was_len <= 1) != (ta->text.len <= 1)) {
+		r->x0 = 0;
+		r->y0 = 0;
+		r->x1 = ta->vis_width;
+		r->y1 = ta->vis_height;
 	}
 
 	if (!(b_start != b_end && rep == NULL && add_to_clipboard) &&
@@ -1974,6 +1986,13 @@ struct textarea *textarea_create(const textarea_flags flags,
 
 
 /* exported interface, documented in textarea.h */
+/* exported interface, documented in textarea.h */
+unsigned int textarea_get_flags(struct textarea *ta)
+{
+	return ta->flags;
+}
+
+
 void textarea_destroy(struct textarea *ta)
 {
 	if (ta->bar_x)

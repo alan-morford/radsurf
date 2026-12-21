@@ -604,6 +604,10 @@ browser_window_update_favicon(hlcache_handle *c,
 		nsurl = nsurl_ref(link->href);
 	}
 
+	if (bw->favicon.page != NULL)
+		nsurl_unref(bw->favicon.page);
+	bw->favicon.page = nsurl_ref(hlcache_handle_get_url(c));
+
 	if (link == NULL) {
 		NSLOG(netsurf, INFO,
 		      "fetching general favicon from '%s'",
@@ -1938,6 +1942,11 @@ nserror browser_window_destroy_internal(struct browser_window *bw)
 		content_close(bw->favicon.current);
 		hlcache_handle_release(bw->favicon.current);
 		bw->favicon.current = NULL;
+	}
+
+	if (bw->favicon.page != NULL) {
+		nsurl_unref(bw->favicon.page);
+		bw->favicon.page = NULL;
 	}
 
 	if (bw->jsheap != NULL) {
@@ -3448,7 +3457,8 @@ browser_window_navigate(struct browser_window *bw,
 		error = browser_window_download(bw,
 						url,
 						referrer,
-						fetch_flags,
+						fetch_flags |
+						LLCACHE_DEST(LLCACHE_DEST_DOCUMENT),
 						fetch_is_post,
 						&post);
 		nsurl_unref(url);
@@ -3626,6 +3636,8 @@ navigate_internal_real(struct browser_window *bw,
 		fetch_flags |= HLCACHE_RETRIEVE_MAY_DOWNLOAD;
 	}
 
+	fetch_flags |= LLCACHE_DEST(bw->parent != NULL ?
+			LLCACHE_DEST_IFRAME : LLCACHE_DEST_DOCUMENT);
 	res = hlcache_handle_retrieve(params->url,
 				      fetch_flags | HLCACHE_RETRIEVE_SNIFF_TYPE,
 				      params->referrer,
@@ -3966,6 +3978,12 @@ nserror browser_window_navigate_up(struct browser_window *bw, bool new_window)
 	return err;
 }
 
+
+/* Exported interface, documented in include/netsurf/browser_window.h */
+nsurl *browser_window_favicon_page(const struct browser_window *bw)
+{
+	return bw != NULL ? bw->favicon.page : NULL;
+}
 
 /* Exported interface, documented in include/netsurf/browser_window.h */
 nsurl* browser_window_access_url(const struct browser_window *bw)

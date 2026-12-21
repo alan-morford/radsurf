@@ -146,6 +146,12 @@ struct browser_window {
 		 * prevents infinite error looping.
 		 */
 		bool failed;
+
+		/**
+		 * the page whose favicon is being (or was last) fetched: a
+		 * page's link starts the fetch before it becomes current
+		 */
+		struct nsurl *page;
 	} favicon;
 
 	/** local history handle. */

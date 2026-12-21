@@ -31,6 +31,7 @@
 #include "utils/inet.h"
 
 #include <assert.h>
+#include <unistd.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <stdbool.h>
@@ -70,24 +71,32 @@
  * The ciphersuites the browser is prepared to use for TLS1.3
  */
 #define CIPHER_SUITES						\
-	"TLS_AES_256_GCM_SHA384:"				\
+	"TLS_AES_128_GCM_SHA256:"				\
 	"TLS_CHACHA20_POLY1305_SHA256:"				\
-	"TLS_AES_128_GCM_SHA256"
+	"TLS_AES_256_GCM_SHA384"
 
 /**
  * The ciphersuites the browser is prepared to use for TLS<1.3
  */
+/* The suites current browsers offer, in their order of preference:
+ * forward secret AEAD first, then the CBC and plain RSA suites kept for
+ * old servers.  (OpenSSL's wider default set, with CCM and DHE suites,
+ * marks a connection as a script's rather than a browser's.) */
 #define CIPHER_LIST						\
-	/* disable everything */				\
-	"-ALL:"							\
-	/* enable TLSv1.2 PFS suites */				\
-	"EECDH+AES+TLSv1.2:EDH+AES+TLSv1.2:"			\
-	/* enable PFS AES GCM suites */				\
-	"EECDH+AESGCM:EDH+AESGCM:"				\
-	/* Enable PFS AES CBC suites */				\
-	"EECDH+AES:EDH+AES:"					\
-	/* Remove any PFS suites using weak DSA key exchange */	\
-	"-DSS"
+	"ECDHE-ECDSA-AES128-GCM-SHA256:"			\
+	"ECDHE-RSA-AES128-GCM-SHA256:"				\
+	"ECDHE-ECDSA-CHACHA20-POLY1305:"			\
+	"ECDHE-RSA-CHACHA20-POLY1305:"				\
+	"ECDHE-ECDSA-AES256-GCM-SHA384:"			\
+	"ECDHE-RSA-AES256-GCM-SHA384:"				\
+	"ECDHE-ECDSA-AES256-SHA:"				\
+	"ECDHE-ECDSA-AES128-SHA:"				\
+	"ECDHE-RSA-AES128-SHA:"					\
+	"ECDHE-RSA-AES256-SHA:"					\
+	"AES128-GCM-SHA256:"					\
+	"AES256-GCM-SHA384:"					\
+	"AES128-SHA:"						\
+	"AES256-SHA"
 
 /* Open SSL compatability for certificate handling */
 #ifdef WITH_OPENSSL
@@ -487,6 +496,94 @@ static struct curl_fetch_info *fetch_alloc(void)
  * Some private data can be passed as the last parameter to fetch_start, and
  * callbacks will contain this.
  */
+/* Fetch Metadata (W3C): sent to potentially trustworthy URLs only */
+static bool fetch_curl_secure_url(nsurl *url)
+{
+	lwc_string *sch = nsurl_get_component(url, NSURL_SCHEME);
+	bool r = false;
+	if (sch != NULL) {
+		r = strcasecmp(lwc_string_data(sch), "https") == 0;
+		lwc_string_unref(sch);
+	}
+	return r;
+}
+
+/* the registrable domain ("site") of a host: its last two labels, or
+ * three under a short second level of a country code (example.co.uk).
+ * No public suffix list in this build; this covers the common cases. */
+static const char *fetch_curl_site_of(const char *h)
+{
+	const char *l1 = NULL, *l2 = NULL, *l3 = NULL, *p;
+	size_t n = strlen(h);
+	if (n == 0)
+		return h;
+	for (p = h + n - 1; p > h; p--) {
+		if (*p != '.')
+			continue;
+		if (l1 == NULL)
+			l1 = p;
+		else if (l2 == NULL)
+			l2 = p;
+		else if (l3 == NULL) {
+			l3 = p;
+			break;
+		}
+	}
+	if (l1 == NULL)
+		return h;
+	if (l2 == NULL)
+		return h;
+	/* host is a.b.tld: second level short and tld two letters */
+	if (strlen(l1 + 1) == 2 && (size_t)(l1 - l2 - 1) <= 3)
+		return l3 != NULL ? l3 + 1 : h;
+	return l2 + 1;
+}
+
+/* Sec-Fetch-Site: the request's URL against its initiator (an Origin or
+ * Referer header value); navigations without one were the user's own */
+static const char *fetch_curl_fetch_site(nsurl *url, const char *init,
+		bool nav)
+{
+	nsurl *iu = NULL;
+	lwc_string *s1, *s2, *h1, *h2, *p1, *p2;
+	const char *r = "cross-site";
+	if (init == NULL) {
+		return nav ? "none" : "cross-site";
+	}
+	while (*init == ' ')
+		init++;
+	if (*init == 0 || strncmp(init, "null", 4) == 0 ||
+	    nsurl_create(init, &iu) != NSERROR_OK) {
+		return nav ? "none" : "cross-site";
+	}
+	s1 = nsurl_get_component(url, NSURL_SCHEME);
+	s2 = nsurl_get_component(iu, NSURL_SCHEME);
+	h1 = nsurl_get_component(url, NSURL_HOST);
+	h2 = nsurl_get_component(iu, NSURL_HOST);
+	p1 = nsurl_get_component(url, NSURL_PORT);
+	p2 = nsurl_get_component(iu, NSURL_PORT);
+	if (s1 && s2 && h1 && h2 &&
+	    strcasecmp(lwc_string_data(s1), lwc_string_data(s2)) == 0) {
+		const char *a = lwc_string_data(h1), *b = lwc_string_data(h2);
+		bool samep = (p1 == NULL && p2 == NULL) ||
+			(p1 && p2 && strcmp(lwc_string_data(p1),
+					    lwc_string_data(p2)) == 0);
+		if (strcasecmp(a, b) == 0 && samep)
+			r = "same-origin";
+		else if (strcasecmp(fetch_curl_site_of(a),
+				    fetch_curl_site_of(b)) == 0)
+			r = "same-site";
+	}
+	if (s1) lwc_string_unref(s1);
+	if (s2) lwc_string_unref(s2);
+	if (h1) lwc_string_unref(h1);
+	if (h2) lwc_string_unref(h2);
+	if (p1) lwc_string_unref(p1);
+	if (p2) lwc_string_unref(p2);
+	nsurl_unref(iu);
+	return r;
+}
+
 static void *
 fetch_curl_setup(struct fetch *parent_fetch,
 		 nsurl *url,
@@ -545,19 +642,71 @@ fetch_curl_setup(struct fetch *parent_fetch,
 		APPEND(fetch->headers, "Accept-Language: en-US,en;q=0.5");
 	}
 
-	/* the Accept header browsers send, unless the caller (a script's
-	 * request) gave its own: without one Akamai's bot filter serves
-	 * an empty page (Amazon, IMDb) */
+	/* What the request is for (Fetch "request destination"), from the
+	 * X-NetSurf-Dest pseudo header: page navigations, subresources and
+	 * script requests ("empty").  It gives the Accept header browsers
+	 * send for it, unless the caller (a script's request) gave its own
+	 * (without one Akamai's bot filter serves an empty page: Amazon,
+	 * IMDb), and the Fetch Metadata headers (Sec-Fetch-*), sent to
+	 * secure URLs as every current browser does. */
 	{
-		bool own = false;
+		bool own = false, user = false;
+		const char *dest = NULL, *ref = NULL, *org = NULL;
+		size_t dl = 0;
+		char s[96];
 		for (i = 0; headers[i] != NULL; i++) {
 			if (strncasecmp(headers[i], "Accept:", 7) == 0)
 				own = true;
+			else if (strncasecmp(headers[i], "X-NetSurf-Dest:", 15) == 0) {
+				dest = headers[i] + 15;
+				while (*dest == ' ')
+					dest++;
+				dl = strcspn(dest, " ");
+				user = strstr(dest + dl, "u") != NULL;
+			} else if (strncasecmp(headers[i], "Referer:", 8) == 0)
+				ref = headers[i] + 8;
+			else if (strncasecmp(headers[i], "Origin:", 7) == 0)
+				org = headers[i] + 7;
 		}
+		if (dest == NULL) {
+			dest = "document";
+			dl = 8;
+		}
+#define DEST(d) (dl == SLEN(d) && strncmp(dest, d, dl) == 0)
 		if (!own) {
-			APPEND(fetch->headers, "Accept: text/html,application/xhtml+xml,"
-			       "application/xml;q=0.9,*/*;q=0.8");
+			const char *acc = "Accept: */*";
+			if (DEST("image"))
+				acc = "Accept: image/webp,image/png,"
+					"image/svg+xml,image/*;q=0.8,*/*;q=0.5";
+			else if (DEST("style"))
+				acc = "Accept: text/css,*/*;q=0.1";
+			else if (DEST("document") || DEST("iframe") ||
+				 DEST("object"))
+				acc = "Accept: text/html,application/xhtml+xml,"
+					"application/xml;q=0.9,*/*;q=0.8";
+			APPEND(fetch->headers, acc);
 		}
+		if (DEST("document") || DEST("iframe")) {
+			APPEND(fetch->headers, "Upgrade-Insecure-Requests: 1");
+		}
+		if (fetch_curl_secure_url(url)) {
+			const char *mode = (DEST("document") || DEST("iframe")) ?
+				"navigate" : (DEST("empty") || DEST("font")) ?
+				"cors" : "no-cors";
+			const char *init = org != NULL ? org : ref;
+			snprintf(s, sizeof s, "Sec-Fetch-Dest: %.*s", (int)dl, dest);
+			APPEND(fetch->headers, s);
+			snprintf(s, sizeof s, "Sec-Fetch-Mode: %s", mode);
+			APPEND(fetch->headers, s);
+			snprintf(s, sizeof s, "Sec-Fetch-Site: %s",
+				 fetch_curl_fetch_site(url, init,
+					DEST("document") || DEST("iframe")));
+			APPEND(fetch->headers, s);
+			if (user && (DEST("document") || DEST("iframe"))) {
+				APPEND(fetch->headers, "Sec-Fetch-User: ?1");
+			}
+		}
+#undef DEST
 	}
 
 	if (nsoption_charp(accept_charset) != NULL &&
@@ -576,6 +725,8 @@ fetch_curl_setup(struct fetch *parent_fetch,
 	/* And add any headers specified by the caller (a script's request
 	 * method comes as the X-NetSurf-Method pseudo header) */
 	for (i = 0; headers[i] != NULL; i++) {
+		if (strncasecmp(headers[i], "X-NetSurf-Dest:", 15) == 0)
+			continue;
 		if (strncasecmp(headers[i], "X-NetSurf-Method:", 17) == 0) {
 			const char *m = headers[i] + 17;
 			while (*m == ' ')
@@ -873,7 +1024,21 @@ fetch_curl_sslctxfun(CURL *curl_handle, void *_sslctx, void *parm)
 #endif
 	}
 
+	/* a ClientHello like a browser's: no OpenSSL-only extensions
+	 * (encrypt_then_mac, post_handshake_auth, which curl turns on),
+	 * the certificate status request browsers make, and their groups
+	 * and signature algorithms in their order */
+#ifdef SSL_OP_NO_ENCRYPT_THEN_MAC
+	options |= SSL_OP_NO_ENCRYPT_THEN_MAC;
+#endif
 	SSL_CTX_set_options(sslctx, options);
+	SSL_CTX_set_post_handshake_auth(sslctx, 0);
+	SSL_CTX_set_tlsext_status_type(sslctx, TLSEXT_STATUSTYPE_ocsp);
+	SSL_CTX_set1_groups_list(sslctx, "X25519:P-256:P-384:P-521");
+	SSL_CTX_set1_sigalgs_list(sslctx,
+		"ECDSA+SHA256:rsa_pss_rsae_sha256:RSA+SHA256:"
+		"ECDSA+SHA384:rsa_pss_rsae_sha384:RSA+SHA384:"
+		"rsa_pss_rsae_sha512:RSA+SHA512:RSA+SHA1");
 
 #ifdef SSL_OP_NO_TICKET
 	SSL_CTX_clear_options(sslctx, SSL_OP_NO_TICKET);
@@ -2097,7 +2262,15 @@ nserror fetch_curl_register(void)
 		SETOPT(CURLOPT_VERBOSE, 1);
 	}
 
-	/* Currently we explode if curl uses HTTP2, so force 1.1. */
+	/* HTTP/1.1 (upstream: older libcurl exploded with HTTP2).  This
+	 * build's curl has nghttp2; HTTP/2 over TLS is opt-in with the
+	 * switch file .netsurf/http2 (measured 2026-12-21: no clear gain on
+	 * the TouchPad, some sites slower) */
+#ifdef __webos__
+	if (access("/media/internal/.netsurf/http2", F_OK) == 0) {
+		SETOPT(CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
+	} else
+#endif
 	SETOPT(CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
 
 	SETOPT(CURLOPT_WRITEFUNCTION, fetch_curl_data);

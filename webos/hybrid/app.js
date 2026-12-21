@@ -22,6 +22,8 @@ enyo.kind({
 		{name: "dialog", kind: "NetSurfDialog", showing: false,
 			onAnswer: "dialogAnswer"},
 		{name: "launchService", kind: "PalmService", service: "palm://com.palm.applicationManager/", method: "open"},
+		{name: "handlerService", kind: "PalmService", service: "palm://com.palm.applicationManager/",
+			method: "getHandlerForExtension", onSuccess: "gotPackageHandler", onFailure: "noPackageHandler"},
 		{name: "launchPointService", kind: "PalmService", service: "palm://com.palm.applicationManager/", method: "addLaunchPoint"},
 		/* tap and hold on a link or an image, as in the stock browser */
 		{name: "contextMenu", kind: "PopupSelect", onSelect: "contextSelect"},
@@ -70,6 +72,32 @@ enyo.kind({
 			]}
 		]},
 		{name: "bookmarkDialog", kind: "NetSurfBookmarkDialog", onAccept: "bookmarkAccept"},
+		/* a newer release on GitHub (the update check) */
+		{name: "updateDialog", kind: "Popup", className: "rad-update", modal: true, dismissWithClick: false,
+			scrim: true, components: [
+			{className: "rad-update-title", content: $L("Update available")},
+			{name: "updateSub", className: "rad-update-sub"},
+			{className: "rad-update-heading", content: $L("What's new")},
+			{name: "updateNotes", kind: "Scroller", className: "rad-update-notes", autoHorizontal: false, horizontal: false,
+				components: [{name: "updateNotesText", className: "rad-update-notes-text", allowHtml: true}]},
+			{className: "rad-update-buttons", components: [
+				{kind: "Button", className: "rad-btn rad-btn-later", caption: $L("Not now"), onclick: "updateLater"},
+				{kind: "Button", className: "rad-btn rad-btn-update", caption: $L("Update"), onclick: "updateNow"}
+			]}
+		]},
+		/* a page a bot check (Cloudflare) will not let through */
+		{name: "cfDialog", kind: "ModalDialog", dismissWithClick: false, components: [
+			{className: "netsurf-prompt-text", content: $L("This site's security check (Cloudflare) doesn't accept RadSurf, so the page can't load here.")},
+			{className: "netsurf-prompt-sub", content: $L("Scan the code to open it on your phone, or share the link.")},
+			{className: "netsurf-qr-box", components: [
+				{name: "cfQr", nodeTag: "canvas", className: "netsurf-qr"}
+			]},
+			{name: "cfUrl", className: "netsurf-qr-url"},
+			{layoutKind: "HFlexLayout", components: [
+				{kind: "Button", flex: 1, caption: $L("Close"), onclick: "closeCfDialog"},
+				{kind: "Button", flex: 1, caption: $L("Share Link"), className: "enyo-button-affirmative", onclick: "shareCfLink"}
+			]}
+		]},
 		{name: "clearDownloadsDialog", kind: "ModalDialog", components: [
 			{className: "netsurf-prompt-text", content: $L("Are you sure you want to clear the Downloads list?")},
 			{className: "netsurf-prompt-sub", content: $L("This will not delete the file(s).")},
@@ -105,7 +133,7 @@ enyo.kind({
 		this.createComponent({kind: enyo.Hybrid, name: "plugin",
 			executable: "netsurf", width: w, height: h,
 			passTouchEvents: true, allowKeyboardFocus: true,
-			cachePlugin: true, bgcolor: "ffffff",
+			cachePlugin: true, bgcolor: "141416",
 			params: [JSON.stringify({target: inTarget || ""}),
 				"-w", String(w), "-h", String(h)],
 			onPluginReady: "pluginReady",
@@ -120,6 +148,9 @@ enyo.kind({
 		this.$.plugin.addCallback("jsDialog", enyo.bind(this, "jsDialog"), true);
 		this.$.plugin.addCallback("siteState", enyo.bind(this, "siteState"), true);
 		this.$.plugin.addCallback("chrome", enyo.bind(this, "chromeButton"), true);
+		this.$.plugin.addCallback("cfBlocked", enyo.bind(this, "cfBlocked"), true);
+		this.$.plugin.addCallback("updateChunk", enyo.bind(this, "updateChunk"), true);
+		this.$.plugin.addCallback("updateDone", enyo.bind(this, "updateDone"), true);
 		this.$.plugin.addCallback("pageLoaded", enyo.bind(this, "pageLoaded"), true);
 		this.$.plugin.addCallback("contextMenu", enyo.bind(this, "contextMenu"), true);
 		this.$.plugin.addCallback("imageSaved", enyo.bind(this, "imageSaved"), true);
@@ -132,10 +163,18 @@ enyo.kind({
 			try { console.log("NSHYB eval " + eval(s)); } catch (e) { console.log("NSHYB eval error " + e); }
 		}), true);
 		/* DEBUG-END */
+		/* a hardware (Bluetooth) keyboard types into whatever has the
+		 * focus: when that is the card's page rather than NetSurf, give
+		 * NetSurf the focus and pass the key on */
+		document.addEventListener("keydown", enyo.bind(this, "strayKeyDown"), true);
+		document.addEventListener("keypress", enyo.bind(this, "strayKeyPress"), true);
 	},
 	/* page timers rest while the card is out of sight */
 	windowActivated: function() {
 		this.hidden = false;
+		if (this.ready) {
+			this.refocus();
+		}
 		/* killed for memory while out of sight: start again now */
 		if (this.dead && this.pendingRestart) {
 			this.pendingRestart = false;
@@ -178,12 +217,16 @@ enyo.kind({
 	pluginReady: function() {
 		this.ready = true;
 		this.dead = false;
+		NetSurfStore.onBookmarksChanged = enyo.bind(this, "sendStartBookmarks");
+		enyo.job("radsurf-startbm", enyo.bind(this, "sendStartBookmarks"), 1500);
 		/* the plugin holds its first frame back until told the card
 		 * shows it (it gets no expose event in a card) */
 		if (!this.shownSent && this.$.plugin) {
 			this.shownSent = true;
 			this.$.plugin.callPluginMethodDeferred(null, "shown");
 		}
+		/* keys from a hardware keyboard go to NetSurf */
+		this.refocus();
 	},
 	/* the NetSurf process ended (crashed, or killed for memory) while the
 	 * card stays: start it again rather than leave a black card.  Not more
@@ -266,7 +309,24 @@ enyo.kind({
 		return this.$.toaster.isOpen && this.$.drawerPane.getViewName() == "downloads";
 	},
 	openDownload: function(inSender, inItem) {
+		if (/\.ipk$/i.test(inItem.path || "")) {
+			/* webOS won't "open" a package for an app: launch the
+			 * system's handler for .ipk (Preware, ...) with the file */
+			this.packageTarget = "file://" + inItem.path;
+			this.$.handlerService.call({extension: "ipk"});
+			return;
+		}
 		this.$.launchService.call({target: "file://" + inItem.path});
+	},
+	gotPackageHandler: function(inSender, inResponse) {
+		this.launchPackage(inResponse && inResponse.appId);
+	},
+	noPackageHandler: function() {
+		this.launchPackage(null);
+	},
+	launchPackage: function(inAppId) {
+		this.$.launchService.call({id: inAppId || "org.webosinternals.preware",
+			params: {target: this.packageTarget}});
 	},
 	cancelDownload: function(inSender, inItem) {
 		this.command("cancelDownload", String(inItem.id));
@@ -277,6 +337,225 @@ enyo.kind({
 		});
 		this.$.downloads.setDownloads(this.downloadList);
 		this.command("navigate", inItem.url);
+	},
+	/* the Home page shows the last 15 sites visited (one per host, the
+	 * latest page there) and marks the bookmarked ones: the plugin keeps
+	 * a copy for it.  History changes on every page, so that is batched. */
+	sendStartBookmarks: function(inKey) {
+		if (inKey == "history") {
+			enyo.job("radsurf-startbm", enyo.bind(this, "sendStartBookmarks"), 2000);
+			return;
+		}
+		var seen = {}, sites = [], h = NetSurfStore.history(), i, m, host;
+		for (i = 0; i < h.length && sites.length < 15; i++) {
+			m = /^https?:\/\/([^\/:?#]+)/i.exec(h[i].url || "");
+			host = m && m[1].toLowerCase().replace(/^www\./, "");
+			if (host && !seen[host]) {
+				seen[host] = true;
+				sites.push({title: String(h[i].title || "").slice(0, 120), url: String(h[i].url).slice(0, 2000)});
+			}
+		}
+		this.command("startBookmarks", enyo.json.stringify({history: sites,
+			bookmarks: NetSurfStore.bookmarks().slice(0, 500).map(function(b) {
+				return String(b.url).slice(0, 2000);
+			})}), inKey == "reload" ? "1" : "");
+	},
+	/* the bookmark for a url (ignoring a trailing slash and #fragment) */
+	findBookmark: function(inUrl) {
+		var k = function(u) {
+			return String(u).replace(/#.*$/, "").replace(/\/+$/, "");
+		}, b = NetSurfStore.bookmarks(), i;
+		for (i = 0; i < b.length; i++) {
+			if (k(b[i].url) == k(inUrl)) {
+				return b[i];
+			}
+		}
+		return null;
+	},
+	/* ---- update check (the plugin fetches GitHub's release list) ---- */
+	updateChunk: function(inPart) {
+		this.updateJson = (this.updateJson || "") + inPart;
+	},
+	updateDone: function() {
+		var json = this.updateJson || "", list, best = null, i, j, r, url, local;
+		this.updateJson = "";
+		try {
+			list = enyo.json.parse(json);
+		} catch (e) {
+			console.log("RadSurf update: unexpected reply");
+			return;
+		}
+		if (!enyo.isArray(list)) {
+			return;
+		}
+		for (i = 0; i < list.length; i++) {
+			r = list[i];
+			if (!r || r.draft || !this.versionParts(r.tag_name).length) {
+				continue;
+			}
+			url = "";
+			for (j = 0; r.assets && j < r.assets.length; j++) {
+				if (/\.ipk$/i.test(r.assets[j].name || "")) {
+					url = r.assets[j].browser_download_url;
+					break;
+				}
+			}
+			if (url && (!best || this.newer(r.tag_name, best.tag))) {
+				best = {tag: r.tag_name, url: url, notes: r.body || ""};
+			}
+		}
+		local = (enyo.fetchAppInfo() || {}).version || "0";
+		if (!best) {
+			return;
+		}
+		best.version = String(best.tag).replace(/^v/i, "");
+		console.log("RadSurf update: latest " + best.version + ", this app " + local);
+		if (!this.newer(best.version, local)) {
+			return;
+		}
+		this.update = best;
+		this.updateLocal = local;
+		this.showUpdate();
+	},
+	versionParts: function(v) {
+		var m = String(v || "").replace(/^v/i, "").match(/^\d+(\.\d+)*/);
+		return m ? m[0].split(".").map(Number) : [];
+	},
+	newer: function(a, b) {
+		var x = this.versionParts(a), y = this.versionParts(b), i, u, w;
+		for (i = 0; i < Math.max(x.length, y.length); i++) {
+			u = x[i] || 0;
+			w = y[i] || 0;
+			if (u != w) {
+				return u > w;
+			}
+		}
+		return false;
+	},
+	/* the release notes' "What's new" section (else all of them) as HTML */
+	updateNotesHtml: function(md) {
+		var lines = String(md).replace(/\r/g, "").split("\n"), out = [], i, l, start = -1,
+			heading = function(t) { return /^\s*#/.test(t) || /^\s*\*\*.+\*\*\s*$/.test(t); },
+			esc = enyo.string.escapeHtml;
+		for (i = 0; i < lines.length; i++) {
+			if (/what('|\u2019)?s new/i.test(lines[i])) {
+				start = i + 1;
+				break;
+			}
+		}
+		if (start >= 0) {
+			for (i = start; i < lines.length && !heading(lines[i]); i++) {}
+			lines = lines.slice(start, i);
+		}
+		for (i = 0; i < lines.length; i++) {
+			l = lines[i].replace(/\s+$/, "");
+			if (!/\S/.test(l)) {
+				if (out.length && out[out.length - 1] != "<br>") {
+					out.push("<br>");
+				}
+				continue;
+			}
+			l = l.replace(/^\s+/, "");
+			if (/^#/.test(l)) {
+				out.push("<div class='rad-note-h'>" + esc(l.replace(/^#+\s*/, "")) + "</div>");
+				continue;
+			}
+			var item = /^[-*]\s/.test(l);
+			if (item) {
+				l = l.slice(2);
+			}
+			l = esc(l.replace(/\*\*/g, "").replace(/`/g, ""));
+			out.push(item ? "<div class='rad-note-li'>\u2022 " + l + "</div>" : "<div>" + l + "</div>");
+		}
+		while (out.length && out[out.length - 1] == "<br>") {
+			out.pop();
+		}
+		return out.join("");
+	},
+	showUpdate: function() {
+		var u = this.update;
+		if (!u || this.updateShown) {
+			return;
+		}
+		/* not over a page's dialog or the bot check notice: try again soon */
+		if (this.$.dialog.showing || this.$.cfDialog.isOpen || this.$.prefs.showing) {
+			enyo.job("radsurf-update", enyo.bind(this, "showUpdate"), 5000);
+			return;
+		}
+		this.updateShown = true;
+		enyo.keyboard.hide();
+		this.$.plugin.hide();
+		this.$.updateDialog.openAtCenter();
+		this.$.updateSub.setContent(enyo.macroize($L("RadSurf {$new} is ready to install. You have {$old}."),
+			{"new": enyo.string.escapeHtml(u.version), old: enyo.string.escapeHtml(this.updateLocal)}));
+		this.$.updateNotesText.setContent(this.updateNotesHtml(u.notes));
+		this.resized();
+	},
+	closeUpdate: function() {
+		this.$.updateDialog.close();
+		this.$.plugin.show();
+		this.resized();
+		this.refocus();
+		enyo.job("netsurf-update", enyo.bind(this, "flushPending"), 100);
+	},
+	updateLater: function() {
+		console.log("RadSurf update: not now");
+		this.closeUpdate();
+	},
+	updateNow: function() {
+		var u = this.update;
+		this.closeUpdate();
+		if (!u) {
+			return;
+		}
+		console.log("RadSurf update: Preware asked to install " + u.url);
+		this.$.launchService.call({id: "org.webosinternals.preware",
+			params: {type: "install", file: u.url}});
+		/* Preware replaces this app's files: close once it is in front */
+		setTimeout(function() { window.close(); }, 2500);
+	},
+	/* the page is held at a bot check: offer it for another device */
+	cfBlocked: function(inJson) {
+		var p, c;
+		try {
+			p = enyo.json.parse(inJson);
+		} catch (e) {
+			return;
+		}
+		if (!p || !p.url || this.$.cfDialog.isOpen) {
+			return;
+		}
+		this.cfPage = p;
+		if (this.$.prefs.showing) {
+			this.$.prefs.hide();
+		}
+		enyo.keyboard.hide();
+		this.$.plugin.hide();
+		this.$.cfDialog.openAtCenter();
+		this.$.cfUrl.setContent(enyo.string.escapeHtml(p.url));
+		c = this.$.cfQr.hasNode();
+		if (c) {
+			try {
+				RadSurfQR.drawTo(c, p.url);
+			} catch (e) {
+				console.log("RadSurf QR: " + e);
+			}
+		}
+		this.resized();
+	},
+	closeCfDialog: function() {
+		this.$.cfDialog.close();
+		this.$.plugin.show();
+		this.resized();
+		this.refocus();
+		enyo.job("netsurf-cfdialog", enyo.bind(this, "flushPending"), 100);
+	},
+	shareCfLink: function() {
+		var p = this.cfPage;
+		this.closeCfDialog();
+		if (p) {
+			this.shareUrl(p.url, p.title);
+		}
 	},
 	confirmClearDownloads: function() {
 		this.$.clearDownloadsDialog.openAtCenter();
@@ -434,6 +713,11 @@ enyo.kind({
 			items.push({caption: $L("Open In New Card"), value: "newCard"},
 				{caption: $L("Share Link"), value: "shareLink"},
 				{caption: $L("Copy URL"), value: "copyLink"});
+			if (/^(https?|ftp):/i.test(t.link)) {
+				items.push(this.findBookmark(t.link) ?
+					{caption: $L("Remove Bookmark"), value: "unbookmark"} :
+					{caption: $L("Add to Bookmarks"), value: "bookmark"});
+			}
 		}
 		if (t.image) {
 			items.push({caption: $L("Copy To Photos"), value: "copyToPhotos"},
@@ -461,12 +745,34 @@ enyo.kind({
 		} else if (v == "copyLink") {
 			enyo.dom.setClipboard(t.link);
 			enyo.windows.addBannerMessage($L("Link Copied to clipboard"), enyo.json.stringify({dontLaunch: true}));
+		} else if (v == "bookmark" || v == "unbookmark") {
+			this.bookmarkLink(t.link, v == "bookmark");
 		} else if (v == "copyToPhotos" || v == "setWallpaper") {
 			this.command("saveImage", "/media/internal/downloads", v);
 		} else if (v == "shareImage") {
 			this.command("saveImage", "/tmp", v);
 		}
 		this.refocus();
+	},
+	/* tap and hold on a link: bookmark it (titled from history) or not */
+	bookmarkLink: function(inUrl, inAdd) {
+		var b = this.findBookmark(inUrl), h = NetSurfStore.history(), title = "", i,
+			quiet = enyo.json.stringify({dontLaunch: true});
+		if (inAdd && !b) {
+			for (i = 0; i < h.length; i++) {
+				if (h[i].url == inUrl) {
+					title = h[i].title;
+					break;
+				}
+			}
+			NetSurfStore.addBookmark(title || inUrl, inUrl);
+			enyo.windows.addBannerMessage($L("Bookmark added"), quiet);
+		} else if (!inAdd && b) {
+			NetSurfStore.deleteBookmark(b.id);
+			enyo.windows.addBannerMessage($L("Bookmark removed"), quiet);
+		}
+		/* the Home page shows the marks: the plugin shows it again */
+		this.sendStartBookmarks("reload");
 	},
 	/* the plugin saved the held image: {op, ok, path, url} */
 	imageSaved: function(inJson) {
@@ -650,6 +956,30 @@ enyo.kind({
 	},
 	keyboardShown: function(inSender, inEvent) {
 		this.command("keyboard", inEvent.showing ? "shown" : "hidden");
+	},
+	/* SDL keysyms for the keys that type no character */
+	strayKeys: {8: 8, 9: 9, 13: 13, 27: 27, 33: 280, 34: 281, 35: 279, 36: 278,
+		37: 276, 38: 273, 39: 275, 40: 274, 46: 127},
+	strayTarget: function(e) {
+		var t = e.target && e.target.nodeName;
+		return this.ready && !this.hidden && (t == "BODY" || t == "HTML" || !t) &&
+			!this.$.prefs.showing && !this.$.dialog.showing;
+	},
+	strayKeyDown: function(e) {
+		var sym = this.strayKeys[e.keyCode];
+		if (sym && this.strayTarget(e)) {
+			this.refocus();
+			this.command("key", String(sym), "0");
+			e.preventDefault();
+		}
+	},
+	strayKeyPress: function(e) {
+		var c = e.charCode || 0;
+		if (c >= 32 && this.strayTarget(e)) {
+			this.refocus();
+			this.command("key", "0", String(c));
+			e.preventDefault();
+		}
 	},
 	refocus: function() {
 		var n = this.$.plugin.hasNode();

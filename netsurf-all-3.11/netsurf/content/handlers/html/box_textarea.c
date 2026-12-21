@@ -63,7 +63,7 @@ nserror box_textarea_keypress(html_content *html, struct box *box, uint32_t key)
 	switch (key) {
 	case NS_KEY_NL:
 	case NS_KEY_CR:
-		if (form) {
+		if (form && form_submit_event(form)) {
 			res = form_submit(content_get_url(c),
 					  html->bw,
 					  form,
@@ -336,6 +336,27 @@ bool box_textarea_create_textarea(html_content *html,
 		ta_flags |= TEXTAREA_READONLY;
 
 	gadget->data.text.data.gadget = gadget;
+
+	/* a layout rebuild (rebox) makes new boxes for the same control: keep
+	 * its text widget, so the caret, selection, scroll and any text not
+	 * yet synced survive (a fresh one put the caret back at the start
+	 * while the user typed, and leaked the old one) */
+	if (gadget->data.text.ta != NULL) {
+		const unsigned int m = TEXTAREA_DEFAULT | TEXTAREA_MULTILINE |
+				TEXTAREA_PASSWORD | TEXTAREA_READONLY;
+		if ((textarea_get_flags(gadget->data.text.ta) & m) ==
+		    (ta_flags & m)) {
+			if (dom_text != NULL)
+				dom_string_unref(dom_text);
+			return true;
+		}
+		textarea_destroy(gadget->data.text.ta);
+		gadget->data.text.ta = NULL;
+		if (gadget->data.text.initial != NULL) {
+			dom_string_unref(gadget->data.text.initial);
+			gadget->data.text.initial = NULL;
+		}
+	}
 
 	/* Reset to correct values by layout */
 	ta_setup.width = 200;

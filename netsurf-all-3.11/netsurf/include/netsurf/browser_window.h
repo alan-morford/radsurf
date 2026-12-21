@@ -235,6 +235,12 @@ nserror browser_window_navigate_up(struct browser_window *bw, bool new_window);
 struct nsurl* browser_window_access_url(const struct browser_window *bw);
 
 /**
+ * The page whose favicon the window fetched last (it may not be the current
+ * page yet): NULL if none.  The reference stays the window's.
+ */
+struct nsurl *browser_window_favicon_page(const struct browser_window *bw);
+
+/**
  * Access a browser window's URL.
  *
  * \param[in]  bw        browser window

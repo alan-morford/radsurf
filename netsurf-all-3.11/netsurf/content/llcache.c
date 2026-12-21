@@ -919,7 +919,7 @@ static nserror llcache_object_refetch(llcache_object *object)
 	}
 
 	/* Generate headers */
-	headers = malloc(4 * sizeof(char *));
+	headers = malloc(5 * sizeof(char *));
 	if (headers == NULL) {
 		return NSERROR_NOMEM;
 	}
@@ -966,6 +966,28 @@ static nserror llcache_object_refetch(llcache_object *object)
 				       object->fetch.referer,
 				       &headers[header_idx]) == NSERROR_OK) {
 			header_idx++;
+		}
+	}
+	/* request destination, for the fetcher's Sec-Fetch-* headers */
+	{
+		static const char *const dn[] = { NULL, "document", "iframe",
+			"script", "style", "image", "font", "object" };
+		unsigned d = (object->fetch.flags & LLCACHE_DEST_MASK) >>
+				LLCACHE_DEST_SHIFT;
+		if (d > 0 && d < sizeof dn / sizeof dn[0]) {
+			const size_t len = SLEN("X-NetSurf-Dest: ") + 11;
+			/* a verifiable navigation is one the user made */
+			bool user = (d == LLCACHE_DEST_DOCUMENT ||
+				     d == LLCACHE_DEST_IFRAME) &&
+				(object->fetch.flags &
+				 LLCACHE_RETRIEVE_VERIFIABLE);
+			headers[header_idx] = malloc(len);
+			if (headers[header_idx] != NULL) {
+				snprintf(headers[header_idx], len,
+					 "X-NetSurf-Dest: %s%s", dn[d],
+					 user ? " u" : "");
+				header_idx++;
+			}
 		}
 	}
 	headers[header_idx] = NULL;

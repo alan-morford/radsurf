@@ -792,11 +792,19 @@ exec_inline_script(html_content *c, dom_node *node, dom_string *mimetype)
 	}
 #endif
 	if (script_handler != NULL) {
+		/* an inline script's source is its document (error stacks
+		 * name the page's URL, as in browsers); the leading \001
+		 * tells js_exec that it is inline */
+		char iname[1024];
+		const char *pu = nsurl_access(content_get_url(&c->base));
+		size_t pl = strcspn(pu, "#");
+		snprintf(iname, sizeof iname, "\001%.*s",
+			 (int)(pl < sizeof iname - 2 ? pl : sizeof iname - 2), pu);
 		js_set_current_script(c->jsthread, node);
 		script_handler(c->jsthread,
 			       (const uint8_t *)dom_string_data(script),
 			       dom_string_byte_length(script),
-			       "?inline script?");
+			       iname);
 		js_set_current_script(c->jsthread, NULL);
 	}
 	return DOM_HUBBUB_OK;

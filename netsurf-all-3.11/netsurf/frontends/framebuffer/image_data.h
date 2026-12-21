@@ -47,6 +47,8 @@ extern struct fbtk_bitmap stop_image_p;
 extern struct fbtk_bitmap history_image_p;
 extern struct fbtk_bitmap osk_image_p;
 extern struct fbtk_bitmap lock_image;
+extern struct fbtk_bitmap home_image;
+extern struct fbtk_bitmap home_image_p;
 extern struct fbtk_bitmap share_image;
 extern struct fbtk_bitmap share_image_p;
 extern struct fbtk_bitmap newcard_image;

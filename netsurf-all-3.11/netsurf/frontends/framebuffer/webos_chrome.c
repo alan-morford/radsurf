@@ -393,6 +393,8 @@ struct fbtk_bitmap *webos_pressed_image(struct fbtk_bitmap *image)
 		return &newcard_image_p;
 	if (image == &bookmarks_image)
 		return &bookmarks_image_p;
+	if (image == &home_image)
+		return &home_image_p;
 	return NULL;
 }
 

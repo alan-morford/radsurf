@@ -63,6 +63,22 @@ enum llcache_retrieve_flag {
 	LLCACHE_RETRIEVE_STREAM_DATA    = (1 << 3)
 };
 
+/* What the request is for (Fetch: request destination), in bits 8-11 of
+ * the retrieve flags; sent as the Sec-Fetch-* headers (Fetch Metadata) */
+#define LLCACHE_DEST_SHIFT 8
+#define LLCACHE_DEST_MASK (0xfu << LLCACHE_DEST_SHIFT)
+enum llcache_dest {
+	LLCACHE_DEST_NONE = 0,
+	LLCACHE_DEST_DOCUMENT,	/* top level navigation */
+	LLCACHE_DEST_IFRAME,	/* navigation in a frame */
+	LLCACHE_DEST_SCRIPT,
+	LLCACHE_DEST_STYLE,
+	LLCACHE_DEST_IMAGE,
+	LLCACHE_DEST_FONT,
+	LLCACHE_DEST_OBJECT
+};
+#define LLCACHE_DEST(d) ((uint32_t)(d) << LLCACHE_DEST_SHIFT)
+
 /** Low-level cache event types */
 typedef enum {
 	LLCACHE_EVENT_GOT_CERTS,        /**< SSL certificates arrived */
@@ -259,7 +275,8 @@ nsurl *llcache_handle_get_url(const llcache_handle *handle);
  * Retrieve the HTTP response status of a low-level cache object
  *
  * \param handle  Handle to retrieve status from
- * eturn the status (200, 404...), or 0 if not an HTTP response
+ * 
+eturn the status (200, 404...), or 0 if not an HTTP response
  */
 long llcache_handle_get_http_code(const llcache_handle *handle);
 

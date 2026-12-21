@@ -264,10 +264,15 @@ static inline dom_node_internal *nl_next(dom_nodelist *list,
 	if (cur->next != NULL)
 		return cur->next;
 	parent = cur->parent;
-	while (parent != list->root && cur == parent->last_child) {
+	/* a parent chain that does not lead back to the root (a subtree
+	 * moved away under us): stop rather than run off the top */
+	while (parent != NULL && parent != list->root &&
+			cur == parent->last_child) {
 		cur = parent;
 		parent = parent->parent;
 	}
+	if (parent == NULL)
+		return NULL;
 	return cur->next;
 }
 

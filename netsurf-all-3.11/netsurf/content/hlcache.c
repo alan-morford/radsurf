@@ -713,6 +713,19 @@ hlcache_handle_retrieve(nsurl *url,
 		ctx->child.quirks = child->quirks;
 	}
 
+	/* the request destination, from what the caller accepts, unless
+	 * it said (navigations say document or iframe) */
+	if ((flags & LLCACHE_DEST_MASK) == 0) {
+		if (accepted_types == CONTENT_CSS)
+			flags |= LLCACHE_DEST(LLCACHE_DEST_STYLE);
+		else if (accepted_types == CONTENT_SCRIPT)
+			flags |= LLCACHE_DEST(LLCACHE_DEST_SCRIPT);
+		else if (accepted_types == CONTENT_IMAGE)
+			flags |= LLCACHE_DEST(LLCACHE_DEST_IMAGE);
+		else if (accepted_types != CONTENT_ANY)
+			flags |= LLCACHE_DEST(LLCACHE_DEST_OBJECT);
+	}
+
 	ctx->flags = flags;
 	ctx->accepted_types = accepted_types;
 

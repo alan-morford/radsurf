@@ -1,43 +1,104 @@
 <!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>RadSurf</title>
+<html><head><meta charset="utf-8"><title>Home</title>
 <style>
-html, body { margin: 0; padding: 0; background: #fff; }
-body { font-family: sans-serif; color: #333; }
-.top { background: #3a3d42; color: #fff; padding: 36px 0 30px; text-align: center; }
-.top h1 { margin: 0; font-size: 44px; font-weight: normal; letter-spacing: 1px; }
-.top p { margin: 8px 0 0; color: #c9ccd1; font-size: 16px; }
-.search { margin: 40px auto 0; width: 600px; text-align: center; }
-.search input { vertical-align: middle; }
-.search input[type=text] { width: 430px; font-size: 20px; padding: 8px 10px; border: 1px solid #b8bcc2; border-radius: 6px; }
-.search input[type=submit] { font-size: 18px; padding: 8px 18px; margin-left: 6px; border: 1px solid #2f6fb7; border-radius: 6px; background: #3b82d0; color: #fff; }
-.tips { margin: 40px auto; width: 640px; font-size: 15px; line-height: 1.5; color: #555; }
-.tips h2 { font-size: 17px; color: #333; margin: 0 0 6px; }
-.tips ul { margin: 0; padding-left: 20px; }
-.foot { margin: 30px auto; width: 640px; font-size: 13px; color: #888; border-top: 1px solid #ddd; padding-top: 10px; }
-.foot a { color: #3b82d0; }
-</style></head>
+html, body { margin: 0; padding: 0; background: #141416; }
+body { font-family: sans-serif; color: #eee; }
+h1 { font-size: 22px; font-weight: normal; color: #cfcfd4; margin: 0; padding: 22px 0 10px 28px; }
+.grid { margin: 6px 0 30px 0; display: flex; flex-wrap: wrap; }
+a.site { display: block; position: relative; width: 180px; height: 160px; margin: 0 16px 16px 0; background: #232327;
+	border-radius: 14px; text-decoration: none; color: #eee; overflow: hidden; text-align: center; }
+a.site .b { width: 54px; padding-left: 2px; height: 51px; line-height: 51px; padding-bottom: 5px; border-radius: 28px;
+	font-size: 26px; font-weight: bold; color: #fff; margin: 16px auto 9px auto; text-align: center; }
+a.site .i { display: block; width: 56px; height: 56px; margin: 16px auto 9px auto; text-align: center;
+	background: #f2f2f4; border-radius: 13px; }
+a.site .i img { margin-top: 8px; width: 40px; height: 40px; }
+a.site .i img.s { margin-top: 12px; width: 32px; height: 32px; }
+a.site .t { font-size: 15px; line-height: 19px; height: 38px; overflow: hidden; word-wrap: break-word;
+	padding: 0 10px; }
+a.site .h { font-size: 12px; color: #8b8b93; padding: 3px 10px 0 10px; white-space: nowrap; overflow: hidden;
+	text-overflow: ellipsis; }
+a.site .r { position: absolute; top: 0; right: 14px; width: 14px; height: 21px;
+	background: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAA4AAAAVCAYAAAB2Wd+JAAABa0lEQVR42u2UPUtCYRTHz/+5V6qppmgz3Fz8FPe6uASFUHsfQRoqEPoC4hDhhwgEF72Kgq5CFJiD6L2G4FZjeu/z/BtKsaHXLeg3HvidFzjngOQWyRsR2ZSvoYggDMM9KZfLO7PZ7Jk/oFarHdnz+RxRFJlYLLbM+GE5kgAQhqGyRUTwirzFP+0VgACgkl/yL/4NkSSNMfyRuFgtpRRI8luiMcYAQL/ff6jX67cAYIwxn4rGGKOUUr7vTzOZTMF13YtGo3GnlFJa63eyvdqeZVnK9/2p67rF4XB4SVIDgOd5Z47jpKIo0rZtW0tRa60BYDQaTdPpdHEwGBRIzrPZLEheA6DneeeO46SWM5dKpW2SDIJgmkgkTkRkg6Ra3GU+n1ckLRE5qFarNyRZqVQOpdvt7vZ6vSCZTJ6KyPqqtGBF3u90Or12u31sichaLpd7Go/HVyRnAPj2CZa0Wi0CQLPZvI/H44+TyaT/AkhF/k71XyEBAAAAAElFTkSuQmCC) no-repeat; }
+.empty { text-align: center; color: #8b8b93; font-size: 16px; padding-top: 60px; }
+</style>
+<script src="file:///media/internal/.netsurf/startpage.js"></script>
+<script src="file:///media/internal/.netsurf/favicons.js"></script>
+</head>
 <body>
-<div class="top">
-<h1>RadSurf</h1>
-<p>A fast, light web browser for the HP TouchPad &middot; 0.2.0 alpha</p>
-</div>
-
-<form class="search" method="get" action="https://html.duckduckgo.com/html/">
-<input type="text" name="q" placeholder="Search the web"><input type="submit" value="Search">
-</form>
-
-<div class="tips">
-<h2>Getting started</h2>
-<ul>
-<li>Tap the address bar to type an address or search words.</li>
-<li>Drag to scroll, pinch to zoom, tap and hold to select text or for link options.</li>
-<li>Bookmarks, history and downloads are under the bookmarks button at the top right.</li>
-<li>Tap <b>RadSurf</b> at the top left for Preferences, Reader View, Help, and <b>Report</b> to send in a page that does not work well.</li>
-</ul>
-</div>
-
-<div class="foot">
-RadSurf is free software under the GNU General Public License v2, based on the
-<a href="https://www.netsurf-browser.org/">NetSurf</a> browser engine.
-</div>
+<h1>Home</h1>
+<div class="grid" id="grid"></div>
+<script>
+(function () {
+	var st = window.radStart || {}, list = st.history || [], marks = {}, icons = window.radIcons || {},
+		grid = document.getElementById('grid'), i;
+	/* badge colours: a few to tell the sites apart */
+	var COLS = ['#e60012', '#1fae1f', '#2f7fd8', '#d9720b', '#8e44c9', '#c2185b', '#00897b'];
+	function host(u) {
+		var m = /^[a-z]+:\/\/([^\/:?#]+)/i.exec(u);
+		return m ? m[1].replace(/^www\./, '') : u;
+	}
+	function key(u) {
+		return String(u).replace(/#.*$/, '').replace(/\/+$/, '');
+	}
+	function hash(s) {
+		var h = 0, k;
+		for (k = 0; k < s.length; k++) h = (h * 31 + s.charCodeAt(k)) | 0;
+		return Math.abs(h);
+	}
+	for (i = 0; i < (st.bookmarks || []).length; i++)
+		marks[key(st.bookmarks[i])] = true;
+	if (!list.length) {
+		var e = document.createElement('div');
+		e.className = 'empty';
+		e.textContent = 'Sites you visit show up here.';
+		grid.parentNode.insertBefore(e, grid);
+		return;
+	}
+	/* five whole-pixel columns, centred (percentages round unevenly) */
+	var W = document.documentElement.clientWidth || window.innerWidth || 1024,
+		GAP = 16, tw = Math.floor((W - 56 - 4 * GAP) / 5),
+		left = Math.floor((W - (5 * tw + 4 * GAP)) / 2);
+	grid.style.width = (5 * tw + 4 * GAP) + 'px';
+	grid.style.marginLeft = left + 'px';
+	document.getElementsByTagName('h1')[0].style.paddingLeft = left + 'px';
+	for (i = 0; i < list.length && i < 15; i++) {
+		var s = list[i], h = host(s.url), a = document.createElement('a'),
+			badge = document.createElement('div'), t = document.createElement('div'),
+			hd = document.createElement('div'),
+			letter = (h.replace(/[^a-z0-9]/ig, '').charAt(0) || '?').toUpperCase();
+		a.className = 'site';
+		a.href = s.url;
+		a.style.width = tw + 'px';
+		a.style.marginRight = (i % 5 == 4 ? 0 : GAP) + 'px';
+		a.style.marginBottom = GAP + 'px';
+		if (icons[h]) {
+			/* the site's own icon; small ones at twice their size */
+			var img = document.createElement('img');
+			img.src = 'file:///media/internal/.netsurf/favicons/' + icons[h][0];
+			img.alt = '';
+			if (icons[h][1] > 0 && icons[h][1] < 32)
+				img.className = 's';
+			badge.className = 'i';
+			badge.appendChild(img);
+		} else {
+			badge.className = 'b';
+			badge.style.backgroundColor = COLS[hash(h) % COLS.length];
+			badge.textContent = letter;
+		}
+		t.className = 't';
+		t.textContent = (!s.title || /^[a-z]+:\/\//i.test(s.title)) ? h : s.title;
+		hd.className = 'h';
+		hd.textContent = h;
+		a.appendChild(badge);
+		a.appendChild(t);
+		a.appendChild(hd);
+		if (marks[key(s.url)]) {
+			var r = document.createElement('div');
+			r.className = 'r';
+			a.appendChild(r);
+		}
+		grid.appendChild(a);
+	}
+})();
+</script>
 </body></html>

@@ -119,6 +119,8 @@ FB_IMAGE_newcard_image := icons/newcard.png
 FB_IMAGE_newcard_image_p := icons/newcard_p.png
 FB_IMAGE_bookmarks_image := icons/bookmarks.png
 FB_IMAGE_bookmarks_image_p := icons/bookmarks_p.png
+FB_IMAGE_home_image := icons/home.png
+FB_IMAGE_home_image_p := icons/home_p.png
 
 FB_IMAGE_pointer_image := pointers/default.png
 FB_IMAGE_hand_image := pointers/point.png

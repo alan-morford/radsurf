@@ -33,6 +33,7 @@
 
 #include "utils/utils.h"
 #include "utils/nsoption.h"
+#include "utils/utf8.h"
 #include "utils/filepath.h"
 #include "utils/log.h"
 #include "utils/messages.h"
@@ -397,6 +398,14 @@ fb_redraw(fbtk_widget_t *widget,
 	clip.x1 = bwidget->redraw_box.x1;
 	clip.y1 = bwidget->redraw_box.y1;
 
+#ifdef __webos__
+	if (!browser_window_has_content(bw)) {
+		/* nothing to show yet (starting up): the Home page's colour,
+		 * not a white flash before it */
+		nsfb_plot_rectangle_fill(nsfb, &bwidget->redraw_box,
+					 0xFF161414);
+	} else
+#endif
 	browser_window_redraw(bw,
 			x - bwidget->scrollx,
 			y - bwidget->scrolly,
@@ -1305,6 +1314,18 @@ void webos_gui_reload(void)
 {
 	if (window_list != NULL)
 		browser_window_reload(window_list->bw, false);
+}
+
+/* exported interface documented in webos.h */
+void webos_gui_reload_start(void)
+{
+	nsurl *u;
+
+	if (window_list == NULL)
+		return;
+	u = browser_window_access_url(window_list->bw);
+	if (u != NULL && webos_is_start_page(nsurl_access(u)))
+		browser_window_reload(window_list->bw, true);
 }
 
 /* tell the app which site is showing and whether its scripts run, for the
@@ -2888,6 +2909,10 @@ fb_browser_window_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 }
 
 
+#ifdef __webos__
+static void webos_url_take_char(struct gui_window *gw, int ucs4);
+#endif
+
 static int
 fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
@@ -2899,6 +2924,14 @@ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 #ifdef __webos__
 	if (cbi->event->type == NSFB_EVENT_KEY_DOWN)
 		webos_note_activation();
+	/* a key typed: the keys held now (a release may have gone to the
+	 * address bar) */
+	if (cbi->event->type == NSFB_EVENT_KEY_DOWN &&
+	    cbi->event->value.keycode != NSFB_KEY_LSHIFT &&
+	    cbi->event->value.keycode != NSFB_KEY_RSHIFT &&
+	    cbi->event->value.keycode != NSFB_KEY_LCTRL &&
+	    cbi->event->value.keycode != NSFB_KEY_RCTRL)
+		modifier = webos_key_mods();
 #endif
 
 	switch (cbi->event->type) {
@@ -3051,8 +3084,19 @@ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		default:
 			ucs4 = fbtk_keycode_to_ucs4(cbi->event->value.keycode,
 						    modifier);
-			if (ucs4 != -1)
-				browser_window_key_press(gw->bw, ucs4);
+			if (ucs4 != -1 &&
+			    !browser_window_key_press(gw->bw, ucs4)) {
+#ifdef __webos__
+				/* typing (a hardware keyboard) with no text
+				 * field in use: it goes to the address bar,
+				 * first letter included.  Space still
+				 * scrolls; Ctrl keys are shortcuts. */
+				if (ucs4 > 32 && ucs4 != 127 &&
+				    !(modifier & (FBTK_MOD_LCTRL |
+						  FBTK_MOD_RCTRL)))
+					webos_url_take_char(gw, ucs4);
+#endif
+			}
 			break;
 		}
 		break;
@@ -3138,6 +3182,19 @@ fb_rightarrow_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	fb_update_back_forward(gw);
 	return 1;
 
+}
+
+/* home icon (webOS action bar): the start page */
+static int
+fb_home_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+{
+	const char *home = nsoption_charp(homepage_url);
+
+	if (cbi->event->type != NSFB_EVENT_KEY_UP)
+		return 0;
+	webos_gui_navigate(home != NULL && home[0] != '\0' ?
+			   home : "about:welcome");
+	return 1;
 }
 
 /* reload icon click routine */
@@ -3501,6 +3558,32 @@ static int webos_url_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	uh_no_inline = (k == NSFB_KEY_BACKSPACE || k == NSFB_KEY_DELETE);
 	framebuffer_schedule(120, uh_update, NULL);
 	return r;
+}
+
+/* a character typed at the page, which had no use for it: start editing
+ * the address bar with it (everything there is replaced, as when the bar
+ * is tapped and typed into) */
+static void webos_url_take_char(struct gui_window *gw, int ucs4)
+{
+	nsfb_event_t ev;
+	char buf[8];
+	size_t n;
+
+	if (gw == NULL || gw->url == NULL)
+		return;
+	memset(&ev, 0, sizeof(ev));
+	ev.value.keycode = NSFB_KEY_MOUSE_1;
+	fbtk_set_focus(gw->url);
+	ev.type = NSFB_EVENT_KEY_DOWN;
+	fbtk_post_callback(gw->url, FBTK_CBT_CLICK, &ev, 20, 10);
+	ev.type = NSFB_EVENT_KEY_UP;
+	fbtk_post_callback(gw->url, FBTK_CBT_CLICK, &ev, 20, 10);
+	n = utf8_from_ucs4(ucs4, buf);
+	buf[n] = '\0';
+	fbtk_text_replace_selection(gw->url, buf);
+	uh_gw = gw;
+	uh_no_inline = false;
+	framebuffer_schedule(120, uh_update, NULL);
 }
 
 /* Enter on a word that is no address: the site from history it starts a
@@ -4031,6 +4114,28 @@ webos_chrome_button_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	return 0;
 }
 
+/* leaving the address bar without Enter: it shows the page's address
+ * again, as the webOS browser's does */
+static fbtk_callback url_text_strip;
+static void webos_update_lock(struct gui_window *gw, const char *url);
+static int webos_url_strip(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+{
+	struct gui_window *gw = cbi->context;
+	nsurl *u;
+	int r = url_text_strip != NULL ? url_text_strip(widget, cbi) : 0;
+
+	uh_close_list();
+	if (gw == NULL || gw->bw == NULL)
+		return r;
+	u = browser_window_access_url(gw->bw);
+	if (u == NULL)
+		return r;
+	fbtk_set_text(gw->url, webos_is_start_page(nsurl_access(u)) ?
+		      "" : nsurl_access(u));
+	webos_update_lock(gw, nsurl_access(u));
+	return r;
+}
+
 /* the share, new card and bookmarks buttons, moved when the card turns */
 static fbtk_widget_t *webos_right_buttons[3];
 
@@ -4060,6 +4165,10 @@ create_webos_toolbar(struct gui_window *gw)
 	gw->forward = fbtk_create_button(toolbar, 8 + left_arrow.width, 0,
 			right_arrow.width, bh, FBTK_CHROME_BG,
 			&right_arrow, fb_rightarrow_click, gw);
+	(void) fbtk_create_button(toolbar,
+			8 + left_arrow.width + right_arrow.width, 0,
+			home_image.width, bh, FBTK_CHROME_BG,
+			&home_image, fb_home_click, gw);
 
 	/* share, new card, bookmarks: handled by the Enyo side */
 	{
@@ -4100,13 +4209,14 @@ create_webos_toolbar(struct gui_window *gw)
 					  webos_url_click, gw);
 	url_text_input = fbtk_set_handler(gw->url, FBTK_CBT_INPUT,
 					  webos_url_input, gw);
+	url_text_strip = fbtk_set_handler(gw->url, FBTK_CBT_STRIP_FOCUS,
+					  webos_url_strip, gw);
 
 	fbtk_set_mapping(toolbar, true);
 
 	return toolbar;
 }
 
-static void webos_update_lock(struct gui_window *gw, const char *url);
 
 /* the card turned (or was resized): lay the action bar and the page out
  * for the new width; the page is reformatted for it */
@@ -4924,6 +5034,10 @@ static void webos_log_load(struct gui_window *gw)
 	fprintf(stderr, "BENCH done ms=%llu rss=%ld hwm=%ld url=%s\n",
 		(unsigned long long)(now - webos_load_start), rss, hwm,
 		u ? u : "-");
+	{
+		extern void webos_fbstate_pub(void);
+		webos_fbstate_pub();
+	}
 }
 #endif
 
@@ -5115,9 +5229,24 @@ webos_console_log(struct gui_window *gw, browser_window_console_source src,
 }
 #endif
 
+#ifdef __webos__
+/* the page's favicon arrived: the Home page shows it */
+static void webos_set_icon(struct gui_window *gw, struct hlcache_handle *icon)
+{
+	nsurl *u;
+
+	if (gw == NULL || icon == NULL || gw->bw == NULL)
+		return;
+	u = browser_window_favicon_page(gw->bw);
+	if (u != NULL)
+		webos_save_favicon(nsurl_access(u), icon);
+}
+#endif
+
 static struct gui_window_table framebuffer_window_table = {
 #ifdef __webos__
 	.console_log = webos_console_log,
+	.set_icon = webos_set_icon,
 #endif
 	.create = gui_window_create,
 	.destroy = gui_window_destroy,

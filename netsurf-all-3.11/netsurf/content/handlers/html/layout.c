@@ -510,6 +510,34 @@ static inline bool box_has_percentage_max_width(struct box *b)
 }
 
 /**
+ * Width of the collapsed space that follows an atomic inline (inline-block,
+ * inline-flex, image, form control): measured in the font of the text it
+ * belongs to, i.e. the containing block's (a parent with font-size: 0
+ * makes it vanish, as authors rely on).  0 if no space follows.
+ */
+static int layout_atomic_space(const html_content *content, struct box *b)
+{
+	if (b->space == 0)
+		return 0;
+	if (b->space == UNKNOWN_WIDTH) {
+		const css_computed_style *st = b->style;
+		plot_font_style_t fs;
+		if (b->parent != NULL && b->parent->parent != NULL &&
+		    b->parent->parent->style != NULL)
+			st = b->parent->parent->style;
+		if (st == NULL)
+			return 0;
+		font_plot_style_from_css(&content->unit_len_ctx, st, &fs);
+		if (fs.size <= 0) {
+			b->space = 0;
+			return 0;
+		}
+		content->font_func->width(&fs, " ", 1, &b->space);
+	}
+	return b->space;
+}
+
+/**
  * Calculate minimum and maximum width of a line.
  *
  * \param first       a box in an inline container
@@ -588,6 +616,8 @@ layout_minmax_line(struct box *first,
 			if (min < b->min_width)
 				min = b->min_width;
 			max += b->max_width;
+			if (b->next)
+				max += layout_atomic_space(content, b);
 
 			if (b->flags & HAS_HEIGHT)
 				*line_has_height = true;
@@ -842,6 +872,8 @@ layout_minmax_line(struct box *first,
 			min = width;
 		if (width > 0)
 			max += width;
+		if (b->next)
+			max += layout_atomic_space(content, b);
 
 		*line_has_height = true;
 	}
@@ -3385,7 +3417,7 @@ layout_line(struct box *first,
 					b->padding[RIGHT] +
 					b->border[RIGHT].width +
 					b->margin[RIGHT];
-			space_after = 0;
+			space_after = layout_atomic_space(content, b);
 			continue;
 		}
 
@@ -3549,6 +3581,7 @@ layout_line(struct box *first,
 			height = b->height;
 
 		x += b->width;
+		space_after = layout_atomic_space(content, b);
 	}
 
 	/* find new sides using this height */
@@ -3612,8 +3645,10 @@ layout_line(struct box *first,
 
 			space_before = space_after;
 			if (b->object || b->flags & REPLACE_DIM ||
-					b->flags & IFRAME)
-				space_after = 0;
+					b->flags & IFRAME ||
+					b->type == BOX_INLINE_BLOCK ||
+					b->type == BOX_INLINE_FLEX)
+				space_after = layout_atomic_space(content, b);
 			else if (b->text || b->type == BOX_INLINE_END) {
 				if (b->space == UNKNOWN_WIDTH) {
 					font_plot_style_from_css(

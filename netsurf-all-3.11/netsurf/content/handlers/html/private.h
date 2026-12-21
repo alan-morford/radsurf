@@ -184,6 +184,16 @@ typedef struct html_content {
 	/** when the user last tapped the page (monotonic ms): changes that
 	 * follow it are its answer and are shown at once, not throttled */
 	uint64_t webos_tap_ms;
+	/** the focused element (document.activeElement; NULL: the body),
+	 * a reference; focus events not yet fired: the element focus left
+	 * (a reference, may be NULL) and the value focus found, for change */
+	struct dom_node *webos_focus_node;
+	struct dom_node *webos_focus_from;
+	bool webos_focus_queued;
+	bool webos_focus_firing;
+	char *webos_focus_value;
+	/** when the user last pressed a key (monotonic ms) */
+	uint64_t webos_key_ms;
 #endif
 
 	/** Whether scripts are enabled for this content */
@@ -306,6 +316,14 @@ void html_finish_conversion(html_content *htmlc);
 void html_webos_document_changed(html_content *htmlc);
 /** Rebuild the box tree and lay it out now; false if it could not run. */
 bool html_webos_rebox_sync(html_content *htmlc);
+/** the focused element changes (n NULL: the body); events fire now or soon */
+void html_webos_set_focus_node(html_content *c, struct dom_node *n, bool now);
+/** fire focus events not yet fired */
+void html_webos_focus_flush(html_content *c);
+/** a user action (tap or key) happened in the last second */
+bool html_webos_user_active(html_content *c);
+/** the content goes: drop focus state, fire nothing */
+void html_webos_focus_free(html_content *c);
 
 /**
  * Should the page's timer and fetch callbacks wait?  True while the first

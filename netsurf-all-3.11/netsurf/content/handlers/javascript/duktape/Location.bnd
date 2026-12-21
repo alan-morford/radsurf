@@ -346,7 +346,8 @@ getter Location::host()
 	char *url_s = NULL;
 	size_t url_l;
 
-	nsurl_get(priv->url, NSURL_HOST, &url_s, &url_l);
+	/* host, and ":port" when the URL has one (HTML: location.host) */
+	nsurl_get(priv->url, NSURL_HOST | NSURL_PORT, &url_s, &url_l);
 
 	/* if url_s is NULL duk_push_lstring pushes an empty string
 	 * which is correct for this API
@@ -389,10 +390,12 @@ getter Location::port()
 
 	nsurl_get(priv->url, NSURL_PORT, &url_s, &url_l);
 
-	/* if url_s is NULL duk_push_lstring pushes an empty string
-	 * which is correct for this API
-	 */
-	duk_push_lstring(ctx, url_s, url_l);
+	/* nsurl gives ":8080"; location.port is "8080".  If url_s is NULL
+	 * duk_push_lstring pushes an empty string, which is correct */
+	if (url_s != NULL && url_l > 0 && url_s[0] == ':')
+		duk_push_lstring(ctx, url_s + 1, url_l - 1);
+	else
+		duk_push_lstring(ctx, url_s, url_l);
 
 	if (url_s != NULL) {
 		free(url_s);

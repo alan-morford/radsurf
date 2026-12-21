@@ -73,7 +73,9 @@ getter Navigator::vendorSub()
 
 getter Navigator::cookieEnabled()
 %{
-	duk_push_boolean(ctx, false);
+	/* cookies are kept (Cloudflare's challenge stops at "cookies
+	 * required" when this says false) */
+	duk_push_boolean(ctx, true);
 	return 1;
 %}
 

@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.0 (alpha), 2026-12-21
+
+### New
+- **Home page:** your last 15 sites in a grid, with each site's icon (or a letter badge). Bookmarked sites carry a ribbon. Tap and hold a tile to add or remove a bookmark.
+- **Home button** next to Back and Forward.
+- **Bluetooth keyboards work.** With no text field in use, typing goes straight to the address bar, first letter included.
+- **Update check:** a popup tells you when a newer RadSurf is on GitHub; Update installs it through Preware.
+- **WebSocket** support.
+- **Downloaded .ipk files** open in the system's package installer (Preware).
+- **Add to Bookmarks / Remove Bookmark** when you tap and hold any link.
+- **Cloudflare checks RadSurf can't pass:** a dialog says so and offers a QR code and Share Link to open the page on another device.
+
+### Fixes
+- No white flash at launch: RadSurf opens straight to the dark Home page.
+- Sites using very large `z-index` values (some block pages and overlays) were blank; they now draw.
+- GitHub pages no longer fail with "Unable to load page" (Popover API), and github.com's home page is no longer blank (Web Animations, `document.fonts`).
+- Reddit's JavaScript check passes (`form.submit()` / `requestSubmit()`), and a Reddit crash is fixed.
+- `<details>`/`<summary>` toggle, `<dialog>` works, links and forms respect `preventDefault()`, `window.open` navigates.
+- `document.cookie` writes work; `location.host` includes the port.
+- Placeholder text no longer stays behind typed text; the address bar shows the page address again after you leave it.
+
 ## 0.2.0 (alpha), 2026-12-20
 
 ### Touch and editing
