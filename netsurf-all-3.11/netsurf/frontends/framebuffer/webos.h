@@ -149,6 +149,9 @@ void webos_gui_navigate(const char *url);
 /** reload the Home page (and the data it loads), if it is showing */
 void webos_gui_reload_start(void);
 
+/** write the Home page's most visited pages (topsites.js) */
+void webos_write_top_sites(void);
+
 /** the Shift / Ctrl keys held now, as fbtk_modifier_type bits: widgets
  * track them from their own key events, which miss a release when the
  * focus moves while a key is held */

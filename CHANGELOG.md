@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1 (alpha), 2026-12-21
+
+### New
+- **Home shows your 15 most-visited pages**, most visited first, instead of the most recent.
+- **Remove from Home:** tap and hold a tile. The page's visit count starts again from zero and the next page takes its place.
+
+### Fixes
+- **Update check:** it now reaches GitHub. In 0.3.0 it always gave up, so 0.3.0 never offers an update: install 0.3.1 by hand.
+- **Home was blank** when JavaScript was turned off in Preferences. Home's own script now always runs.
+- Redirect links and untitled pages no longer appear on Home.
+
 ## 0.3.0 (alpha), 2026-12-21
 
 ### New

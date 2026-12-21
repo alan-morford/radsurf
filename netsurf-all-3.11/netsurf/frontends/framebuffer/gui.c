@@ -2133,7 +2133,14 @@ static bool ctx_menu_open(struct gui_window *gw, int x, int y, int fx, int fy,
 	ctx_json_esc(json, sizeof json, link != NULL ? link : "");
 	strcat(json, "\",\"image\":\"");
 	ctx_json_esc(json, sizeof json, img != NULL ? img : "");
-	strcat(json, "\"}");
+	strcat(json, "\"");
+	{
+		/* held on the Home page: its tiles can be taken off it */
+		nsurl *cur = browser_window_access_url(gw->bw);
+		if (cur != NULL && webos_is_start_page(nsurl_access(cur)))
+			strcat(json, ",\"home\":true");
+	}
+	strcat(json, "}");
 	ctxmenu.gw = gw;
 	ctxmenu.x = x;
 	ctxmenu.y = y;
@@ -3192,6 +3199,7 @@ fb_home_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 	if (cbi->event->type != NSFB_EVENT_KEY_UP)
 		return 0;
+	webos_write_top_sites();
 	webos_gui_navigate(home != NULL && home[0] != '\0' ?
 			   home : "about:welcome");
 	return 1;
@@ -5403,6 +5411,8 @@ main(int argc, char** argv)
 #ifdef __webos__
 	urldb_load(WEBOS_USER_DIR "/URLs");
 	webos_debug_init();
+	/* the Home page's sites, before it loads */
+	webos_write_top_sites();
 #endif
 
 	/* create an initial browser window */

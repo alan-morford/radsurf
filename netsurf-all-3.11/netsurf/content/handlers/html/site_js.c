@@ -129,8 +129,20 @@ char *site_js_key(struct nsurl *url)
 /* exported interface documented in html/site_js.h */
 bool site_js_allowed(struct nsurl *url)
 {
-	char *key = site_js_key(url);
+	char *key;
 	bool on;
+#ifdef __webos__
+	/* RadSurf's own Home page builds its tiles with a script: it runs
+	 * whatever the JavaScript settings (it is local, not a web site) */
+	if (url != NULL) {
+		const char *u = nsurl_access(url);
+		size_t n = strlen(u), e = sizeof("/res/welcome.html") - 1;
+		if (strncmp(u, "file:///", 8) == 0 && n > e &&
+		    strcmp(u + n - e, "/res/welcome.html") == 0)
+			return true;
+	}
+#endif
+	key = site_js_key(url);
 	if (key == NULL)
 		return nsoption_bool(enable_javascript);
 	on = site_js_effective(key);

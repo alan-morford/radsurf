@@ -718,6 +718,9 @@ enyo.kind({
 					{caption: $L("Remove Bookmark"), value: "unbookmark"} :
 					{caption: $L("Add to Bookmarks"), value: "bookmark"});
 			}
+			if (t.home) {
+				items.push({caption: $L("Remove from Home"), value: "homeRemove"});
+			}
 		}
 		if (t.image) {
 			items.push({caption: $L("Copy To Photos"), value: "copyToPhotos"},
@@ -745,6 +748,8 @@ enyo.kind({
 		} else if (v == "copyLink") {
 			enyo.dom.setClipboard(t.link);
 			enyo.windows.addBannerMessage($L("Link Copied to clipboard"), enyo.json.stringify({dontLaunch: true}));
+		} else if (v == "homeRemove") {
+			this.command("homeRemove", t.link);
 		} else if (v == "bookmark" || v == "unbookmark") {
 			this.bookmarkLink(t.link, v == "bookmark");
 		} else if (v == "copyToPhotos" || v == "setWallpaper") {

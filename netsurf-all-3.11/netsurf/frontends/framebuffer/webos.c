@@ -1273,11 +1273,15 @@ bool webos_is_start_page(const char *url)
 static void webos_page_json_call(const char *fn, const char *url,
 		const char *title);
 
+static void top_sites_later(void *p);
+
 void webos_page_loaded(const char *url, const char *title)
 {
 	if (url == NULL || webos_is_start_page(url))
 		return;	/* (the start page is not history) */
 	webos_page_json_call("pageLoaded", url, title);
+	/* the visit counts changed: the Home page's sites, when quiet */
+	framebuffer_schedule(3000, top_sites_later, NULL);
 }
 
 /* exported interface documented in webos.h */
@@ -1391,6 +1395,7 @@ static void update_cb(const fetch_msg *msg, void *p)
 	}
 	case FETCH_FINISHED:
 		update_fetch = NULL;	/* frees itself */
+		fprintf(stderr, "update check: %u bytes\n", (unsigned)update_len);
 		if (update_body != NULL && update_len > 0) {
 			update_body[update_len] = 0;
 			update_deliver(update_body, update_len);
@@ -1400,10 +1405,11 @@ static void update_cb(const fetch_msg *msg, void *p)
 		break;
 	case FETCH_HEADER:
 	case FETCH_PROGRESS:
+	case FETCH_CERTS:	/* (every https fetch reports its chain) */
 		break;
 	default:
 		/* offline, rate limited, ...: no update offer this time */
-		NSLOG(netsurf, INFO, "update check: no answer (%d)", msg->type);
+		fprintf(stderr, "update check: no answer (%d)\n", msg->type);
 		if (update_fetch != NULL)
 			fetch_abort(update_fetch);
 		update_fetch = NULL;
@@ -1437,6 +1443,7 @@ static void update_check(void *p)
 	if (nsurl_create(UPDATE_URL, &url) != NSERROR_OK)
 		return;
 	update_len = 0;
+	fprintf(stderr, "update check: asking GitHub\n");
 	if (fetch_start(url, NULL, update_cb, NULL, true, NULL, NULL, false,
 			false, hdrs, &update_fetch) != NSERROR_OK)
 		update_fetch = NULL;
@@ -1552,6 +1559,95 @@ static void webos_start_bookmarks(const char *json, const char *reload)
 		webos_gui_reload_start();
 }
 
+/*
+ * The Home page's sites: the 15 pages visited most often (NetSurf's own
+ * visit counts, kept in the URLs file), the latest visit breaking ties.
+ * Written at start-up before the first page, and again a moment after
+ * each page loads, as window.radTop in TOP_SITES.
+ */
+#define TOP_SITES "/media/internal/.netsurf/topsites.js"
+#define TOP_N 15
+static struct top_site {
+	char *url, *title;
+	unsigned int visits;
+	time_t last;
+} top_sites[TOP_N];
+static int top_count;
+
+static bool top_sites_cb(nsurl *url, const struct url_data *d)
+{
+	const char *u = nsurl_access(url);
+	int i, j;
+
+	if (d == NULL || d->visits == 0 || d->type != CONTENT_HTML ||
+	    (strncmp(u, "http://", 7) != 0 && strncmp(u, "https://", 8) != 0) ||
+	    strlen(u) > 1500)
+		return true;
+	/* redirect stubs and other untitled pages are not "sites" */
+	if (d->title == NULL || d->title[0] == '\0' ||
+	    strncmp(d->title, "http://", 7) == 0 ||
+	    strncmp(d->title, "https://", 8) == 0)
+		return true;
+	/* where it ranks: more visits first, then the latest */
+	for (i = 0; i < top_count; i++) {
+		if (d->visits > top_sites[i].visits ||
+		    (d->visits == top_sites[i].visits &&
+		     d->last_visit > top_sites[i].last))
+			break;
+	}
+	if (i >= TOP_N)
+		return true;
+	if (top_count == TOP_N) {
+		free(top_sites[TOP_N - 1].url);
+		free(top_sites[TOP_N - 1].title);
+	} else {
+		top_count++;
+	}
+	for (j = top_count - 1; j > i; j--)
+		top_sites[j] = top_sites[j - 1];
+	top_sites[i].url = strdup(u);
+	top_sites[i].title = strdup(d->title != NULL ? d->title : "");
+	top_sites[i].visits = d->visits;
+	top_sites[i].last = d->last_visit;
+	return true;
+}
+
+/* exported interface documented in webos.h */
+void webos_write_top_sites(void)
+{
+	FILE *f;
+	int i;
+
+	top_count = 0;
+	urldb_iterate_entries(top_sites_cb);
+	f = fopen(TOP_SITES ".tmp", "w");
+	if (f != NULL) {
+		fputs("window.radTop = [", f);
+		for (i = 0; i < top_count; i++) {
+			char t[1024], u[9100];
+			dlg_json_str(t, sizeof t, top_sites[i].title, 150);
+			dlg_json_str(u, sizeof u, top_sites[i].url, 1500);
+			fprintf(f, "%s{\"title\":%s,\"url\":%s,\"visits\":%u}",
+				i ? "," : "", t, u, top_sites[i].visits);
+		}
+		fputs("];\n", f);
+		if (fclose(f) == 0)
+			rename(TOP_SITES ".tmp", TOP_SITES);
+		else
+			unlink(TOP_SITES ".tmp");
+	}
+	for (i = 0; i < top_count; i++) {
+		free(top_sites[i].url);
+		free(top_sites[i].title);
+	}
+	top_count = 0;
+}
+
+static void top_sites_later(void *p)
+{
+	webos_write_top_sites();
+}
+
 static void webos_run_command(char **a)
 {
 	NSLOG(netsurf, INFO, "js command %s(%s, %s)", a[0], a[1], a[2]);
@@ -1563,6 +1659,15 @@ static void webos_run_command(char **a)
 		webos_clear(a[1]);
 	} else if (strcmp(a[0], "startBookmarks") == 0) {
 		webos_start_bookmarks(a[1], a[2]);
+	} else if (strcmp(a[0], "homeRemove") == 0) {
+		/* off the Home page: the page's visits start again from 0 */
+		nsurl *u;
+		if (nsurl_create(a[1], &u) == NSERROR_OK) {
+			urldb_reset_url_visit_data(u);
+			nsurl_unref(u);
+		}
+		webos_write_top_sites();
+		webos_gui_reload_start();
 	} else if (strcmp(a[0], "key") == 0) {
 		/* a hardware keyboard key the card caught (SDL keysym, char) */
 		inject_key(atoi(a[1]), atoi(a[2]));
