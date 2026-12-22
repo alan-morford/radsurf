@@ -261,6 +261,7 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet)
 		free(sheet->title);
 
 	free(sheet->url);
+	free(sheet->layers);
 
 	for (r = sheet->rule_list; r != NULL; r = s) {
 		s = r->next;

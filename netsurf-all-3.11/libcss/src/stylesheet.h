@@ -111,6 +111,9 @@ typedef enum css_rule_parent_type {
 	CSS_RULE_PARENT_RULE
 } css_rule_parent_type;
 
+/** Highest cascade layer number */
+#define CSS_LAYER_MAX 2047
+
 struct css_rule {
 	void *parent;				/**< containing rule or owning
 						 * stylesheet (defined by ptype)
@@ -120,8 +123,9 @@ struct css_rule {
 
 	uint32_t index; /**< index in sheet */
 	uint16_t items; /**< number of items (selectors) in rule */
-	uint8_t type;   /**< css_rule_type */
-	uint8_t ptype;  /**< css_rule_parent_type */
+	uint16_t type : 3;   /**< css_rule_type */
+	uint16_t ptype : 2;  /**< css_rule_parent_type */
+	uint16_t layer : 11; /**< cascade layer number, 0 if none */
 } _ALIGNED;
 
 typedef struct css_rule_selector {
@@ -197,6 +201,13 @@ struct css_stylesheet {
 	bool uses_revert;			/**< Uses 'revert' property value */
 
 	bool inline_style;			/**< Is an inline style */
+
+	struct css_layer {
+		uint16_t id;			/**< client's number */
+		uint16_t parent;		/**< layer it is in, or 0 */
+	} *layers;				/**< Cascade layers, in order
+						 * of first appearance */
+	uint32_t n_layers;
 
 	size_t size;				/**< Size, in bytes */
 

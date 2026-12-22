@@ -42,6 +42,8 @@ typedef struct css_language {
 		HAD_RULE
 	} state;			/**< State flag, for at-rule handling */
 
+	uint16_t layer;			/**< Cascade layer rules are in */
+
 	/** Interned strings */
 	lwc_string **strings;
 

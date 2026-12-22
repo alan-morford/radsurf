@@ -1692,20 +1692,28 @@ static void html_reformat(struct content *c, int width, int height)
 		html_webos_schedule_post_paint(htmlc, 100);
 	}
 	htmlc->had_initial_layout = true;
-#ifdef __webos__
-	if (html_cq_after_layout(htmlc)) {
-		/* a container is not the size its contents were styled for */
-		htmlc->dom_generation++;
-		if (!htmlc->webos_rebox_pending) {
-			htmlc->webos_rebox_retries = 0;
-			htmlc->webos_rebox_pending = true;
-			guit->misc->schedule(10, html_webos_rebox, htmlc);
-		}
-	}
-#endif
 
 	/* calculate next reflow time at three times what it took to reflow */
 	nsu_getmonotonic_ms(&ms_after);
+
+#ifdef __webos__
+	if (html_cq_after_layout(htmlc)) {
+		/* a container is not the size its contents were styled for.
+		 * A big page that is still loading will change again soon:
+		 * wait, so that one rebuild does for all */
+		htmlc->dom_generation++;
+		if (!htmlc->webos_rebox_pending) {
+			unsigned int delay = 10;
+			if (ms_after - ms_before > 60)
+				delay = htmlc->base.status !=
+						CONTENT_STATUS_DONE ? 1500 :
+						max(300, htmlc->webos_rebox_ms);
+			htmlc->webos_rebox_retries = 0;
+			htmlc->webos_rebox_pending = true;
+			guit->misc->schedule(delay, html_webos_rebox, htmlc);
+		}
+	}
+#endif
 
 	ms_interval = (ms_after - ms_before) * 3;
 	if (ms_interval < (nsoption_uint(min_reflow_period) * 10)) {

@@ -178,6 +178,7 @@ css_error css__language_create(css_stylesheet *sheet, css_parser *parser,
 	c->default_namespace = NULL;
 	c->namespaces = NULL;
 	c->num_namespaces = 0;
+	c->layer = 0;
 	c->strings = sheet->propstrings;
 
 	*language = c;
@@ -403,6 +404,7 @@ css_error handleStartRuleset(css_language *c, const parserutils_vector *vector)
 	error = css__stylesheet_rule_create(c->sheet, CSS_RULE_SELECTOR, &rule);
 	if (error != CSS_OK)
 		return error;
+	rule->layer = c->layer;
 
 	if (vector != NULL) {
 		/* Parse selectors, if there are any */
@@ -455,6 +457,50 @@ css_error handleEndRuleset(css_language *c, const parserutils_vector *vector)
 		return css_error_from_parserutils_error(perror);
 	}
 
+	return CSS_OK;
+}
+
+/**
+ * "@ns-layer N [P];": the rules that follow are in cascade layer N (0: in
+ * none), which is inside layer P.  Written by the client from \@layer.
+ */
+static css_error handle_layer(css_language *c,
+		const parserutils_vector *vector, int32_t ctx)
+{
+	css_stylesheet *sheet = c->sheet;
+	struct css_layer *l;
+	int v[2] = { 0, 0 };
+	uint32_t i;
+
+	for (i = 0; i < 2; i++) {
+		const css_token *t;
+		size_t used;
+		consumeWhitespace(vector, &ctx);
+		t = parserutils_vector_iterate(vector, &ctx);
+		if (t == NULL)
+			break;
+		if (t->type != CSS_TOKEN_NUMBER)
+			return CSS_INVALID;
+		v[i] = FIXTOINT(css__number_from_lwc_string(t->idata, true,
+				&used));
+		if (v[i] < 0 || v[i] > CSS_LAYER_MAX)
+			return CSS_INVALID;
+	}
+	c->layer = v[0];
+	if (v[0] == 0)
+		return CSS_OK;
+	for (i = 0; i < sheet->n_layers; i++)
+		if (sheet->layers[i].id == v[0])
+			return CSS_OK;
+	if ((sheet->n_layers & 7) == 0) {
+		l = realloc(sheet->layers,
+				(sheet->n_layers + 8) * sizeof(*l));
+		if (l == NULL)
+			return CSS_NOMEM;
+		sheet->layers = l;
+	}
+	sheet->layers[sheet->n_layers].id = v[0];
+	sheet->layers[sheet->n_layers++].parent = v[1];
 	return CSS_OK;
 }
 
@@ -645,11 +691,19 @@ css_error handleStartAtRule(css_language *c, const parserutils_vector *vector)
 
 			c->state = NAMESPACE_PERMITTED;
 
-			/* Namespaces are special, and do not generate rules */
-			return CSS_OK;
+			/* Namespaces are special, and do not generate rules (but
+			 * the end of this one still pops an entry) */
+			rule = NULL;
 		} else {
 			return CSS_INVALID;
 		}
+	} else if (lwc_string_length(atkeyword->idata) == 8 &&
+			memcmp(lwc_string_data(atkeyword->idata),
+				"ns-layer", 8) == 0) {
+		error = handle_layer(c, vector, ctx);
+		if (error != CSS_OK)
+			return error;
+		rule = NULL;
 	} else if (lwc_string_caseless_isequal(atkeyword->idata, c->strings[MEDIA],
 			&match) == lwc_error_ok && match) {
 		css_mq_query *media = NULL;
@@ -1465,7 +1519,7 @@ static css_error cssvar_emit(css_language *c, css_rule *rule,
 	while (end > 0 && pt[end - 1]->type == CSS_TOKEN_S)
 		end--;
 	if (end >= 2 && pt[end - 1]->type == CSS_TOKEN_IDENT &&
-	    lwc_string_length(pt[end - 1]->idata) == 9 &&
+	    lwc_string_length(pt[end - 1]->idata) == 8 &&
 	    strncasecmp(lwc_string_data(pt[end - 1]->idata),
 			"important", 9) == 0) {
 		int32_t bang = end - 2;

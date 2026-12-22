@@ -11,6 +11,8 @@
 - Grid columns such as `minmax(0, 1fr)` and pictures with `max-width: 100%` no longer force the page wider than the screen.
 - **`matchMedia` now gives the same answers as CSS media queries** (it guessed before): range syntax, `not`, real screen size, reduced motion, and change events. Sites that skip animations for reduced motion now do so.
 - **Container queries** (`@container`, `container-type`, `container-name`): cards and panels lay out for the space they have, not the screen. `style()` and scroll-state queries and `cqw`-type units are not supported.
+- **Cascade layers** (`@layer`) now rank as they should: rules outside layers beat those inside, and later layers beat earlier ones (reversed for `!important`). Layers were ignored before, so the wrong rule often won. `@import … layer()` is not supported.
+- The rule after an `@namespace` line is no longer lost.
 - `text-decoration` with a style, colour or thickness is accepted (drawn as a plain line).
 - `@supports` no longer claims `position: sticky`.
 - Scripts reading styles during page load see rules inside `@layer`, `@supports` and nested `@media`.

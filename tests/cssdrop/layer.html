@@ -1,0 +1,22 @@
+<!doctype html><meta charset=utf-8><title>layer</title><style>
+p{margin:0}
+@layer low, high;
+@layer high{.a{height:20px}}
+@layer low{p.a{height:10px}#b{height:10px}}
+.b{height:30px}
+@layer low{.c{height:40px!important}}
+.c{height:10px!important}
+@layer high{.c{height:11px!important}}
+@layer high{.d{height:10px}@layer in{p.d{height:50px}}}
+@layer x.y{.e{height:10px}}@layer x{.e{height:60px}}@layer x.y{p.e{height:12px}}
+@media (min-width:1px) or (color){@layer high{.f{height:70px}}@layer low{p.f{height:10px}}}
+@layer{.g{height:10px}}@layer{.g{height:80px}}
+@layer low{.h{height:10px!important}}
+.i{height:90px}@layer high{p.i{height:10px}}
+:root{--v:7px}@layer high{.j{height:var(--v)}}.j{height:35px}
+@layer high{.k{height:36px}}
+</style>
+<style>@layer high{p.b{height:12px}}@layer low{p.k{height:9px}}@layer zlast{.l{height:45px}}@layer high{p.l{height:9px}}</style>
+<style>@namespace "http://www.w3.org/1999/xhtml";.m{height:46px}</style><p class=m id=m1><p class=a id=a1><p class=b id=b><p class=c id=c1><p class=d id=d1><p class=e id=e1><p class=f id=f1><p class=g id=g1><p class=h id=h1 style="height:85px!important"><p class=i id=i1><p class=j id=j1><p class=k id=k1><p class=l id=l1>
+<script>var exp='a1=20 b=30 c1=40 d1=10 e1=60 f1=70 g1=80 h1=85 i1=90 j1=35 k1=36 l1=45 m1=46';
+onload=function(){setTimeout(function(){var g=exp.split(' ').map(function(x){var i=x.split('=')[0];return i+'='+document.getElementById(i).offsetHeight}).join(' ');console.log('LAYER '+(g===exp?'ALL OK':'got '+g+' want '+exp))},1500)}</script>

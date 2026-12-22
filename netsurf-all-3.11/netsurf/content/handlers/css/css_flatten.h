@@ -5,7 +5,8 @@
  * their contents, and allows @media only at the top level.  Modern sheets
  * wrap most rules in such constructs, so before libcss sees the text:
  *
- *  - @layer x { R }        ->  R           (and "@layer a, b;" goes)
+ *  - @layer x { R }        ->  @ns-layer N; R @ns-layer 0;
+ *    (libcss ranks the layers by where each number is first seen)
  *  - @supports C { R }     ->  R if C holds, else nothing
  *  - @media A { @media B { R } }  ->  @media A{} @media A and B { R } ...
  *    (inner conditional blocks close and reopen the outer one)

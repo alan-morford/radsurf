@@ -58,6 +58,11 @@ struct css_select_ctx {
 
 	bool uses_revert;  /**< A sheet used revert property value */
 
+	/* cascade layers: their ranks from 1 up by number, NULL if the
+	 * sheets have none; made when first needed */
+	uint16_t *layer_rank;
+	bool layers_ranked;
+
 	css_select_strings str;
 
 	/* Interned default style */
@@ -67,6 +72,61 @@ struct css_select_ctx {
 	uint32_t serial;
 	struct css_replay_list *rp_pool[256];
 };
+
+/* css_select_state.current_layer: rank of a layer, or */
+#define LAYER_HINT 0		/* presentational hints, below any rule */
+#define LAYER_NONE 0xffe	/* rules in no layer beat those in layers */
+#define LAYER_INLINE 0xfff	/* style attributes */
+
+/** rank the layers inside one, in order, then that one itself */
+static void rank_layers(const struct css_layer *l, uint32_t n,
+		uint16_t parent, uint16_t *rank, uint16_t *next, int depth)
+{
+	uint32_t i;
+
+	for (i = 0; i < n; i++) {
+		if (l[i].parent != parent || rank[l[i].id] != 0)
+			continue;
+		if (depth < 16)
+			rank_layers(l, n, l[i].id, rank, next, depth + 1);
+		rank[l[i].id] = ++*next;
+	}
+}
+
+/** order the cascade layers of all the sheets: first seen, lowest */
+static css_error css_select__rank_layers(css_select_ctx *ctx)
+{
+	struct css_layer *all;
+	uint32_t i, n = 0;
+	uint16_t next = 0;
+
+	free(ctx->layer_rank);
+	ctx->layer_rank = NULL;
+	for (i = 0; i < ctx->n_sheets; i++)
+		n += ctx->sheets[i].sheet->n_layers;
+	if (n > 0) {
+		all = malloc(n * sizeof(*all));
+		ctx->layer_rank = calloc(CSS_LAYER_MAX + 1, sizeof(uint16_t));
+		if (all == NULL || ctx->layer_rank == NULL) {
+			free(all);
+			free(ctx->layer_rank);
+			ctx->layer_rank = NULL;
+			return CSS_NOMEM;
+		}
+		n = 0;
+		for (i = 0; i < ctx->n_sheets; i++) {
+			const css_stylesheet *s = ctx->sheets[i].sheet;
+			if (s->n_layers > 0)
+				memcpy(all + n, s->layers,
+						s->n_layers * sizeof(*all));
+			n += s->n_layers;
+		}
+		rank_layers(all, n, 0, ctx->layer_rank, &next, 0);
+		free(all);
+	}
+	ctx->layers_ranked = true;
+	return CSS_OK;
+}
 
 /**
  * Container for selected font faces
@@ -296,6 +356,7 @@ css_error css_select_ctx_destroy(css_select_ctx *ctx)
 		free(ctx->sheets);
 	}
 
+	free(ctx->layer_rank);
 	free(ctx);
 
 	return CSS_OK;
@@ -384,6 +445,7 @@ css_error css_select_ctx_insert_sheet(css_select_ctx *ctx,
 	ctx->uses_revert |= sheet->uses_revert;
 
 	ctx->n_sheets++;
+	ctx->layers_ranked = false;
 
 	return CSS_OK;
 }
@@ -414,6 +476,7 @@ css_error css_select_ctx_remove_sheet(css_select_ctx *ctx,
 	css__mq_query_destroy(ctx->sheets[index].media);
 
 	ctx->n_sheets--;
+	ctx->layers_ranked = false;
 
 	memmove(&ctx->sheets[index], &ctx->sheets[index + 1],
 			(ctx->n_sheets - index) * sizeof(css_select_sheet));
@@ -1451,6 +1514,11 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 #endif
 
 	/* Not sharing; need to select. */
+	if (ctx->layers_ranked == false) {
+		error = css_select__rank_layers(ctx);
+		if (error != CSS_OK)
+			goto cleanup;
+	}
 	css__cq_in_select = false;
 	if (ctx->uses_revert ||
 			(inline_style != NULL && inline_style->uses_revert)) {
@@ -1534,6 +1602,7 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 
 		/* No bytecode if input was empty or wholly invalid */
 		if (sel->style != NULL) {
+			state.current_layer = LAYER_INLINE;
 			/* Inline style applies to base element only */
 			state.current_pseudo = CSS_PSEUDO_ELEMENT_NONE;
 			state.computed = state.results->styles[
@@ -2459,6 +2528,10 @@ css_error match_selector_chain(css_select_ctx *ctx,
 
 	/* If we got here, then the entire selector chain matched, so cascade */
 	state->current_specificity = selector->specificity;
+	state->current_layer = LAYER_NONE;
+	if (selector->rule->layer != 0 && ctx->layer_rank != NULL &&
+	    ctx->layer_rank[selector->rule->layer] != 0)
+		state->current_layer = ctx->layer_rank[selector->rule->layer];
 
 	/* Ensure that the appropriate computed style exists */
 	if (state->results->styles[pseudo] == NULL) {
@@ -2993,6 +3066,11 @@ bool css__outranks_existing(uint16_t op, bool important, css_select_state *state
 {
 	prop_state *existing = &state->props[op][state->current_pseudo];
 	bool outranks = false;
+	/* the higher wins; layers are the other way up for !important */
+	unsigned int layer = state->current_layer;
+
+	if (important && layer != LAYER_INLINE)
+		layer = LAYER_NONE - layer;
 
 	/* applying a resolved var() declaration: only the properties it
 	 * won (its own pending entries) */
@@ -3074,8 +3152,11 @@ bool css__outranks_existing(uint16_t op, bool important, css_select_state *state
 			} else if (existing->important && important == false) {
 				/* Old is more important than new */
 			} else {
-				/* Same importance, consider specificity */
-				if (state->current_specificity >=
+				/* Same importance, consider the layer, then
+				 * specificity */
+				if (layer != existing->layer) {
+					outranks = layer > existing->layer;
+				} else if (state->current_specificity >=
 						existing->specificity) {
 					outranks = true;
 				}
@@ -3105,6 +3186,7 @@ bool css__outranks_existing(uint16_t op, bool important, css_select_state *state
 		 * Update our state to reflect this. */
 		existing->set = 1;
 		existing->specificity = state->current_specificity;
+		existing->layer = layer;
 		existing->origin = state->current_origin;
 		existing->important = important;
 		existing->explicit_default = explicit_default;

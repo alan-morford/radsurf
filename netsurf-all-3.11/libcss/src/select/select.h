@@ -25,7 +25,8 @@ typedef struct reject_item {
 
 typedef struct prop_state {
 	uint32_t specificity;                 /* Specificity of property in result */
-	unsigned int    set              : 1, /* Whether property is set in result */
+	unsigned int    layer            : 12, /* Cascade layer key (see select.c) */
+	                set              : 1, /* Whether property is set in result */
 	                origin           : 2, /* Origin of property in result */
 	                important        : 1; /* Importance of property in result */
 	enum flag_value explicit_default : 3; /* Property is set to inherit */
@@ -108,6 +109,7 @@ typedef struct css_select_state {
 
 	css_origin current_origin;	/* Origin of current sheet */
 	uint32_t current_specificity;	/* Specificity of current rule */
+	uint16_t current_layer;		/* Its layer's rank, or LAYER_* */
 
 	css_qname element;		/* Element we're selecting for */
 	lwc_string *id;			/* Node id, if any */

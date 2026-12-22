@@ -16,7 +16,7 @@
 
 enum block {
 	B_NORMAL,	/* emitted as is (style rules, @font-face, ...) */
-	B_DROP,		/* wrapper removed: @layer, true @supports */
+	B_DROP, B_LAYER,		/* wrapper removed: @layer, true @supports */
 	B_MEDIA,	/* top-level @media, emitted */
 	B_MEDIA_NESTED,	/* nested @media: emitted as a combined top-level one */
 	B_SKIP,		/* false @supports: contents dropped */
@@ -42,6 +42,7 @@ struct css_flatten {
 	int depth;
 	struct {
 		uint8_t type;
+		uint16_t layer;	/* B_LAYER: its number */
 		char *media;	/* B_MEDIA*: query in force inside */
 		char *par;	/* style rules, and conditional blocks in
 				 * them: the selector nesting is relative to */
@@ -52,6 +53,7 @@ struct css_flatten {
 	char *out;
 	size_t olen, ocap;
 	bool oom;
+	unsigned int anon_layers;	/* number seen so far */
 
 	/* selector text held back until its '{' (for :is() / :where()) */
 	char *sel;
@@ -230,7 +232,7 @@ static bool selector_context(const struct css_flatten *f)
 		return false;
 	t = f->stack[f->depth - 1].type;
 	return f->stack[f->depth - 1].par == NULL &&
-		(t == B_DROP || t == B_MEDIA || t == B_MEDIA_NESTED);
+		(t == B_DROP || t == B_LAYER || t == B_MEDIA || t == B_MEDIA_NESTED);
 }
 
 /* the selector declarations here belong to, NULL outside style rules */
@@ -1550,9 +1552,125 @@ static char *media_fold_calc(char *q)
 	return r;
 }
 
+/* ---- @layer ---------------------------------------------------------- */
+
+/* The layers seen, by number - 1.  libcss is told which one rules are in by
+ * "@ns-layer <number> <number of the layer around it>;" */
+static struct {
+	char *name;		/* from the outermost: "a.b" */
+	uint16_t parent;
+} *layers;
+static int nlayers;
+
+#define MAX_LAYERS 2047		/* CSS_LAYER_MAX in libcss */
+
+/** the layer rules are in here, 0 if none */
+static int current_layer(const struct css_flatten *f)
+{
+	int i;
+	for (i = (f->depth < MAX_DEPTH ? f->depth : MAX_DEPTH) - 1;
+	     i >= 0; i--)
+		if (f->stack[i].type == B_LAYER)
+			return f->stack[i].layer;
+	return 0;
+}
+
+static void emit_layer(struct css_flatten *f, int n)
+{
+	char b[40];
+	if (n > 0 && layers[n - 1].parent > 0)
+		snprintf(b, sizeof b, "@ns-layer %d %d;", n,
+				layers[n - 1].parent);
+	else
+		snprintf(b, sizeof b, "@ns-layer %d;", n);
+	emits_raw(f, b);
+}
+
+/** number of the layer called name inside parent; 0 if there are too many */
+static int layer_number(int parent, const char *name, size_t len)
+{
+	const char *pn = parent > 0 ? layers[parent - 1].name : "";
+	size_t pl = strlen(pn);
+	char *full = malloc(pl + len + 2);
+	int i;
+
+	if (full == NULL)
+		return 0;
+	sprintf(full, "%s.%.*s", pn, (int) len, name);
+	for (i = 0; i < nlayers; i++)
+		if (strcmp(layers[i].name, full) == 0) {
+			free(full);
+			return i + 1;
+		}
+	if (nlayers == MAX_LAYERS) {
+		free(full);
+		return 0;
+	}
+	if ((nlayers & 15) == 0) {
+		void *l = realloc(layers, (nlayers + 16) * sizeof(*layers));
+		if (l == NULL) {
+			free(full);
+			return 0;
+		}
+		layers = l;
+	}
+	layers[nlayers].name = full;
+	layers[nlayers].parent = parent;
+	return ++nlayers;
+}
+
+/** enter the layer "a.b.c" (or an unnamed one); its number */
+static int enter_layer(struct css_flatten *f, const char *s, size_t n)
+{
+	int l = current_layer(f);
+	size_t i = 0, j;
+
+	while (n > 0 && isspace((unsigned char) s[n - 1]))
+		n--;
+	while (i < n && isspace((unsigned char) s[i]))
+		i++;
+	if (i == n) {
+		char b[16];
+		int k = snprintf(b, sizeof b, "#%u", f->anon_layers++);
+		l = layer_number(l, b, k);
+		emit_layer(f, l);
+		return l;
+	}
+	for (; i < n; i = j + 1) {
+		for (j = i; j < n && s[j] != '.'; j++)
+			if (s[j] == '\\')
+				j++;
+		if (j > n)
+			j = n;
+		l = layer_number(l, s + i, j - i);
+		emit_layer(f, l);
+		if (l == 0)
+			break;
+	}
+	return l;
+}
+
+/** "@layer a, b;" fixes the order of layers still to come */
+static void layer_statement(struct css_flatten *f)
+{
+	const char *s = f->pre + 6, *e = f->pre + f->plen, *p;
+
+	/* (inside a condition it would have to be closed for this) */
+	if (f->skip > 0 || !at_rule_level(f) || current_media(f) != NULL)
+		return;
+	for (; s < e; s = p + 1) {
+		for (p = s; p < e && *p != ','; p++)
+			;
+		enter_layer(f, s, p - s);
+	}
+	emit_layer(f, current_layer(f));
+}
+
 /* the prelude is complete with a ';' (statement) */
 static void prelude_statement(struct css_flatten *f)
 {
+	if (f->kw == KW_LAYER)
+		layer_statement(f);
 	if (f->kw != KW_LAYER) {
 		emit_raw(f, f->pre, f->plen);
 		emitc_raw(f, ';');
@@ -1716,10 +1834,27 @@ static void prelude_block(struct css_flatten *f)
 		f->kw = KW_MEDIA;
 	}
 	switch (f->kw) {
-	case KW_LAYER:
+	case KW_LAYER: {
+		const char *cur;
+		int l;
 		close_parent(f);
-		push(f, B_DROP, NULL);
+		if (f->depth >= MAX_DEPTH || par != NULL || !at_rule_level(f)) {
+			push(f, B_DROP, NULL);
+			break;
+		}
+		cur = current_media(f);
+		if (cur != NULL)
+			emitc_raw(f, '}');
+		l = enter_layer(f, cond, clen);
+		if (cur != NULL) {
+			emits_raw(f, "@media ");
+			emits_raw(f, cur);
+			emitc_raw(f, '{');
+		}
+		push(f, B_LAYER, NULL);
+		f->stack[f->depth - 1].layer = l;
 		break;
+	}
 
 	case KW_SUPPORTS:
 		if (f->supports != NULL &&
@@ -1805,6 +1940,19 @@ static void block_end(struct css_flatten *f)
 	case B_DROP:
 	case B_STYLE:	/* closed above */
 		break;
+	case B_LAYER: {
+		/* back to the enclosing layer */
+		const char *cur = current_media(f);
+		if (cur != NULL)
+			emitc_raw(f, '}');
+		emit_layer(f, current_layer(f));
+		if (cur != NULL) {
+			emits_raw(f, "@media ");
+			emits_raw(f, cur);
+			emitc_raw(f, '{');
+		}
+		break;
+	}
 	case B_MEDIA_NESTED: {
 		/* back to the enclosing query */
 		const char *cur = current_media(f);
