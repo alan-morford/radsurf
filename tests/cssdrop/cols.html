@@ -1,0 +1,11 @@
+<!doctype html><meta charset=utf-8><title>cols</title><style>body{margin:0}.c{display:flex;flex-direction:column;flex:1;min-height:20px}.n{display:flex;flex-direction:column;flex:1}.a{display:flex;flex-direction:column}i{display:block;height:30px;flex:none}</style>
+<div class=t><div class=c><div class=c><i></i></div></div></div>
+<div class=t><div class=n><div class=n><i></i></div></div></div>
+<div class=t><div class=a><div class=a><i></i></div></div></div>
+<div class=t><div class=c><i></i><div class=c><i></i></div></div></div>
+<div class=t><div class=c><i></i><div class=c><i></i><div class=c><i></i></div></div></div></div>
+<div class=t><div class=n><i></i><div class=n><i></i><div class=n><i></i></div></div></div></div>
+<div class=t><div class=a style="min-height:20px"><div style="flex:1;min-height:20px"><i></i></div></div></div>
+<div class=t><div class=a style="height:100px"><div style="flex:1;min-height:20px"><i style="height:150px"></i></div><i></i></div></div>
+<div class=t><div class=a style="height:100px"><div style="flex:1;min-height:0"><i style="height:150px"></i></div><i></i></div></div>
+<script>setTimeout(function(){[].forEach.call(document.querySelectorAll('.t'),function(t,n){console.log('LN '+n+' '+[].map.call(t.querySelectorAll('div,i'),function(e){return e.nodeName[0]+Math.round(e.getBoundingClientRect().height)}).join(' ')+' h='+Math.round(t.getBoundingClientRect().height))})},2000)</script>

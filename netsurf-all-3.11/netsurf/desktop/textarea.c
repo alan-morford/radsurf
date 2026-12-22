@@ -121,6 +121,8 @@ struct textarea {
 
 	struct textarea_utf8 *show;	/**< Points at .text or .password */
 	char *placeholder;	/**< Hint shown while empty, or NULL */
+	colour placeholder_fg;	/**< Its colour */
+	int placeholder_pct;	/**< Its opacity in percent */
 
 	struct {
 		int line;		/**< Line caret is on */
@@ -1819,6 +1821,8 @@ static void textarea_setup_text_offsets(struct textarea *ta)
 	ta->line_height = FIXTOINT(FMUL(FLTTOFIX(1.3), FDIV(FMUL(
 			nscss_screen_dpi, FDIV(INTTOFIX(ta->fstyle.size),
 			INTTOFIX(PLOT_STYLE_SCALE))), F_72)));
+	if (ta->line_height < 1)
+		ta->line_height = 1;	/* font-size: 0 */
 
 	text_y_offset = text_y_offset_baseline = ta->border_width;
 	if (ta->flags & TEXTAREA_MULTILINE) {
@@ -1885,6 +1889,8 @@ struct textarea *textarea_create(const textarea_flags flags,
 	}
 
 	ret->placeholder = NULL;
+	ret->placeholder_fg = setup->text.foreground;
+	ret->placeholder_pct = TEXTAREA_PLACEHOLDER_PERCENT;
 	ret->callback = callback;
 	ret->data = data;
 
@@ -1963,6 +1969,8 @@ struct textarea *textarea_create(const textarea_flags flags,
 	ret->line_height = FIXTOINT(FMUL(FLTTOFIX(1.3), FDIV(FMUL(
 			nscss_screen_dpi, FDIV(INTTOFIX(setup->text.size),
 			INTTOFIX(PLOT_STYLE_SCALE))), F_72)));
+	if (ret->line_height < 1)
+		ret->line_height = 1;	/* font-size: 0 */
 
 	ret->caret_pos.line = ret->caret_pos.byte_off = -1;
 	ret->caret_x = 0;
@@ -2010,6 +2018,14 @@ void textarea_destroy(struct textarea *ta)
 	free(ta->lines);
 	free(ta->placeholder);
 	free(ta);
+}
+
+
+/* exported interface, documented in textarea.h */
+void textarea_set_placeholder_style(struct textarea *ta, colour fg, int percent)
+{
+	ta->placeholder_fg = fg;
+	ta->placeholder_pct = percent;
 }
 
 
@@ -2301,16 +2317,18 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 
 	plot_style_fill_bg.fill_colour = ta->sel_fstyle.background;
 
-	/* placeholder: the text colour faded toward the background */
-	if (ta->placeholder != NULL && ta->text.len <= 1) {
-		colour fg = ta->fstyle.foreground;
+	/* placeholder: its colour faded toward the background */
+	if (ta->placeholder != NULL && ta->text.len <= 1 &&
+			ta->placeholder_pct > 0) {
+		int pct = ta->placeholder_pct;
+		colour fg = ta->placeholder_fg;
 		colour b = ta->fstyle.background != NS_TRANSPARENT ?
 				ta->fstyle.background : bg;
 		colour mix = 0;
 		int sh;
 		for (sh = 0; sh < 24; sh += 8) {
 			unsigned int cf = (fg >> sh) & 0xff, cb = (b >> sh) & 0xff;
-			mix |= ((cf * 45 + cb * 55) / 100) << sh;
+			mix |= ((cf * pct + cb * (100 - pct)) / 100) << sh;
 		}
 		fstyle = ta->fstyle;
 		fstyle.size = fsize;

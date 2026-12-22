@@ -1,0 +1,9 @@
+<!doctype html><meta charset=utf-8><title>zero</title><style>body{margin:0}pre{float:left;border:1px solid;margin:12px}.z{font-size:0}.z span{font-size:12px}.n{font-size:12px}</style>
+<div class=t><pre class=z>
+<span>foo</span>
+<span>bar</span>
+</pre></div><div class=t><pre class=n>
+foo
+bar
+</pre></div>
+<script>setTimeout(function(){[].forEach.call(document.querySelectorAll('.t'),function(t,n){console.log('LN '+n+' '+[].map.call(t.querySelectorAll('pre,span'),function(e){var r=e.getBoundingClientRect();return e.nodeName[0]+[r.left,r.top,r.width,r.height].map(Math.round)}).join(' '))})},2000)</script>

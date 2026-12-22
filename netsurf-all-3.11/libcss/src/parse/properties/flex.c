@@ -198,7 +198,7 @@ css_error css__parse_flex(css_language *c,
 				goto css__parse_flex_cleanup;
 
 			error = css__stylesheet_style_vappend(
-					basis_style, 2, 0, UNIT_PX);
+					basis_style, 2, 0, UNIT_PCT);
 			if (error != CSS_OK)
 				goto css__parse_flex_cleanup;
 

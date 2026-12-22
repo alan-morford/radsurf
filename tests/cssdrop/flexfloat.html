@@ -1,0 +1,13 @@
+<!doctype html><meta charset=utf-8><title>flexfloat</title><style>
+html,body{height:100%;margin:0}p{margin:0}.o{display:flex;flex-direction:column;width:600px}.l{float:left;width:200px;height:900px}.r{float:right;width:300px;height:1000px}.f{height:20px;flex-shrink:0}
+.g{flex:1 0 auto}</style>
+<div class=o id=A><div id=a><div class=r></div><div class=l></div></div><div class=f></div></div>
+<div class=o id=B><div class=g id=b><div class=r></div><div class=l></div></div><div class=f></div></div>
+<div class=o id=C style="height:100%"><div class=g id=c><div class=r></div><div class=l></div></div><div class=f></div></div>
+<div class=o id=D style="height:100%;float:left"><div class=g id=d><div class=r></div><div class=l></div></div><div class=f></div></div>
+<div class=o id=E style="height:300px"><div style="flex:none" id=e><div class=r></div><div class=l></div></div><div class=f></div></div>
+<div class=o id=F style="height:300px"><div class=g id=f style="margin:0 auto;width:75%;max-width:500px"><div class=r></div><div class=l></div></div><div class=f></div></div>
+<div class=o id=G style="height:100%;float:left"><div class=g id=g><div class=r></div><div class=l></div></div><div class=f style="float:left;height:auto;position:relative"><div><p>one two</p><div class=l style="height:10px"></div></div></div></div>
+<div class=o id=H style="flex-direction:row"><div id=h><div class=l></div></div></div>
+<div style='float:left;display:flex;width:300px'><i id=i style='flex:1;height:5px'></i><i id=j style='flex:2;height:5px'></i></div><div style='float:left;display:flex'><i style='width:40px;height:5px'></i><i id=k style='width:50px;height:5px'></i></div>
+<script>onload=function(){setTimeout(function(){console.log('FF '+'abcdefgh'.split('').map(function(k){return k+'='+document.getElementById(k).offsetHeight}).join(' ')+' '+'ijk'.split('').map(function(k){return k+'='+document.getElementById(k).offsetWidth}).join(' ')+' kp='+document.getElementById('k').parentNode.offsetWidth+' want 1000 x7 but f=1900, h=900 i=100 j=200 k=50 kp=90')},1500)}</script>

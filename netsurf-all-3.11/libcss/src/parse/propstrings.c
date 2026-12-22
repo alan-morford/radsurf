@@ -86,6 +86,7 @@ const stringmap_entry stringmap[LAST_KNOWN] = {
 	SMAP("first-letter"),
 	SMAP("before"),
 	SMAP("after"),
+	SMAP("placeholder"),
 
 	SMAP("align-content"),
 	SMAP("align-items"),
@@ -275,6 +276,8 @@ const stringmap_entry stringmap[LAST_KNOWN] = {
 	SMAP("container"),
 	SMAP("container-name"),
 	SMAP("container-type"),
+	SMAP("line-clamp"),
+	SMAP("-webkit-line-clamp"),
 
 	SMAP("inherit"),
 	SMAP("unset"),

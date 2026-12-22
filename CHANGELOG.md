@@ -15,6 +15,16 @@
 - The rule after an `@namespace` line is no longer lost.
 - **`:has()`** works in stylesheets, and `@supports selector(:has(…))` says so.
 - **`:is()` / `:where()`** lists on parent elements are matched directly instead of being multiplied out: less memory and faster pages on sites that use many (CNN). `:where()` there no longer adds weight to a rule.
+- **A floated flex box is laid out as a flex box**, not a plain block. Pages wrapped in one (palmdb.net) lost all their content behind an over-tall footer.
+- **Text sits in the middle of its line** whatever the `line-height`: labels in tall menu bars and buttons were drawn too low. Images, icons, inputs and inline-blocks line up on the text baseline, and `vertical-align` works for all of them.
+- **`min-height` and `max-height`** include padding and border with `box-sizing: border-box`, and flex columns and grids share out or centre their contents in the height `min-height` adds. Icons in square buttons are centred again (GitHub's search button).
+- A flex or grid box stretched by its parent places its own items in the stretched height.
+- `margin: auto` centres items across a flex line, pictures with `height: 100%` get their width, and `transform` with `!important` works.
+- **`::placeholder`** colour, opacity and visibility.
+- **`line-clamp`** (and `-webkit-line-clamp`): text cut after a number of lines, ending in "…".
+- **Deeply nested flex and grid boxes** no longer take exponentially longer to lay out at each level: each box remembers the height it was measured to have.
+- `flex: 1` in a column of automatic height keeps the height of its contents instead of collapsing to `min-height` or nothing.
+- `font-size: 0` hides text, and the gaps between inline blocks, as pages intend; it was raised to the minimum font size.
 - `text-decoration` with a style, colour or thickness is accepted (drawn as a plain line).
 - `@supports` no longer claims `position: sticky`.
 - Scripts reading styles during page load see rules inside `@layer`, `@supports` and nested `@media`.

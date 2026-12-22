@@ -95,6 +95,12 @@ typedef enum {
 	IS_CONTENTS = 1 << 13,	/* display: contents: not in the tree; only
 				 * passes its style on to its children */
 	HOIST_Z_DONE = 1 << 15,	/* hoist_z is computed */
+	UNPLACED    = 1 << 18,	/* flex or grid item whose height came from
+				 * its last measuring: contents not laid out
+				 * in this pass yet */
+	CLAMPED     = 1 << 17,	/* line-clamp cuts the text off after this
+				 * line (its first box, and its inline
+				 * container) */
 	FLOAT_IN_LAYER = 1 << 16 /* float painted by a positioned box between
 				  * it and its float_container (in that box's
 				  * layer_floats), not by the container */
@@ -334,6 +340,14 @@ struct box {
 	int descendant_y0;  /**< top edge of descendants */
 	int descendant_x1;  /**< right edge of descendants */
 	int descendant_y1;  /**< bottom edge of descendants */
+
+	/**
+	 * Last measured automatic height as a flex or grid item: for this
+	 * content width, in this layout of the document.
+	 */
+	unsigned int measured_layout;
+	int measured_width;
+	int measured_height;
 
 	/**
 	 * Margin: TOP, RIGHT, BOTTOM, LEFT.

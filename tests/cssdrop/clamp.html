@@ -1,0 +1,11 @@
+<!doctype html><meta charset=utf-8><title>clamp</title><style>body{margin:0;font:16px/24px Arial}.t{width:300px;border-bottom:1px solid #ccc;margin-bottom:6px}
+.c{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}p{margin:0}</style>
+<div class=t><div class=c>One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty</div></div>
+<div class=t><div class=c>Short text</div></div>
+<div class=t><div class=c style="-webkit-line-clamp:3;padding:5px 5px 0">One two <b>three four five</b> six <a href=#>seven eight nine ten eleven</a> twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty one two three</div></div>
+<div class=t><div class=c>Line one<br>two<br>three<br>four</div></div>
+<div class=t><div class=c><p>First para</p><p>Second para that is long enough to wrap onto more lines</p><p>Third</p></div></div>
+<div class=t><div class=c style="-webkit-line-clamp:none">One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen</div></div>
+<div class=t style="display:flex"><div class=c style="flex:1;-webkit-line-clamp:1">One two three four five six seven eight nine ten</div><div>x</div></div>
+<div class=t><div class=c style="-webkit-line-clamp:2 !important">One two three four five six seven <img style="width:20px;height:40px" src="data:image/gif;base64,R0lGODlhCgAKAIAAAAAA/////yH5BAAAAAAALAAAAAAKAAoAAAIIhI+py+0PYysAOw=="> eight nine ten eleven twelve thirteen fourteen fifteen sixteen</div></div>
+<script>setTimeout(function(){[].forEach.call(document.querySelectorAll('.t'),function(t,n){console.log('LN '+n+' h='+Math.round(t.getBoundingClientRect().height)+' c='+Math.round(t.querySelector('.c').getBoundingClientRect().height))})},2000)</script>

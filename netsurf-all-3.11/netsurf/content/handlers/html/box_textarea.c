@@ -254,6 +254,37 @@ static void box_textarea_callback(void *data, struct textarea_msg *msg)
 }
 
 
+/**
+ * Give a text control's placeholder the colour and opacity its
+ * ::placeholder rules say, if any.
+ */
+static void box_textarea_placeholder_style(struct box *box)
+{
+	const css_computed_style *ps = box->styles == NULL ? NULL :
+			box->styles->styles[CSS_PSEUDO_ELEMENT_PLACEHOLDER];
+	css_color own = 0xff000000, col = 0xff000000;
+	css_fixed op = INTTOFIX(1);
+	int percent = TEXTAREA_PLACEHOLDER_PERCENT;
+
+	css_computed_color(box->style, &own);
+	col = own;
+	if (ps != NULL) {
+		css_computed_color(ps, &col);
+		if (col != own)
+			percent = (int)(col >> 24) * 100 / 255;
+		if (css_computed_opacity(ps, &op) == CSS_OPACITY_SET)
+			percent = FIXTOINT(FMUL(op, INTTOFIX(percent)));
+		if (css_computed_visibility(ps) == CSS_VISIBILITY_HIDDEN)
+			percent = 0;
+		if (percent < 0)
+			percent = 0;
+		if (percent > 100)
+			percent = 100;
+	}
+	textarea_set_placeholder_style(box->gadget->data.text.ta,
+			nscss_color_to_ns(col), percent);
+}
+
 /* Exported interface, documented in box_textarea.h */
 bool box_textarea_create_textarea(html_content *html,
 		struct box *box, struct dom_node *node)
@@ -348,6 +379,7 @@ bool box_textarea_create_textarea(html_content *html,
 		    (ta_flags & m)) {
 			if (dom_text != NULL)
 				dom_string_unref(dom_text);
+			box_textarea_placeholder_style(box);
 			return true;
 		}
 		textarea_destroy(gadget->data.text.ta);
@@ -404,6 +436,7 @@ bool box_textarea_create_textarea(html_content *html,
 					dom_string_byte_length(ph));
 			dom_string_unref(ph);
 		}
+		box_textarea_placeholder_style(box);
 	}
 
 	return true;

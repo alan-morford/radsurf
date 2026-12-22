@@ -66,6 +66,7 @@
 #include "html/form_internal.h"
 #include "html/private.h"
 #include "html/layout.h"
+#include "html/layout_internal.h"
 
 
 bool html_redraw_debug = false;
@@ -176,6 +177,11 @@ text_redraw(const char *utf8_text,
 	bool highlighted = false;
 	plot_font_style_t plot_fstyle = *fstyle;
 	nserror res;
+	/* the font size in px, for where the baseline is */
+	int base = lh__text_baseline(height, FIXTOINT(FMUL(nscss_screen_dpi,
+			FDIV(FDIV(INTTOFIX(fstyle->size),
+			INTTOFIX(PLOT_STYLE_SCALE)), F_72)) +
+			FLTTOFIX(0.06)));
 
 	/* Need scaled text size to pass to plotters */
 	plot_fstyle.layout_size = plot_fstyle.size;
@@ -256,7 +262,7 @@ text_redraw(const char *utf8_text,
 			    (ctx->plot->text(ctx,
 					     &plot_fstyle,
 					     x,
-					     y + (int)(height * 0.75 * scale),
+					     y + (int)(base * scale),
 					     utf8_text,
 					     start_idx) != NSERROR_OK))
 				return false;
@@ -312,7 +318,7 @@ text_redraw(const char *utf8_text,
 			    (ctx->plot->text(ctx,
 					     &fstyle_hback,
 					     x,
-					     y + (int)(height * 0.75 * scale),
+					     y + (int)(base * scale),
 					     utf8_text,
 					     endtxt_idx) != NSERROR_OK)) {
 				return false;
@@ -337,7 +343,7 @@ text_redraw(const char *utf8_text,
 					res = ctx->plot->text(ctx,
 							      &plot_fstyle,
 							      x,
-							      y + (int)(height * 0.75 * scale),
+							      y + (int)(base * scale),
 							      utf8_text,
 							      utf8_len);
 					if (res != NSERROR_OK) {
@@ -357,7 +363,7 @@ text_redraw(const char *utf8_text,
 		res = ctx->plot->text(ctx,
 				      &plot_fstyle,
 				      x,
-				      y + (int) (height * 0.75 * scale),
+				      y + (int)(base * scale),
 				      utf8_text,
 				      utf8_len);
 		if (res != NSERROR_OK) {
@@ -1747,6 +1753,16 @@ static bool html_redraw_inline_background(int x, int y, struct box *box,
 }
 
 
+/** Offset of a decoration line from the top of a text box */
+static float html_redraw_line_offset(const struct box *c, float ratio,
+		const css_unit_ctx *uc)
+{
+	int fs = FIXTOINT(css_unit_len2device_px(c->style, uc, INTTOFIX(1),
+			CSS_UNIT_EM));
+
+	return lh__text_baseline(c->height, fs) + fs * ratio;
+}
+
 /**
  * Plot text decoration for an inline box.
  *
@@ -1755,7 +1771,8 @@ static bool html_redraw_inline_background(int x, int y, struct box *box,
  * \param  y       y coordinate of parent of box
  * \param  scale   scale for redraw
  * \param  colour  colour for decorations
- * \param  ratio   position of line as a ratio of line height
+ * \param  ratio   position of line below the baseline, in ems
+ * \param  uc      length conversion context
  * \param  ctx	   current redraw context
  * \return true if successful, false otherwise
  */
@@ -1766,6 +1783,7 @@ html_redraw_text_decoration_inline(struct box *box,
 				   float scale,
 				   colour colour,
 				   float ratio,
+				   const css_unit_ctx *uc,
 				   const struct redraw_context *ctx)
 {
 	struct box *c;
@@ -1783,9 +1801,9 @@ html_redraw_text_decoration_inline(struct box *box,
 			continue;
 		}
 		rect.x0 = (x + c->x) * scale;
-		rect.y0 = (y + c->y + c->height * ratio) * scale;
+		rect.y0 = (y + c->y + html_redraw_line_offset(c, ratio, uc)) * scale;
 		rect.x1 = (x + c->x + c->width) * scale;
-		rect.y1 = (y + c->y + c->height * ratio) * scale;
+		rect.y1 = (y + c->y + html_redraw_line_offset(c, ratio, uc)) * scale;
 		res = ctx->plot->line(ctx, &plot_style_box, &rect);
 		if (res != NSERROR_OK) {
 			return false;
@@ -1803,7 +1821,8 @@ html_redraw_text_decoration_inline(struct box *box,
  * \param  y       y coordinate of box
  * \param  scale   scale for redraw
  * \param  colour  colour for decorations
- * \param  ratio   position of line as a ratio of line height
+ * \param  ratio   position of line below the baseline, in ems
+ * \param  uc      length conversion context
  * \param  ctx	   current redraw context
  * \return true if successful, false otherwise
  */
@@ -1814,6 +1833,7 @@ html_redraw_text_decoration_block(struct box *box,
 				  float scale,
 				  colour colour,
 				  float ratio,
+				  const css_unit_ctx *uc,
 				  const struct redraw_context *ctx)
 {
 	struct box *c;
@@ -1828,9 +1848,9 @@ html_redraw_text_decoration_block(struct box *box,
 	for (c = box->children; c; c = c->next) {
 		if (c->type == BOX_TEXT) {
 			rect.x0 = (x + c->x) * scale;
-			rect.y0 = (y + c->y + c->height * ratio) * scale;
+			rect.y0 = (y + c->y + html_redraw_line_offset(c, ratio, uc)) * scale;
 			rect.x1 = (x + c->x + c->width) * scale;
-			rect.y1 = (y + c->y + c->height * ratio) * scale;
+			rect.y1 = (y + c->y + html_redraw_line_offset(c, ratio, uc)) * scale;
 			res = ctx->plot->line(ctx, &plot_style_box, &rect);
 			if (res != NSERROR_OK) {
 				return false;
@@ -1849,7 +1869,7 @@ html_redraw_text_decoration_block(struct box *box,
 				continue;
 			if (!html_redraw_text_decoration_block(c,
 					x + c->x, y + c->y,
-					scale, colour, ratio, ctx))
+					scale, colour, ratio, uc, ctx))
 				return false;
 		}
 	}
@@ -1871,12 +1891,13 @@ html_redraw_text_decoration_block(struct box *box,
 
 static bool html_redraw_text_decoration(struct box *box,
 		int x_parent, int y_parent, float scale,
-		colour background_colour, const struct redraw_context *ctx)
+		colour background_colour, const css_unit_ctx *uc,
+		const struct redraw_context *ctx)
 {
 	static const enum css_text_decoration_e decoration[] = {
 		CSS_TEXT_DECORATION_UNDERLINE, CSS_TEXT_DECORATION_OVERLINE,
 		CSS_TEXT_DECORATION_LINE_THROUGH };
-	static const float line_ratio[] = { 0.9, 0.1, 0.5 };
+	static const float line_ratio[] = { 0.15, -0.85, -0.27 };
 	colour fgcol;
 	unsigned int i;
 	css_color col;
@@ -1896,7 +1917,7 @@ static bool html_redraw_text_decoration(struct box *box,
 					decoration[i])
 				if (!html_redraw_text_decoration_inline(box,
 						x_parent, y_parent, scale,
-						fgcol, line_ratio[i], ctx))
+						fgcol, line_ratio[i], uc, ctx))
 					return false;
 	} else {
 		for (i = 0; i != NOF_ELEMENTS(decoration); i++)
@@ -1906,7 +1927,7 @@ static bool html_redraw_text_decoration(struct box *box,
 						x_parent + box->x,
 						y_parent + box->y,
 						scale,
-						fgcol, line_ratio[i], ctx))
+						fgcol, line_ratio[i], uc, ctx))
 					return false;
 	}
 
@@ -1945,19 +1966,29 @@ static bool html_redraw_ellipsis(struct box *box,
 	struct box *line = box->parent, *b;
 	int edge, end, dots, actual;
 	size_t fit = 0;
+	bool clamped = false, last = true;
 
 	if (line == NULL || line->type != BOX_INLINE_CONTAINER ||
-	    line->parent == NULL || (style = line->parent->style) == NULL ||
-	    css_computed_text_overflow(style) != CSS_TEXT_OVERFLOW_ELLIPSIS ||
-	    css_computed_overflow_x(style) == CSS_OVERFLOW_VISIBLE ||
-	    css_computed_direction(style) == CSS_DIRECTION_RTL)
+	    line->parent == NULL || (style = line->parent->style) == NULL)
+		return false;
+	if (line->flags & CLAMPED) {
+		/* is this the last line line-clamp shows? */
+		for (b = box; b->prev != NULL && !(b->flags & NEW_LINE); )
+			b = b->prev;
+		clamped = (b->flags & CLAMPED) != 0;
+	}
+	if (css_computed_direction(style) == CSS_DIRECTION_RTL ||
+	    (!clamped &&
+	     (css_computed_text_overflow(style) !=
+			CSS_TEXT_OVERFLOW_ELLIPSIS ||
+	      css_computed_overflow_x(style) == CSS_OVERFLOW_VISIBLE)))
 		return false;
 
 	/* does the line go over the edge of the block?
 	 * (the line container is as wide as its content) */
 	edge = line->parent->width;
 	end = box->x + box->width;
-	for (b = box->next; end <= edge && b != NULL &&
+	for (b = box->next; (clamped || end <= edge) && b != NULL &&
 			!(b->flags & NEW_LINE) && b->type != BOX_BR;
 			b = b->next)
 		if (b->type != BOX_FLOAT_LEFT && b->type != BOX_FLOAT_RIGHT &&
@@ -1965,15 +1996,25 @@ static bool html_redraw_ellipsis(struct box *box,
 		      (css_computed_position(b->style) ==
 				CSS_POSITION_ABSOLUTE ||
 		       css_computed_position(b->style) ==
-				CSS_POSITION_FIXED)))
+				CSS_POSITION_FIXED))) {
 			end = b->x + b->width;
-	if (end <= edge)
+			if (b->type == BOX_TEXT)
+				last = false;
+		}
+	if (end <= edge && !clamped)
 		return false;
 
 	guit->layout->width(fstyle, "\xe2\x80\xa6", 3, &dots);
 	edge -= dots;
-	if (box->x + box->width + box->space <= edge)
+	if (box->x + box->width + (clamped ? 0 : box->space) <= edge) {
+		if (clamped && last) {
+			/* room for it after the text */
+			*length = box->length;
+			*ellipsis = box->width;
+			return true;
+		}
 		return false;	/* it is further on */
+	}
 
 	*ellipsis = -1;
 	*length = 0;
@@ -3136,7 +3177,8 @@ bool html_redraw_box(const html_content *html, struct box *box,
 	    box->style &&
 	    css_computed_text_decoration(box->style) !=	CSS_TEXT_DECORATION_NONE) {
 		if (!html_redraw_text_decoration(box, x_parent, y_parent,
-				scale, current_background_color, ctx))
+				scale, current_background_color,
+				&html->unit_len_ctx, ctx))
 			return false;
 	}
 

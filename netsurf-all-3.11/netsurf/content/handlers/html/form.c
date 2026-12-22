@@ -1618,6 +1618,8 @@ form_open_select_menu(void *client_data,
 				FMUL(html->unit_len_ctx.device_dpi,
 				INTTOFIX(fstyle.size / PLOT_STYLE_SCALE)))),
 				F_72));
+		if (menu->line_height < 1)
+			menu->line_height = 1;	/* font-size: 0 */
 
 		line_height_with_spacing = menu->line_height +
 				menu->line_height *

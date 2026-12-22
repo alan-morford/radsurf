@@ -79,7 +79,7 @@ static css_error parseNth(css_language *c,
 static bool unrendered_pseudo_element(const char *n, size_t len)
 {
 	static const char *const names[] = {
-		"backdrop", "placeholder", "selection", "marker",
+		"backdrop", "selection", "marker",
 		"file-selector-button", "cue", "cue-region", "spelling-error",
 		"grammar-error", "target-text", "part", "slotted", "highlight",
 		"details-content", "search-text",
@@ -2829,7 +2829,8 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 		{ FIRST_LINE, CSS_SELECTOR_PSEUDO_ELEMENT },
 		{ FIRST_LETTER, CSS_SELECTOR_PSEUDO_ELEMENT },
 		{ BEFORE, CSS_SELECTOR_PSEUDO_ELEMENT },
-		{ AFTER, CSS_SELECTOR_PSEUDO_ELEMENT }
+		{ AFTER, CSS_SELECTOR_PSEUDO_ELEMENT },
+		{ PLACEHOLDER, CSS_SELECTOR_PSEUDO_ELEMENT }
 	};
 	css_selector_detail_value detail_value;
 	css_selector_detail_value_type value_type =
@@ -2896,7 +2897,7 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 	}
 
 	/* Standard pseudo-elements NetSurf does not generate (::backdrop,
-	 * ::placeholder, ::selection, ::marker, ::part()...): accepted as a
+	 * ::selection, ::marker, ::part()...): accepted as a
 	 * selector that matches nothing, so a list such as
 	 * ":root, ::backdrop" keeps its rule instead of being dropped whole. */
 	if (require_element && !in_not && unrendered_pseudo_element(
@@ -2961,6 +2962,10 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 	/* outside a scoped context (all of ours), :scope is :root */
 	if (pseudo_lut[lut_idx].index == SCOPE)
 		qname.name = c->strings[ROOT];
+
+	/* ::placeholder has no single-colon form */
+	if (!require_element && pseudo_lut[lut_idx].index == PLACEHOLDER)
+		return CSS_INVALID;
 
 	/* Required a pseudo element, but didn't find one: invalid */
 	if (require_element && type != CSS_SELECTOR_PSEUDO_ELEMENT)

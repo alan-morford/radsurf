@@ -189,6 +189,7 @@ enum css_properties_e {
 	CSS_PROP_WORD_BREAK	= 0x0a3,
 	CSS_PROP_CONTAINER_TYPE	= 0x0a4,
 	CSS_PROP_CONTAINER_NAME	= 0x0a5,
+	CSS_PROP_LINE_CLAMP	= 0x0a6,
 
 	CSS_N_PROPERTIES
 };
@@ -999,6 +1000,13 @@ enum css_word_break_e {
 	CSS_WORD_BREAK_BREAK_ALL	= 0x2,
 	CSS_WORD_BREAK_KEEP_ALL	= 0x3,
 	CSS_WORD_BREAK_BREAK_WORD	= 0x4
+};
+
+/* 1 to 14: that many lines */
+enum css_line_clamp_e {
+	CSS_LINE_CLAMP_INHERIT	= 0x0,
+	CSS_LINE_CLAMP_MAX	= 0xe,
+	CSS_LINE_CLAMP_NONE	= 0xf
 };
 
 enum css_container_type_e {

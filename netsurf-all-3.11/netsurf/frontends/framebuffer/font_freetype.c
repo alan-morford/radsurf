@@ -584,6 +584,10 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
         FT_Error error;
         fb_faceid_t *fb_face; 
 
+	/* font-size: 0 shows nothing */
+	if (fstyle->size <= 0)
+		return NULL;
+
         fb_fill_scalar(fstyle, &srec);
 
         fb_face = (fb_faceid_t *)srec.face_id;

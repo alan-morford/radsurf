@@ -235,7 +235,7 @@ css_error css__parse_transform(css_language *c,
 
 			consumeWhitespace(vector, ctx);
 			token = parserutils_vector_peek(vector, *ctx);
-			if (token == NULL)
+			if (token == NULL || tokenIsChar(token, '!'))
 				break;
 			if (token->type != CSS_TOKEN_FUNCTION)
 				goto invalid;

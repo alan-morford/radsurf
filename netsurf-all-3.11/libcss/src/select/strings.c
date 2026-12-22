@@ -178,6 +178,12 @@ css_error css_select_strings_intern(css_select_strings *str)
 		return css_error_from_lwc_error(error);
 
 	error = lwc_intern_string(
+			"placeholder", SLEN("placeholder"),
+			&str->placeholder);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
 			"width", SLEN("width"),
 			&str->width);
 	if (error != lwc_error_ok)
@@ -254,6 +260,8 @@ void css_select_strings_unref(css_select_strings *str)
 		lwc_string_unref(str->before);
 	if (str->after != NULL)
 		lwc_string_unref(str->after);
+	if (str->placeholder != NULL)
+		lwc_string_unref(str->placeholder);
 
 	if (str->width != NULL)
 		lwc_string_unref(str->width);

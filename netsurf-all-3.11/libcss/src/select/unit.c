@@ -170,8 +170,9 @@ static inline css_fixed css_unit__font_size_px(
 		font_length = FDIV(FMUL(font_length, F_96), F_72);
 	}
 
-	/* Clamp to configured minimum */
-	if (font_length < font_size_minimum) {
+	/* Clamp to configured minimum; font-size: 0 stays 0, it is there to
+	 * hide text or the gaps it makes */
+	if (font_length != 0 && font_length < font_size_minimum) {
 		font_length = font_size_minimum;
 	}
 

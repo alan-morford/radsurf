@@ -1,0 +1,22 @@
+<!doctype html><meta charset=utf-8><title>line</title><style>
+body{margin:0;font:16px/24px Arial,sans-serif}.t{width:500px;border-bottom:1px solid #ccc}b{display:inline-block;width:20px;height:20px;background:#c33}img{width:30px;height:30px}
+.f{float:left}.f a{display:block;height:72px}.f img{width:auto;height:100%;padding:14px;box-sizing:border-box}</style>
+<div class=t>text <b></b></div><div class=t style="line-height:72px">nav <b></b> <img src=S> x</div>
+<div class=t>top <b style="vertical-align:top"></b><img src=S style="height:60px"></div>
+<div class=t>bottom <b style="vertical-align:bottom"></b><img src=S style="height:60px"></div>
+<div class=t>middle <b style="vertical-align:middle"></b><img src=S style="vertical-align:middle;height:60px"></div>
+<div class=t>raised <b style="vertical-align:10px"></b> <b style="vertical-align:-10px"></b></div>
+<div class=t>super<sup><b></b></sup> sub<sub><b></b></sub></div>
+<div class=t><img src=S></div><div class=t><img src=S style="display:block"></div>
+<div class=t>texttop <b style="vertical-align:text-top"></b> <b style="vertical-align:text-bottom"></b><img src=S style="height:60px"></div>
+<div class=t><input style="padding:18px 28px;font-size:16px;width:200px;border:1px solid"><input type=submit value=Go style="padding:16px;line-height:24px;font-size:16px;border:1px solid"></div>
+<div class=t>word <b style="width:auto;height:auto;padding:10px">block</b> <b style="width:auto;height:auto;overflow:hidden">hid</b></div>
+<div class=t style="line-height:60px">a <b style="line-height:1;width:auto;height:auto;font-size:10px">v</b> <span style="font-size:30px">big</span><b></b></div>
+<div class=t><div class=f><a><img src=S></a></div><b></b></div>
+<div class=t style="clear:both;display:flex;flex-direction:column"><b style="margin:0 auto"></b><b style="margin-left:auto"></b><b></b></div>
+<div class=t style="display:flex;height:60px"><b style="margin:auto 0"></b><b style="margin-top:auto"></b><b style="align-self:center"></b></div>
+<div class=t id=T16><b style="width:auto;height:auto;vertical-align:middle">mid text <i style="display:inline-block;width:9px;height:9px"></i></b> after</div>
+<div class=t style="position:relative;height:60px"><b style="position:absolute;top:50%;transform:translate(1em,-50%)"></b><b style="position:absolute;left:100px;top:50%;transform:translate(1em,-50%) !important"></b><b style="position:absolute;left:200px;top:50%;transform:translateX(1em) translateY(-50%)"></b><b style="position:absolute;left:300px;top:50%;display:inline;transform:translateY(-50%)"></b><b style="position:absolute;left:400px;top:50%;transform:translate(50%,10px)"></b></div>
+<table class=t style="line-height:37px"><tr><td style="height:50px;vertical-align:middle">cell <span>span <b></b></span></table>
+<script>var c=document.createElement('canvas');[].forEach.call(document.images,function(i){i.src='data:image/gif;base64,R0lGODlhCgAKAIAAAAAA/////yH5BAAAAAAALAAAAAAKAAoAAAIIhI+py+0PYysAOw=='});
+setTimeout(function(){[].forEach.call(document.querySelectorAll('.t'),function(t,n){var o=t.getBoundingClientRect();console.log('LN '+n+' h='+Math.round(o.height)+' '+[].map.call(t.querySelectorAll('b,i,img,input,.f'),function(e){var r=e.getBoundingClientRect();return e.nodeName[0]+Math.round(r.left)+','+Math.round(r.top-o.top)+','+Math.round(r.width)+'x'+Math.round(r.height)}).join(' '))})},2000)</script>

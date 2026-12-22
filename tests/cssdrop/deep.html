@@ -1,0 +1,4 @@
+<!doctype html><meta charset=utf-8><title>deep</title><style>div{padding:1px}.f{display:flex}.c{display:flex;flex-direction:column;flex:1;min-height:20px}.g{display:grid}.l{float:left}</style><body><script>
+function mk(c,n){var r=document.createElement('div'),e=r,i;r.style.width='900px';for(i=0;i<n;i++){var d=document.createElement('div');d.className=c[i%c.length];e.appendChild(d);var s=document.createElement('div');s.textContent='x';s.style.cssText='height:'+(3+i%5)+'px;overflow:hidden';if(i%3==0)d.appendChild(s);e=d}e.textContent='end';document.body.appendChild(r);return r}
+var T=[['f',['f'],24],['fc',['f','c'],24],['c',['c'],24],['g',['g'],24],['gf',['g','f','c'],24],['lf',['l f','x'],24],['cl',['c','x l'],20]],E=T.map(function(t){return mk(t[1],t[2])});
+setTimeout(function(){E.forEach(function(e,i){console.log('LN '+i+' '+T[i][0]+' h='+Math.round(e.getBoundingClientRect().height))})},3000)</script>

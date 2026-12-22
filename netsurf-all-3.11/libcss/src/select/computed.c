@@ -1368,6 +1368,11 @@ uint8_t css_computed_word_break(const css_computed_style *style)
 	return get_word_break(style);
 }
 
+uint8_t css_computed_line_clamp(const css_computed_style *style)
+{
+	return get_line_clamp(style);
+}
+
 uint8_t css_computed_container_type(const css_computed_style *style)
 {
 	return get_container_type(style);

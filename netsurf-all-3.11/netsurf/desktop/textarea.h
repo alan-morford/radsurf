@@ -226,6 +226,19 @@ unsigned int textarea_get_flags(struct textarea *ta);
 void textarea_set_placeholder(struct textarea *ta, const char *text,
 		size_t len);
 
+/** Opacity of a placeholder with no colour of its own */
+#define TEXTAREA_PLACEHOLDER_PERCENT 45
+
+/**
+ * Set how the placeholder is drawn (::placeholder).
+ *
+ * \param ta       Text area
+ * \param fg       its colour
+ * \param percent  its opacity, 0 to 100
+ */
+void textarea_set_placeholder_style(struct textarea *ta, colour fg,
+		int percent);
+
 
 /**
  * Access text data in a text area

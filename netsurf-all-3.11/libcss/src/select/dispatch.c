@@ -682,5 +682,9 @@ struct prop_table prop_dispatch[CSS_N_PROPERTIES] = {
 	{
 		PROPERTY_FUNCS(container_name),
 		0,
+	},
+	{
+		PROPERTY_FUNCS(line_clamp),
+		0,
 	}
 };

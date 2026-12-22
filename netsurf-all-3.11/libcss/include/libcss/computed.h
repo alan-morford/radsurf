@@ -596,6 +596,8 @@ uint8_t css_computed_text_overflow(const css_computed_style *style);
 uint8_t css_computed_overflow_wrap(const css_computed_style *style);
 uint8_t css_computed_word_break(const css_computed_style *style);
 uint8_t css_computed_container_type(const css_computed_style *style);
+
+uint8_t css_computed_line_clamp(const css_computed_style *style);
 /** space-separated names as written ("none" too), or NULL */
 uint8_t css_computed_container_name(const css_computed_style *style,
 		lwc_string **text);

@@ -45,6 +45,55 @@ bool layout_block_context(
 		int viewport_height,
 		html_content *content);
 
+/** Number of the document layout under way, for layout_measured_height */
+extern unsigned int layout_serial;
+
+/**
+ * Give a flex or grid item the automatic height it was measured to have
+ * earlier in this layout, rather than lay its contents out to find it.
+ *
+ * Containers lay their items out to measure them and again at their final
+ * height.  Were each nested container to measure its own items every time,
+ * the work would double with every level of nesting.
+ *
+ * \param  b  item, with its width set
+ * \return true if its height is set; it is then marked UNPLACED, and its
+ *         contents must still be laid out
+ */
+static inline bool layout_measured_height(struct box *b)
+{
+	if (b->height != AUTO || b->measured_layout != layout_serial ||
+			b->measured_width != b->width)
+		return false;
+	b->height = b->measured_height;
+	b->flags |= UNPLACED;
+	return true;
+}
+
+/** Remember the automatic height an item was just laid out to have */
+static inline void layout_remember_height(struct box *b, int width)
+{
+	b->measured_layout = layout_serial;
+	b->measured_width = width;
+	b->measured_height = b->height;
+}
+
+/**
+ * Layout a flex or grid container that is an item of another one, at the
+ * height that one gives it.
+ *
+ * \param  flex             container to layout
+ * \param  available_width  width of containing block
+ * \param  height           its content height, now definite
+ * \param  content          memory pool for any new boxes
+ * \return  true on success, false on memory exhaustion
+ */
+bool layout_flex_at_height(
+		struct box *flex,
+		int available_width,
+		int height,
+		html_content *content);
+
 /**
  * Layout a table.
  *
@@ -166,6 +215,17 @@ static inline bool lh__box_is_replace(const struct box *b)
 {
 	return b->gadget ||
 	       lh__box_is_object(b);
+}
+
+/**
+ * Layout helper: where text of a font size sits in a line of a height, from
+ * the line's top: the text's content area is centred in the line (CSS 2.1
+ * 10.8.1), with the ascent about 2/3 em more than the descent.  Text is
+ * drawn there too (see redraw.c).
+ */
+static inline int lh__text_baseline(int height, int font_size)
+{
+	return (3 * height + 2 * font_size + 3) / 6;
 }
 
 /** Layout helper: Check for CSS border on given side. */
@@ -745,6 +805,11 @@ static inline void layout_find_dimensions(
 			/* Inadmissible */
 			*max_height = -1;
 		}
+
+		if (*max_height != -1) {
+			layout_handle_box_sizing(unit_len_ctx, box,
+					available_width, false, max_height);
+		}
 	}
 
 	if (min_height) {
@@ -766,6 +831,11 @@ static inline void layout_find_dimensions(
 		} else {
 			/* Inadmissible */
 			*min_height = 0;
+		}
+
+		if (*min_height != 0) {
+			layout_handle_box_sizing(unit_len_ctx, box,
+					available_width, false, min_height);
 		}
 	}
 

@@ -707,3 +707,43 @@ css_error css__parse_container(css_language *c,
 		*ctx = orig;
 	return error;
 }
+
+/* line-clamp, -webkit-line-clamp: none | <integer> */
+css_error css__parse_line_clamp(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result)
+{
+	static const opcode_t props[1] = { CSS_PROP_LINE_CLAMP };
+	int32_t orig = *ctx;
+	const css_token *token;
+	uint16_t lines = CSS_LINE_CLAMP_NONE;
+	bool match;
+	css_error error;
+
+	if (grid_flag(c, vector, ctx, result, props, 1, &error))
+		return error;
+	token = parserutils_vector_iterate(vector, ctx);
+	if (token != NULL && token->type == CSS_TOKEN_NUMBER) {
+		size_t used = 0;
+		css_fixed n = css__number_from_lwc_string(token->idata,
+				true, &used);
+		if (used != lwc_string_length(token->idata) ||
+				n < INTTOFIX(1)) {
+			*ctx = orig;
+			return CSS_INVALID;
+		}
+		if (n <= INTTOFIX(CSS_LINE_CLAMP_MAX))
+			lines = FIXTOINT(n);
+	} else if (token == NULL || token->type != CSS_TOKEN_IDENT ||
+			lwc_string_caseless_isequal(token->idata,
+				c->strings[NONE], &match) != lwc_error_ok ||
+			!match) {
+		*ctx = orig;
+		return CSS_INVALID;
+	}
+	error = css__stylesheet_style_appendOPV(result, CSS_PROP_LINE_CLAMP,
+			0, lines);
+	if (error != CSS_OK)
+		*ctx = orig;
+	return error;
+}

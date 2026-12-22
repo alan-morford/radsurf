@@ -26,8 +26,9 @@ typedef enum css_pseudo_element {
 	CSS_PSEUDO_ELEMENT_FIRST_LETTER = 2,
 	CSS_PSEUDO_ELEMENT_BEFORE       = 3,
 	CSS_PSEUDO_ELEMENT_AFTER        = 4,
+	CSS_PSEUDO_ELEMENT_PLACEHOLDER  = 5,	/**< input and textarea only */
 
-	CSS_PSEUDO_ELEMENT_COUNT	= 5	/**< Number of pseudo elements */
+	CSS_PSEUDO_ELEMENT_COUNT	= 6	/**< Number of pseudo elements */
 } css_pseudo_element;
 
 /**

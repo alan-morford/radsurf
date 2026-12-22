@@ -1448,6 +1448,13 @@ static int grid_content_mode(uint8_t v, bool justify)
 static bool grid_layout_item(struct box *b, int avail, html_content *content)
 {
 	bool ok;
+	int width = b->width;
+	bool measure = b->height == AUTO &&
+			(b->type == BOX_BLOCK || b->type == BOX_FLEX);
+
+	if (measure && layout_measured_height(b))
+		return true;
+	b->flags &= ~UNPLACED;
 	switch (b->type) {
 	case BOX_BLOCK:
 		ok = layout_block_context(b, -1, content);
@@ -1466,6 +1473,8 @@ static bool grid_layout_item(struct box *b, int avail, html_content *content)
 		ok = true;
 		break;
 	}
+	if (ok && measure)
+		layout_remember_height(b, width);
 	return ok;
 }
 
@@ -1508,6 +1517,7 @@ bool layout_grid(struct box *grid, int available_width,
 
 		grid_area(&g.ax[0], it, 0, &x0, &aw);
 
+		b->flags &= ~DEFINITE_H;
 		b->float_container = grid;
 		layout_find_dimensions(g.uctx, aw, -1, b, b->style,
 				&b->width, &b->height, &max_w, &min_w,
@@ -1566,6 +1576,12 @@ bool layout_grid(struct box *grid, int available_width,
 	if (ok) {
 		int h = height == AUTO ? -1 : height;
 		grid_size_axis(&g, 1, h, false, h >= 0 && amode == 6);
+		if (h < 0 && min_height > grid_total(&g.ax[1])) {
+			/* min-height is taller than the rows: they are sized
+			 * again in that height (CSS Grid 12.1) */
+			h = min_height;
+			grid_size_axis(&g, 1, h, false, amode == 6);
+		}
 		if (h >= 0)
 			grid_distribute(&g.ax[1], h, amode == 6 ? 0 : amode);
 	}
@@ -1596,8 +1612,26 @@ bool layout_grid(struct box *grid, int available_width,
 				b->margin[TOP] != AUTO &&
 				b->margin[BOTTOM] != AUTO) {
 			int nh = ah - lh__delta_outer_height(b);
-			if (nh > b->height)
+			if (nh > b->height && b->type == BOX_FLEX) {
+				/* its own items are placed in that height */
+				b->flags &= ~UNPLACED;
+				if (!layout_flex_at_height(b, b->width, nh,
+						content)) {
+					ok = false;
+					break;
+				}
+			} else if (nh > b->height)
 				b->height = nh;
+		}
+		if (b->flags & UNPLACED) {
+			/* only its height was set: now its contents */
+			int h = b->height;
+			b->height = AUTO;
+			b->measured_layout = layout_serial - 1;
+			ok = grid_layout_item(b, b->width, content);
+			b->height = h;
+			if (!ok)
+				break;
 		}
 		outer = b->height + lh__delta_outer_height(b);
 		if (b->margin[TOP] == AUTO && b->margin[BOTTOM] == AUTO)

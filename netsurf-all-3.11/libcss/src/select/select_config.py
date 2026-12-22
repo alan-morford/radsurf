@@ -63,6 +63,7 @@ style = {
     ('visibility', 2),
     ('white_space', 3),
     ('container_type', 2),
+    ('line_clamp', 4),
     ('text_overflow', 2),
     ('overflow_wrap', 2),
     ('word_break', 3),

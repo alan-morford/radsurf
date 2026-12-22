@@ -8,6 +8,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include <libwapcaplet/libwapcaplet.h>
 
@@ -3086,6 +3087,16 @@ static css_error match_has(css_select_ctx *ctx, css_select_state *state,
 	return CSS_OK;
 }
 
+/* Only text controls have a placeholder: a bare "::placeholder" rule (CSS
+ * resets have one) must not make a style for every other element */
+static bool has_placeholder(lwc_string *name)
+{
+	return (lwc_string_length(name) == 5 &&
+			strncasecmp(lwc_string_data(name), "input", 5) == 0) ||
+		(lwc_string_length(name) == 8 &&
+			strncasecmp(lwc_string_data(name), "textarea", 8) == 0);
+}
+
 css_error match_detail(css_select_ctx *ctx, void *node,
 		const css_selector_detail *detail, css_select_state *state,
 		bool *match, css_pseudo_element *pseudo_element)
@@ -3281,6 +3292,10 @@ css_error match_detail(css_select_ctx *ctx, void *node,
 			*pseudo_element = CSS_PSEUDO_ELEMENT_BEFORE;
 		} else if (detail->qname.name == ctx->str.after) {
 			*pseudo_element = CSS_PSEUDO_ELEMENT_AFTER;
+		} else if (detail->qname.name == ctx->str.placeholder &&
+				node == state->node &&
+				has_placeholder(state->element.name)) {
+			*pseudo_element = CSS_PSEUDO_ELEMENT_PLACEHOLDER;
 		} else
 			*match = false;
 		break;
