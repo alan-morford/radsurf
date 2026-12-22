@@ -2054,3 +2054,10 @@ long css_flatten_end(struct css_flatten *f, const char **out)
 	*out = f->out;
 	return f->oom ? -1 : (long) f->olen;
 }
+
+/* exported function documented in css_flatten.h */
+char *css_flatten_media_query(const char *q, size_t len)
+{
+	char *r = strndup_trim(q, len);
+	return r != NULL ? media_fold_calc(r) : NULL;
+}

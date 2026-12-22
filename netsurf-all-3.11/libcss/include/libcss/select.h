@@ -245,6 +245,12 @@ css_error css_select_font_faces(css_select_ctx *ctx,
 css_error css_select_font_faces_results_destroy(
 		css_select_font_faces_results *results);
 
+/* Whether a media query list ("(min-width: 40em), print") matches: the
+ * same evaluation as for @media rules. False if it cannot be parsed. */
+css_error css_media_query_matches(const char *query, size_t len,
+		const css_unit_ctx *unit_ctx, const css_media *media,
+		bool *match);
+
 #ifdef __cplusplus
 }
 #endif

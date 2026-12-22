@@ -6,6 +6,7 @@
 - **Borders using variables** (`border: 1px solid var(--color)`) were dropped entirely; they now draw.
 - **Modern colours:** `rgb(0 0 0 / 50%)`, `hsl()` with spaces, `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color()`, `color-mix()` and `light-dark()`.
 - **Selectors:** `:not()` takes lists and compounds, nested rules (`&:hover`) work, and an unsupported `:has()` no longer loses the other selectors in its list.
+- **`matchMedia` now gives the same answers as CSS media queries** (it guessed before): range syntax, `not`, real screen size, reduced motion, and change events. Sites that skip animations for reduced motion now do so.
 - `text-decoration` with a style, colour or thickness is accepted (drawn as a plain line).
 - `@supports` no longer claims `position: sticky`.
 - Scripts reading styles during page load see rules inside `@layer`, `@supports` and nested `@media`.

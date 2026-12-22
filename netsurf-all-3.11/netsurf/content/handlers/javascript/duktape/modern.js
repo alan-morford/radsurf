@@ -4490,32 +4490,64 @@
     forceGetter(win, 'sessionStorage', function () { return ss || (ss = makeStorage(null)); });
   })();
 
-  /* ---------------- media queries ---------------- */
-  function evalMedia(q) {
-    q = String(q).toLowerCase();
-    return q.split(',').some(function (part) {
-      var ok = true, m;
-      if (/\bnot\b/.test(part)) return false;
-      if (/print|speech/.test(part)) return false;
-      if (/prefers-color-scheme\s*:\s*dark/.test(part)) return false;
-      if (/prefers-reduced-motion\s*:\s*reduce/.test(part)) return false;
-      if (/orientation\s*:\s*portrait/.test(part)) return false;
-      if (/hover\s*:\s*hover|pointer\s*:\s*fine/.test(part)) return false;
-      var re = /(min|max)-(width|height)\s*:\s*([\d.]+)(px|em|rem)?/g;
-      while ((m = re.exec(part))) {
-        var v = parseFloat(m[3]) * (m[4] === 'em' || m[4] === 'rem' ? 16 : 1);
-        var have = m[2] === 'width' ? 1024 : 680;
-        if (m[1] === 'min' && have < v) ok = false;
-        if (m[1] === 'max' && have > v) ok = false;
+  /* ---------------- media queries ----------------
+   * the CSS engine decides (__nsmedia), so scripts and @media agree */
+  (function () {
+    var impl = new WeakMap(), live = [], hooked = false, native = win.__nsmedia;
+    function test(q) { return typeof native === 'function' && !!native(doc, q); }
+    function recheck() {
+      live.slice().forEach(function (l) {
+        var s = impl.get(l), now = test(s.q);
+        if (now === s.last) return;
+        s.last = now;
+        var e = new win.Event('change');
+        Object.defineProperty(e, 'matches', { value: now, enumerable: true });
+        Object.defineProperty(e, 'media', { value: s.q, enumerable: true });
+        l.dispatchEvent(e);
+      });
+    }
+    function watch(l) {
+      var s = impl.get(l);
+      if (live.indexOf(l) < 0) { s.last = test(s.q); live.push(l); }
+      if (!hooked) { hooked = true; win.addEventListener('resize', recheck); }
+    }
+    function MediaQueryList() { throw new TypeError('Illegal constructor'); }
+    MediaQueryList.prototype = {
+      get matches() { return test(impl.get(this).q); },
+      get media() { return impl.get(this).q; },
+      get onchange() { return impl.get(this).on; },
+      set onchange(f) { impl.get(this).on = typeof f === 'function' ? f : null; if (f) watch(this); },
+      addEventListener: function (t, f) {
+        var s = impl.get(this);
+        if (t !== 'change' || !f) return;
+        if (s.fns.indexOf(f) < 0) s.fns.push(f);
+        watch(this);
+      },
+      removeEventListener: function (t, f) {
+        var s = impl.get(this), i = t === 'change' ? s.fns.indexOf(f) : -1;
+        if (i >= 0) s.fns.splice(i, 1);
+        if (!s.fns.length && !s.on && (i = live.indexOf(this)) >= 0) live.splice(i, 1);
+      },
+      addListener: function (f) { this.addEventListener('change', f); },
+      removeListener: function (f) { this.removeEventListener('change', f); },
+      dispatchEvent: function (e) {
+        var s = impl.get(this), l = this;
+        s.fns.concat(s.on ? [s.on] : []).forEach(function (f) {
+          try { if (typeof f === 'function') f.call(l, e); else f.handleEvent(e); }
+          catch (x) { if (win.console) console.error(x); }
+        });
+        return true;
       }
-      return ok;
+    };
+    Object.defineProperty(MediaQueryList.prototype, 'constructor', { value: MediaQueryList, writable: true, configurable: true });
+    Object.defineProperty(MediaQueryList.prototype, Symbol.toStringTag, { value: 'MediaQueryList', configurable: true });
+    def(win, 'MediaQueryList', MediaQueryList);
+    def(win, 'matchMedia', function (q) {
+      var l = Object.create(MediaQueryList.prototype);
+      impl.set(l, { q: String(q).trim(), fns: [], on: null, last: false });
+      return l;
     });
-  }
-  def(win, 'matchMedia', function (q) {
-    return { matches: evalMedia(q), media: String(q), onchange: null,
-      addListener: function () {}, removeListener: function () {},
-      addEventListener: function () {}, removeEventListener: function () {}, dispatchEvent: function () { return false; } };
-  });
+  })();
 
   /* ---------------- observers ---------------- */
   /* IntersectionObserver measured against the current layout (__nsrect,

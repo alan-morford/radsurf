@@ -71,6 +71,7 @@
 #include "content/handlers/html/interaction.h"
 #include "desktop/textarea.h"
 #include "content/handlers/css/css.h"
+#include "content/handlers/css/css_flatten.h"
 
 /* ---- direct fetches for fetch()/XMLHttpRequest ----
  * These go straight to the fetch layer (not llcache) so that scripts get
@@ -2491,6 +2492,70 @@ static void nsweb_window_scroll(html_content *c, int *sx, int *sy)
 
 /* __nsview(document): [viewport width, height, scrollX, scrollY,
  * document width, height] in CSS px, from the current layout */
+/* the viewport; before the first layout the window's size: it exists
+ * before any layout in browsers (innerWidth > 0) */
+static void nsweb_viewport(html_content *c, int *w, int *h)
+{
+	int bw_w = 0, bw_h = 0;
+
+	*w = FIXTOINT(c->media.width);
+	*h = FIXTOINT(c->media.height);
+	if (*w > 0 && *h > 0)
+		return;
+	if (c->bw != NULL && browser_window_get_dimensions(c->bw, &bw_w,
+			&bw_h) == NSERROR_OK && bw_w > 0 && bw_h > 0) {
+		*w = bw_w;
+		*h = bw_h;
+	} else if (c->base.available_width > 0) {
+		*w = c->base.available_width;
+		*h = c->base.available_height > 0 ?
+				c->base.available_height : 680;
+	} else {
+		*w = 1024;
+		*h = 680;
+	}
+}
+
+/* __nsmedia(document, query): does it match, as @media would have it? */
+static duk_ret_t nsweb_media(duk_context *ctx)
+{
+	html_content *c = nsweb_node_html(nsweb_node_arg(ctx, 0));
+	duk_size_t l;
+	const char *q = duk_safe_to_lstring(ctx, 1, &l);
+	css_media media;
+	bool match = false;
+	char *f;
+	int w, h;
+
+	if (c == NULL)
+		return 0;
+	nsweb_viewport(c, &w, &h);
+	media = c->media;
+	media.width = INTTOFIX(w);
+	media.height = INTTOFIX(h);
+	f = css_flatten_media_query(q, l);
+	if (f == NULL)
+		return 0;
+	/* em and rem here are the initial font size, not the root's */
+	const css_unit_ctx unit = {
+		.viewport_width = media.width,
+		.viewport_height = media.height,
+		.font_size_default = c->unit_len_ctx.font_size_default > 0 ?
+			c->unit_len_ctx.font_size_default : INTTOFIX(16),
+		.font_size_minimum = c->unit_len_ctx.font_size_minimum,
+		.device_dpi = c->unit_len_ctx.device_dpi > 0 ?
+			c->unit_len_ctx.device_dpi : INTTOFIX(96),
+		.root_style = NULL,
+	};
+	if (f[0] == '\0')
+		match = true;
+	else
+		css_media_query_matches(f, strlen(f), &unit, &media, &match);
+	free(f);
+	duk_push_boolean(ctx, match);
+	return 1;
+}
+
 static duk_ret_t nsweb_view(duk_context *ctx)
 {
 	html_content *c = nsweb_node_html(nsweb_node_arg(ctx, 0));
@@ -2501,22 +2566,8 @@ static duk_ret_t nsweb_view(duk_context *ctx)
 		return 0;
 	nsweb_window_scroll(c, &sx, &sy);
 	{
-		/* before the first layout the window's size: the viewport
-		 * exists before any layout in browsers (innerWidth > 0) */
-		int vw = FIXTOINT(c->media.width), vh = FIXTOINT(c->media.height);
-		if (vw <= 0 || vh <= 0) {
-			int bw_w = 0, bw_h = 0;
-			if (c->bw != NULL &&
-			    browser_window_get_dimensions(c->bw, &bw_w, &bw_h) == NSERROR_OK &&
-			    bw_w > 0 && bw_h > 0) {
-				vw = bw_w; vh = bw_h;
-			} else if (c->base.available_width > 0) {
-				vw = c->base.available_width;
-				vh = c->base.available_height > 0 ? c->base.available_height : 680;
-			} else {
-				vw = 1024; vh = 680;
-			}
-		}
+		int vw, vh;
+		nsweb_viewport(c, &vw, &vh);
 		a = duk_push_array(ctx);
 		duk_push_int(ctx, vw);
 		duk_put_prop_index(ctx, a, 0);
@@ -4176,6 +4227,10 @@ void nsweb_install(duk_context *ctx)
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 	duk_push_string(ctx, "__nsws_buffered");
 	duk_push_c_function(ctx, nsweb_ws_buffered, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsmedia");
+	duk_push_c_function(ctx, nsweb_media, 2);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 	duk_push_string(ctx, "__nsview");

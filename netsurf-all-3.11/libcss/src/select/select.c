@@ -23,6 +23,7 @@
 #include "select/mq.h"
 #include "select/propset.h"
 #include "select/font_face.h"
+#include "parse/propstrings.h"
 #include "select/select.h"
 #include "select/vars.h"
 #include "select/strings.h"
@@ -3211,3 +3212,32 @@ void dump_chain(const css_selector *selector)
 }
 #endif
 
+
+/* exported function documented in libcss/select.h */
+css_error css_media_query_matches(const char *query, size_t len,
+		const css_unit_ctx *unit_ctx, const css_media *media,
+		bool *match)
+{
+	lwc_string **propstrings;
+	css_select_strings str;
+	css_mq_query *mq = NULL;
+	css_error error;
+
+	*match = false;
+	error = css__propstrings_get(&propstrings);
+	if (error != CSS_OK)
+		return error;
+	error = css_parse_media_query(propstrings, (const uint8_t *) query,
+			len, &mq);
+	if (error == CSS_OK && mq != NULL) {
+		error = css_select_strings_intern(&str);
+		if (error == CSS_OK) {
+			*match = mq__list_match(mq, unit_ctx, media, &str);
+			css_select_strings_unref(&str);
+		}
+	}
+	if (mq != NULL)
+		css__mq_query_destroy(mq);
+	css__propstrings_unref();
+	return error;
+}

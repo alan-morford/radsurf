@@ -38,6 +38,9 @@ long css_flatten_chunk(struct css_flatten *f, const char *in, size_t len,
 /** End of text: flush anything held back. Same results as above. */
 long css_flatten_end(struct css_flatten *f, const char **out);
 
+/** A media query with its calc()s folded, as libcss needs; to be freed. */
+char *css_flatten_media_query(const char *q, size_t len);
+
 /** Evaluate an @supports condition (exposed for testing). */
 bool css_flatten_supports_condition(css_flatten_supports_fn supports,
 		const char *s, size_t len);
