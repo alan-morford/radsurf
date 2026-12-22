@@ -165,6 +165,11 @@ css_error css_stylesheet_size(css_stylesheet *sheet, size_t *size);
 css_error css_stylesheet_has_declarations(css_stylesheet *sheet,
 		bool *result);
 
+/* Diagnostics: when set, called with a short description of every
+ * declaration, rule or at-rule the parser drops ("color: foo()",
+ * ":has()", "@container"). NULL (the default) costs nothing. */
+extern void (*css_dropped_hook)(const char *what);
+
 #ifdef __cplusplus
 }
 #endif

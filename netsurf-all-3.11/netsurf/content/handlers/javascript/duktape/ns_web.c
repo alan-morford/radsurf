@@ -1877,10 +1877,11 @@ static size_t nsweb_inline_size(const char *d, size_t l, bool sheet)
 
 static duk_ret_t nsweb_css_supports(duk_context *ctx)
 {
-	static size_t empty, empty_sheet;
+	static size_t empty_sheet;
 	duk_size_t l;
 	const char *d = duk_safe_to_lstring(ctx, 0, &l);
 	size_t sz;
+	void (*hook)(const char *what);
 	if (duk_to_boolean(ctx, 1)) {
 		char *b;
 		if (memchr(d, '{', l) || memchr(d, '}', l) || memchr(d, ',', l)) {
@@ -1896,15 +1897,16 @@ static duk_ret_t nsweb_css_supports(duk_context *ctx)
 		memcpy(b + l, "{color:red}", 12);
 		if (empty_sheet == 0)
 			empty_sheet = nsweb_inline_size("", 0, true);
+		hook = css_dropped_hook;
+		css_dropped_hook = NULL;	/* a test, not a loss */
 		sz = nsweb_inline_size(b, l + 11, true);
+		css_dropped_hook = hook;
 		free(b);
 		duk_push_boolean(ctx, empty_sheet != 0 && sz > empty_sheet);
 		return 1;
 	}
-	if (empty == 0)
-		empty = nsweb_inline_size("", 0, false);
-	sz = nsweb_inline_size(d, l, false);
-	duk_push_boolean(ctx, empty != 0 && sz > empty);
+	/* the same answer as @supports */
+	duk_push_boolean(ctx, nscss_supports_declaration(d, l));
 	return 1;
 }
 

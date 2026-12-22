@@ -58,4 +58,15 @@ css_stylesheet *nscss_get_stylesheet(struct hlcache_handle *h);
  */
 struct nscss_import *nscss_get_imports(struct hlcache_handle *h, uint32_t *n);
 
+/**
+ * CSS @supports: is a declaration ("prop: value") understood?
+ */
+bool nscss_supports_declaration(const char *decl, size_t len);
+
+/**
+ * Log and reset the counts of dropped CSS (webOS diagnostics). The first
+ * call starts the counting if .netsurf/cssdrop exists.
+ */
+void nscss_log_dropped(void);
+
 #endif

@@ -1,0 +1,9 @@
+<!doctype html><title>col4</title><style>body{margin:8px;font:16px arial}div{height:34px;margin:4px;border-radius:6px}
+.a{background:rgb(255 0 0 / 50%)}.b{background:oklch(0.623 0.214 259.815)}.c{background:color-mix(in oklab, #008000 50%, white)}
+.d{background:linear-gradient(to right,oklch(1 0 0),rgb(0 0 255 / 100%))}.e{background:hsl(120 100% 25%);box-shadow:0 4px 6px rgb(0 0 0 / .5)}
+:root{--p:210 40% 50%;--k:20 184 166}.f{background:hsl(var(--p))}.g{background:rgb(var(--k) / .5)}.h{border:3px solid lab(46.2775% -47.5621 48.5837)}
+.n{ &:hover{color:red} } .s{position:sticky;top:0;filter:blur(1px)}
+@supports (position:sticky){.z{background:red}} @supports (color:oklch(1 0 0)){.z{background:rgb(0 128 0)}}</style>
+<div class=a>a</div><div class=b>b</div><div class=c>c</div><div class=d>d</div><div class=e>e</div><div class=f>f</div><div class=g>g</div><div class=h>h</div><div class=z>z green = supports right</div>
+<script>var o=[];'abcefgz'.split('').forEach(function(k){o.push(k+'='+getComputedStyle(document.querySelector('.'+k)).backgroundColor)});
+console.log('COL4 '+o.join(' ')+' sticky='+CSS.supports('position','sticky')+' oklch='+CSS.supports('color','oklch(1 0 0)')+' grid='+CSS.supports('display','grid')+' bad='+CSS.supports('color','foo(1)'));</script>

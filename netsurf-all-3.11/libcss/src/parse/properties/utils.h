@@ -193,6 +193,10 @@ css_error css__parse_padding_side(css_language *c,
 css_error css__parse_list_style_type_value(css_language *c,
 		const css_token *token, uint16_t *value);
 
+css_error css__parse_colour_function(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		uint16_t *value, uint32_t *result);
+
 css_error css__parse_colour_specifier(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		uint16_t *value, uint32_t *result);

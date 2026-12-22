@@ -1,0 +1,5 @@
+<!doctype html><title>bord</title><style>:root{--c:rgb(200 0 0);--b:4px solid #008000}body{margin:8px;font:16px arial}div{height:30px;margin:6px}
+.a{border:3px solid var(--c)}.b{border-bottom:var(--b)}.c{color:#00f;&.x{border:2px solid red}> i{color:rgb(0 128 0)}@media (min-width:10px){background:#ffc}}
+.d:not(.no,.nope){background:#cfc}.e:has(b),.e{background:#ccf}.f{text-decoration:underline dotted red}.g{border:2px solid black;border:initial}</style>
+<div class=a>a red border</div><div class=b>b green bottom</div><div class="c x">c blue, red border, yellow bg, <i>green</i></div><div class=d>d green bg</div><div class="d no">d.no no bg</div><div class=e>e blue bg</div><div class=f>f underlined</div><div class=g>g no border</div>
+<script>function s(q,p){return getComputedStyle(document.querySelector(q))[p]}console.log('BORD '+[s('.a','borderTopWidth'),s('.a','borderTopColor'),s('.b','borderBottomWidth'),s('.c','borderTopWidth'),s('.c i','color'),s('.c','backgroundColor'),s('.d','backgroundColor'),s('.d.no','backgroundColor'),s('.e','backgroundColor'),s('.g','borderTopStyle')].join(' | '))</script>

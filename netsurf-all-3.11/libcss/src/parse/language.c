@@ -217,6 +217,70 @@ css_error css__language_destroy(css_language *language)
 	return CSS_OK;
 }
 
+void (*css_dropped_hook)(const char *what);
+
+static css_error language_dispatch(css_parser_event type,
+		const parserutils_vector *tokens, void *pw);
+
+/* describe what was dropped: the property and its first function or word,
+ * the first function (else the last pseudo) of a selector, or the at-rule */
+static void report_dropped(css_parser_event type,
+		const parserutils_vector *v)
+{
+	char name[40] = "", arg[40] = "", out[96];
+	const css_token *t;
+	int32_t ctx = 0;
+	bool colon = false, amp = false;
+
+	if (v == NULL || (type != CSS_PARSER_START_RULESET &&
+			type != CSS_PARSER_START_ATRULE &&
+			type != CSS_PARSER_DECLARATION))
+		return;
+	while ((t = parserutils_vector_iterate(v, &ctx)) != NULL) {
+		int l = t->idata != NULL ? (int) lwc_string_length(t->idata) : 0;
+		const char *d = l ? lwc_string_data(t->idata) : "";
+
+		if (t->type == CSS_TOKEN_S)
+			continue;
+		if (type == CSS_PARSER_START_RULESET) {
+			if (tokenIsChar(t, '&'))
+				amp = true;
+			if (t->type == CSS_TOKEN_FUNCTION) {
+				snprintf(arg, sizeof(arg), "%.*s()", l, d);
+				break;
+			}
+			if (colon && t->type == CSS_TOKEN_IDENT)
+				snprintf(arg, sizeof(arg), "%.*s", l, d);
+			colon = tokenIsChar(t, ':');
+		} else if (name[0] == '\0') {
+			if (l == 0) {
+				snprintf(name, sizeof(name), "?%.*s",
+					(int) (t->data.len < 8 ? t->data.len : 8),
+					t->data.data != NULL ?
+					(const char *) t->data.data : "");
+				break;
+			}
+			snprintf(name, sizeof(name), "%.*s", l, d);
+			if (type == CSS_PARSER_START_ATRULE)
+				break;
+		} else if (t->type == CSS_TOKEN_FUNCTION) {
+			snprintf(arg, sizeof(arg), "%.*s()", l, d);
+			break;
+		} else if (arg[0] == '\0' && t->type == CSS_TOKEN_IDENT) {
+			snprintf(arg, sizeof(arg), "%.*s", l, d);
+		}
+	}
+	if (type == CSS_PARSER_START_RULESET)
+		snprintf(out, sizeof(out), "selector %s%s%s", amp ? "&" : "",
+				arg[0] ? ":" : "", arg);
+	else if (type == CSS_PARSER_START_ATRULE)
+		snprintf(out, sizeof(out), "@%s", name);
+	else
+		snprintf(out, sizeof(out), "%s%s%s", name,
+				arg[0] ? ": " : "", arg);
+	css_dropped_hook(out);
+}
+
 /**
  * Handler for core parser events
  *
@@ -227,6 +291,24 @@ css_error css__language_destroy(css_language *language)
  *	   appropriate error otherwise.
  */
 css_error language_handle_event(css_parser_event type,
+		const parserutils_vector *tokens, void *pw)
+{
+	css_error error = language_dispatch(type, tokens, pw);
+
+	if (css_dropped_hook != NULL) {
+		const context_entry *e = parserutils_stack_get_current(
+				((css_language *) pw)->context);
+		bool in_rule = e != NULL && e->data != NULL;
+
+		/* (declarations outside a rule are in a dropped block) */
+		if (error == CSS_INVALID &&
+		    (type != CSS_PARSER_DECLARATION || in_rule))
+			report_dropped(type, tokens);
+	}
+	return error;
+}
+
+css_error language_dispatch(css_parser_event type,
 		const parserutils_vector *tokens, void *pw)
 {
 	css_language *language = (css_language *) pw;

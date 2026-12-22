@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+- **Borders using variables** (`border: 1px solid var(--color)`) were dropped entirely; they now draw.
+- **Modern colours:** `rgb(0 0 0 / 50%)`, `hsl()` with spaces, `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color()`, `color-mix()` and `light-dark()`.
+- **Selectors:** `:not()` takes lists and compounds, nested rules (`&:hover`) work, and an unsupported `:has()` no longer loses the other selectors in its list.
+- `text-decoration` with a style, colour or thickness is accepted (drawn as a plain line).
+- `@supports` no longer claims `position: sticky`.
+- Scripts reading styles during page load see rules inside `@layer`, `@supports` and nested `@media`.
+
+### Diagnostics
+- With the file `.netsurf/cssdrop` present, the log lists the CSS each page lost (`CSSDROP`).
+
 ## 0.3.1 (alpha), 2026-12-21
 
 ### New

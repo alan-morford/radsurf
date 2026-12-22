@@ -19,7 +19,8 @@ enum block {
 	B_DROP,		/* wrapper removed: @layer, true @supports */
 	B_MEDIA,	/* top-level @media, emitted */
 	B_MEDIA_NESTED,	/* nested @media: emitted as a combined top-level one */
-	B_SKIP		/* false @supports: contents dropped */
+	B_SKIP,		/* false @supports: contents dropped */
+	B_STYLE		/* a style rule: declarations and nested rules */
 };
 
 enum kw { KW_OTHER, KW_LAYER, KW_MEDIA, KW_SUPPORTS };
@@ -42,6 +43,9 @@ struct css_flatten {
 	struct {
 		uint8_t type;
 		char *media;	/* B_MEDIA*: query in force inside */
+		char *par;	/* style rules, and conditional blocks in
+				 * them: the selector nesting is relative to */
+		bool own;	/* par is this block's to free */
 	} stack[MAX_DEPTH];
 	int skip;		/* >0: inside a false @supports */
 
@@ -54,12 +58,23 @@ struct css_flatten {
 	size_t slen, scap;
 	bool sel_overflow;
 
+	/* CSS nesting. In a style rule the text of the current declaration
+	 * is held back too, as it may turn out to be a nested selector */
+	bool open;		/* the output is inside a "par {" */
+	bool at_other;		/* reading an at-rule that is not ours */
+	char *parbuf;		/* the outermost style rule's selector */
+	size_t parcap;
+	struct { char *a, *b, *r; } mc[8];	/* recent combined queries */
+	unsigned int mc_next;
+
 	css_flatten_supports_fn supports;
 };
 
 /* ---- output ---------------------------------------------------------- */
 
 static bool selector_context(const struct css_flatten *f);
+static const char *style_parent(const struct css_flatten *f);
+static void open_parent(struct css_flatten *f);
 
 static void emit_raw(struct css_flatten *f, const char *s, size_t n)
 {
@@ -86,8 +101,22 @@ static void emit_raw(struct css_flatten *f, const char *s, size_t n)
 
 static void sel_flush(struct css_flatten *f)
 {
-	if (f->slen > 0)
+	if (f->slen > 0) {
+		if (!f->open && style_parent(f) != NULL) {
+			/* declarations after a nested rule or directly in a
+			 * nested @media: back into a rule of their own */
+			size_t i = 0;
+			while (i < f->slen && (f->sel[i] == ';' ||
+					isspace((unsigned char) f->sel[i])))
+				i++;
+			if (i == f->slen) {
+				f->slen = 0;
+				return;
+			}
+			open_parent(f);
+		}
 		emit_raw(f, f->sel, f->slen);
+	}
 	f->slen = 0;
 	f->sel_overflow = false;
 }
@@ -97,7 +126,8 @@ static void emitn(struct css_flatten *f, const char *s, size_t n)
 {
 	if (f->skip > 0 || f->oom || n == 0)
 		return;
-	if (!f->sel_overflow && f->mode != M_PRELUDE && selector_context(f)) {
+	if (!f->sel_overflow && f->mode != M_PRELUDE &&
+	    (selector_context(f) || style_parent(f) != NULL)) {
 		if (f->slen + n > SEL_MAX) {
 			sel_flush(f);
 			f->sel_overflow = true;
@@ -199,12 +229,20 @@ static bool selector_context(const struct css_flatten *f)
 	if (f->depth > MAX_DEPTH)
 		return false;
 	t = f->stack[f->depth - 1].type;
-	return t == B_DROP || t == B_MEDIA || t == B_MEDIA_NESTED;
+	return f->stack[f->depth - 1].par == NULL &&
+		(t == B_DROP || t == B_MEDIA || t == B_MEDIA_NESTED);
+}
+
+/* the selector declarations here belong to, NULL outside style rules */
+static const char *style_parent(const struct css_flatten *f)
+{
+	return f->depth > 0 && f->depth <= MAX_DEPTH ?
+			f->stack[f->depth - 1].par : NULL;
 }
 
 /* ---- :is() / :where() ------------------------------------------------ */
 
-#define SEL_EXPAND_MAX 64
+#define SEL_EXPAND_MAX 128
 
 struct sbuf {
 	char *s;
@@ -392,6 +430,189 @@ static long find_is(const char *s, size_t len, size_t *nlen)
 	return -1;
 }
 
+/* the end of the simple selector at s[i], 0 if there is none */
+static size_t simple_end(const char *s, size_t len, size_t i)
+{
+	size_t st = i;
+	long e;
+
+	if (i < len && s[i] == '[') {
+		e = group_end(s, len, i + 1);
+		return e < 0 ? 0 : (size_t) e + 1;
+	}
+	if (i < len && s[i] == '*')
+		return i + 1;
+	if (i < len && (s[i] == '.' || s[i] == '#'))
+		st = ++i;
+	else if (i < len && s[i] == ':') {
+		while (i < len && s[i] == ':')
+			i++;
+		st = i;
+	}
+	while (i < len && (ident_char(s[i]) || s[i] == '\\'))
+		i += s[i] == '\\' ? 2 : 1;
+	if (i == st || i > len)
+		return 0;
+	if (i < len && s[i] == '(') {
+		e = group_end(s, len, i + 1);
+		return e < 0 ? 0 : (size_t) e + 1;
+	}
+	return i;
+}
+
+/* is a(n already trimmed) :not() argument one simple selector, which is
+ * all libcss takes? */
+static bool is_simple(const char *s, size_t len)
+{
+	size_t n;
+	if (find_is(s, len, &n) >= 0)
+		return false;
+	return simple_end(s, len, 0) == len;
+}
+
+/* the first :not( from s[i] on whose argument is not simple; -1 if none */
+static long find_not(const char *s, size_t len, size_t i)
+{
+	char q = 0;
+	for (; i + 5 < len; i++) {
+		if (q) {
+			if (s[i] == '\\')
+				i++;
+			else if (s[i] == q)
+				q = 0;
+		} else if (s[i] == '\\') {
+			i++;
+		} else if (s[i] == '"' || s[i] == '\'') {
+			q = s[i];
+		} else if (s[i] == ':' &&
+				strncasecmp(s + i, ":not(", 5) == 0) {
+			long e = group_end(s, len, i + 5);
+			const char *a = s + i + 5;
+			size_t al = e < 0 ? 0 : (size_t) e - i - 5;
+			if (e < 0)
+				return -1;
+			if (trim_ws(&a, &al) && !is_simple(a, al))
+				return (long) i;
+			i = (size_t) e;
+		}
+	}
+	return -1;
+}
+
+static bool expand_not(const char *s, size_t len, size_t from,
+		struct sbuf *out, int *count);
+
+/* s is "pre :not(ARG) suf": for ARG's items[k..n), append one :not() each
+ * to acc. An item of several simple selectors (.a.b) is matched by failing
+ * any one of them, which makes alternatives. */
+static bool not_items(const char *s, size_t at, size_t end, size_t len,
+		const char *arg, const size_t *st, const size_t *ln, int n,
+		int k, const struct sbuf *acc, struct sbuf *out, int *count)
+{
+	const char *it;
+	size_t l, i = 0, e;
+
+	if (k == n) {
+		struct sbuf one = { NULL, 0, 0, false };
+		bool ok;
+		sb_add(&one, s, at);
+		sb_add(&one, acc->s, acc->len);
+		sb_add(&one, s + end + 1, len - end - 1);
+		ok = !one.oom && expand_not(one.s, one.len, at + acc->len,
+				out, count);
+		free(one.s);
+		return ok;
+	}
+	it = arg + st[k];
+	l = ln[k];
+	if (!trim_ws(&it, &l))
+		return false;
+	for (e = 0; e < l; ) {
+		e = simple_end(it, l, e);
+		if (e == 0)
+			return true;	/* a combinator: leave this one out */
+	}
+	while (i < l) {
+		struct sbuf a = { NULL, 0, 0, false };
+		bool ok;
+		e = simple_end(it, l, i);
+		sb_add(&a, acc->s ? acc->s : "", acc->len);
+		sb_add(&a, ":not(", 5);
+		sb_add(&a, it + i, e - i);
+		sb_add(&a, ")", 1);
+		ok = !a.oom && not_items(s, at, end, len, arg, st, ln, n,
+				k + 1, &a, out, count);
+		free(a.s);
+		if (!ok)
+			return false;
+		i = e;
+	}
+	return true;
+}
+
+/* a selector without :is(): libcss takes one simple selector in :not(),
+ * so rewrite lists and compounds. A selector that still cannot be matched
+ * is left out, which keeps the others of its list. */
+static bool expand_not(const char *s, size_t len, size_t from,
+		struct sbuf *out, int *count)
+{
+	long at = find_not(s, len, from), e;
+	size_t i, nlen, il;
+	const char *in;
+
+	if (at < 0) {
+		for (i = 0; i + 5 < len; i++)
+			if (s[i] == ':' && strncasecmp(s + i, ":has(", 5) == 0)
+				return true;
+		if (*count >= SEL_EXPAND_MAX)
+			return false;
+		if ((*count)++ > 0)
+			sb_add(out, ", ", 2);
+		sb_add(out, s, len);
+		return !out->oom;
+	}
+	e = group_end(s, len, at + 5);
+	in = s + at + 5;
+	il = (size_t) e - at - 5;
+	{
+		/* :not(:is(a, b)) is :not(a, b) */
+		struct sbuf arg = { NULL, 0, 0, false };
+		struct sbuf acc = { NULL, 0, 0, false };
+		size_t st[16], ln[16];
+		int n = split_commas(in, il, st, ln, 16), k, guard = 0;
+		bool ok = true;
+
+		if (n <= 0)
+			return true;
+		for (k = 0; k < n; k++) {
+			const char *it = in + st[k];
+			size_t l = ln[k];
+			while (trim_ws(&it, &l) && guard++ < 64 &&
+			       find_is(it, l, &nlen) == 0 &&
+			       group_end(it, l, nlen) == (long) l - 1) {
+				it += nlen;
+				l -= nlen + 1;
+			}
+			if (k > 0)
+				sb_add(&arg, ",", 1);
+			sb_add(&arg, it, l);
+		}
+		n = arg.oom ? -1 : split_commas(arg.s, arg.len, st, ln, 16);
+		if (n > 0) {
+			for (k = 0; k < n; k++) {
+				size_t dummy;
+				if (find_is(arg.s + st[k], ln[k], &dummy) >= 0)
+					break;	/* .a:is(...): left out */
+			}
+			if (k == n)
+				ok = not_items(s, at, e, len, arg.s, st, ln,
+						n, 0, &acc, out, count);
+		}
+		free(arg.s);
+		return ok;
+	}
+}
+
 /**
  * Expand one selector (no top-level commas) into out, comma separated.
  * 
@@ -404,15 +625,9 @@ static bool expand_sel(const char *s, size_t len, struct sbuf *out,
 	long at = find_is(s, len, &nlen), end;
 	int n, i;
 
-	if (at < 0) {
-		if (*count >= SEL_EXPAND_MAX)
-			return false;
-		if ((*count)++ > 0)
-			sb_add(out, ", ", 2);
-		sb_add(out, s, len);
-		return !out->oom;
-	}
-	if (level > 4)
+	if (at < 0)
+		return expand_not(s, len, 0, out, count);
+	if (level > 8)
 		return false;
 	end = group_end(s, len, at + nlen);
 	if (end < 0)
@@ -473,10 +688,38 @@ static char *strstr_n(char *s, size_t len)
 	return NULL;
 }
 
+/* does a selector list hold anything libcss cannot take as it is? */
+static bool sel_needs(const char *s, size_t len)
+{
+	bool list = memchr(s ? s : "", ',', len) != NULL;
+	size_t i, n;
+	for (i = 0; i + 4 < len; i++) {
+		if (s[i] != ':')
+			continue;
+		switch (s[i + 1] | 0x20) {
+		case 'n':
+			if (len - i > 5 &&
+			    strncasecmp(s + i, ":not(", 5) == 0 &&
+			    find_not(s, len, i) == (long) i)
+				return true;
+			break;
+		case 'h':
+			if (list && strncasecmp(s + i, ":has", 4) == 0)
+				return true;
+			break;
+		case 'i': case 'w': case 'm': case '-':
+			if (find_is(s + i, len - i, &n) == 0)
+				return true;
+			break;
+		}
+	}
+	return false;
+}
+
 /* rewrite the held back selector list if it uses :is() and friends */
 static void sel_rewrite(struct css_flatten *f)
 {
-	size_t st[SEL_EXPAND_MAX], ln[SEL_EXPAND_MAX], dummy;
+	size_t st[SEL_EXPAND_MAX], ln[SEL_EXPAND_MAX];
 	struct sbuf out = { NULL, 0, 0, false };
 	int n, i, count = 0;
 	bool ok = true;
@@ -500,19 +743,9 @@ static void sel_rewrite(struct css_flatten *f)
 		f->slen = w;
 	}
 
-	if (f->slen == 0 || find_is(f->sel, f->slen, &dummy) < 0) {
-		/* the common case: no :is() at the top level of any
-		 * selector (find_is looks across the whole list) */
-		bool any = false;
-		for (i = 0; (size_t) i + 3 < f->slen; i++) {
-			if (f->sel[i] == ':' && (f->sel[i + 1] | 0x20) == 'i' &&
-			    (f->sel[i + 2] | 0x20) == 's' && f->sel[i + 3] == '(')
-				any = true;
-		}
-		if (!any) {
-			sel_flush(f);
-			return;
-		}
+	if (!sel_needs(f->sel, f->slen)) {	/* the common case */
+		sel_flush(f);
+		return;
 	}
 	/* comments out (they may hold commas or ":is("), strings kept */
 	{
@@ -538,17 +771,6 @@ static void sel_rewrite(struct css_flatten *f)
 			f->sel[w++] = c;
 		}
 		f->slen = w;
-	}
-	if (find_is(f->sel, f->slen, &dummy) < 0) {
-		bool any = false;
-		for (i = 0; (size_t) i + 3 < f->slen; i++)
-			if (f->sel[i] == ':' && (f->sel[i + 1] | 0x20) == 'i' &&
-			    (f->sel[i + 2] | 0x20) == 's' && f->sel[i + 3] == '(')
-				any = true;
-		if (!any) {
-			sel_flush(f);
-			return;
-		}
 	}
 	/* leading white space stays as it was */
 	{
@@ -586,10 +808,258 @@ static void push(struct css_flatten *f, enum block type, char *media)
 	if (f->depth < MAX_DEPTH) {
 		f->stack[f->depth].type = type;
 		f->stack[f->depth].media = media;
+		f->stack[f->depth].par = NULL;
+		f->stack[f->depth].own = false;
 	} else {
 		free(media);
 	}
 	f->depth++;
+}
+
+/* ---- nesting --------------------------------------------------------- */
+
+#define NEST_SEL_MAX 8192
+
+/* write a selector list to the output, rewritten as needed */
+static void emit_selector(struct css_flatten *f, const char *s, size_t len)
+{
+	char *sel = f->sel;
+	size_t slen = f->slen, scap = f->scap;
+	bool open = f->open, over = f->sel_overflow;
+
+	f->sel = malloc(len + 1);
+	if (f->sel == NULL) {
+		f->oom = true;
+	} else {
+		memcpy(f->sel, s, len);
+		f->slen = f->scap = len;
+		f->open = true;		/* (no reopening from sel_flush) */
+		sel_rewrite(f);
+		free(f->sel);
+	}
+	f->sel = sel;
+	f->slen = slen;
+	f->scap = scap;
+	f->sel_overflow = over;
+	f->open = open;
+}
+
+static void open_parent(struct css_flatten *f)
+{
+	const char *par = style_parent(f);
+	emit_selector(f, par, strlen(par));
+	emitc_raw(f, '{');
+	f->open = true;
+}
+
+static void close_parent(struct css_flatten *f)
+{
+	if (f->open)
+		emitc_raw(f, '}');
+	f->open = false;
+}
+
+/* are the held back text's brackets balanced? If not, a ';' or '{' is part
+ * of a function; a '}' too when that is an unquoted url() */
+static bool held_balanced(const struct css_flatten *f, bool url)
+{
+	int d = 0;
+	size_t u = 0;
+	char q = 0;
+	size_t i;
+	for (i = 0; i < f->slen; i++) {
+		char c = f->sel[i];
+		if (c == '\\')
+			i++;
+		else if (q)
+			q = c == q ? 0 : q;
+		else if (c == '"' || c == '\'')
+			q = c;
+		else if (c == '(' || c == '[') {
+			d++;
+			u = i;
+		} else if ((c == ')' || c == ']') && d > 0)
+			d--;
+	}
+	if (url && d > 0 &&
+	    (u < 3 || strncasecmp(f->sel + u - 3, "url", 3) != 0))
+		return true;
+	return d == 0;
+}
+
+/* the selector list s nested in par, as one not nested; NULL if too long */
+static char *nest_selector(const char *par, const char *s, size_t len)
+{
+	size_t st[SEL_EXPAND_MAX], ln[SEL_EXPAND_MAX], pl = strlen(par), i;
+	bool one = split_commas(par, pl, st, ln, 2) == 1;
+	int n = split_commas(s, len, st, ln, SEL_EXPAND_MAX), k, out = 0;
+	struct sbuf b = { NULL, 0, 0, false };
+
+	for (k = 0; k < n; k++) {
+		const char *it = s + st[k];
+		size_t l = ln[k];
+		bool amp = false;
+		char q = 0;
+
+		if (!trim_ws(&it, &l))
+			continue;
+		if (out++ > 0)
+			sb_add(&b, ", ", 2);
+		for (i = 0; i < l && !amp; i++) {
+			if (it[i] == '\\')
+				i++;
+			else if (q)
+				q = it[i] == q ? 0 : q;
+			else if (it[i] == '"' || it[i] == '\'')
+				q = it[i];
+			else
+				amp = it[i] == '&';
+		}
+		if (!amp) {
+			if (!one)
+				sb_add(&b, ":is(", 4);
+			sb_add(&b, par, pl);
+			sb_add(&b, ") ", one ? 0 : 1);
+			sb_add(&b, " ", 1);
+			sb_add(&b, it, l);
+			continue;
+		}
+		q = 0;
+		for (i = 0; i < l; i++) {
+			char c = it[i];
+			if (q) {
+				q = c == q ? 0 : q;
+			} else if (c == '"' || c == '\'') {
+				q = c;
+			} else if (c == '&') {
+				bool plain = one && (i == 0 ||
+						is_comb(it[i - 1]));
+				if (!plain)
+					sb_add(&b, ":is(", 4);
+				sb_add(&b, par, pl);
+				if (!plain)
+					sb_add(&b, ")", 1);
+				continue;
+			}
+			sb_add(&b, &c, 1);
+			if (c == '\\' && i + 1 < l)
+				sb_add(&b, &it[++i], 1);
+		}
+	}
+	if (b.oom || b.len == 0 || b.len > NEST_SEL_MAX) {
+		free(b.s);
+		return NULL;
+	}
+	return b.s;
+}
+
+/* comments out of the held back text (strings kept) */
+static void held_uncomment(struct css_flatten *f)
+{
+	size_t r, w = 0;
+	char q = 0;
+	for (r = 0; r < f->slen; r++) {
+		char c = f->sel[r];
+		if (q) {
+			if (c == '\\' && r + 1 < f->slen)
+				f->sel[w++] = f->sel[r++];
+			else if (c == q)
+				q = 0;
+		} else if (c == '"' || c == '\'') {
+			q = c;
+		} else if (c == '/' && r + 1 < f->slen &&
+				f->sel[r + 1] == '*') {
+			char *e = strstr_n(f->sel + r + 2, f->slen - r - 2);
+			r = e ? (size_t) (e - f->sel) + 1 : f->slen;
+			f->sel[w++] = ' ';
+			continue;
+		}
+		f->sel[w++] = f->sel[r];
+	}
+	f->slen = w;
+}
+
+/* '{' in a style rule: the held back text is a nested selector */
+static void nested_block(struct css_flatten *f)
+{
+	const char *s;
+	char *sel;
+	size_t l;
+
+	if (f->at_other) {
+		/* an at-rule we do not handle: its name, for libcss to
+		 * drop, and nothing of its block */
+		f->at_other = false;
+		f->slen = 0;
+		close_parent(f);
+		emit_raw(f, f->pre, f->plen);
+		emits_raw(f, "{}");
+		f->plen = 0;
+		push(f, B_SKIP, NULL);
+		f->skip++;
+		return;
+	}
+	held_uncomment(f);
+	s = f->sel;
+	l = f->slen;
+	if (f->sel_overflow || f->depth >= MAX_DEPTH ||
+	    (trim_ws(&s, &l) && l > 2 && s[0] == '-' && s[1] == '-')) {
+		/* "--name: { ... }": part of a value */
+		sel_flush(f);
+		emitc_raw(f, '{');
+		push(f, B_NORMAL, NULL);
+		return;
+	}
+	sel = l > 0 ? nest_selector(style_parent(f), s, l) : NULL;
+	f->slen = 0;
+	if (sel == NULL) {
+		push(f, B_SKIP, NULL);
+		f->skip++;
+		return;
+	}
+	close_parent(f);
+	emit_selector(f, sel, strlen(sel));
+	emitc_raw(f, '{');
+	f->open = true;
+	push(f, B_STYLE, NULL);
+	f->stack[f->depth - 1].par = sel;
+	f->stack[f->depth - 1].own = true;
+}
+
+/* '{' after a selector at rule level */
+static void style_block(struct css_flatten *f)
+{
+	bool style = !f->at_other && !f->sel_overflow &&
+			f->depth < MAX_DEPTH;
+	size_t l = 0;
+
+	f->at_other = false;
+	if (style) {
+		const char *s = f->sel;
+		held_uncomment(f);
+		l = f->slen;
+		style = l <= NEST_SEL_MAX && trim_ws(&s, &l);
+		if (style && l + 1 > f->parcap) {
+			char *n = realloc(f->parbuf, l + 256);
+			if (n == NULL) {
+				style = false;
+			} else {
+				f->parbuf = n;
+				f->parcap = l + 256;
+			}
+		}
+		if (style) {
+			memcpy(f->parbuf, s, l);
+			f->parbuf[l] = '\0';
+		}
+	}
+	sel_rewrite(f);
+	emitc_raw(f, '{');
+	push(f, style ? B_STYLE : B_NORMAL, NULL);
+	if (style) {
+		f->stack[f->depth - 1].par = f->parbuf;
+		f->open = true;
+	}
 }
 
 /* split a media query list at top-level commas */
@@ -715,6 +1185,34 @@ static char *combine_media(const char *a, const char *b)
 			free(x);
 			free(y);
 		}
+	}
+	return r;
+}
+
+/* combine_media, remembering the last few: sheets repeat the same pairs */
+static char *combine_media_cached(struct css_flatten *f, const char *a,
+		const char *b)
+{
+	unsigned int i;
+	char *r;
+
+	for (i = 0; i < 8; i++)
+		if (f->mc[i].r != NULL && strcmp(f->mc[i].b, b) == 0 &&
+		    strcmp(f->mc[i].a, a) == 0)
+			return strdup(f->mc[i].r);
+	r = combine_media(a, b);
+	if (r == NULL)
+		return NULL;
+	i = f->mc_next++ & 7;
+	free(f->mc[i].a);
+	free(f->mc[i].b);
+	free(f->mc[i].r);
+	f->mc[i].a = strdup(a);
+	f->mc[i].b = strdup(b);
+	f->mc[i].r = strdup(r);
+	if (f->mc[i].a == NULL || f->mc[i].b == NULL) {
+		free(f->mc[i].r);
+		f->mc[i].r = NULL;
 	}
 	return r;
 }
@@ -870,8 +1368,17 @@ void css_flatten_destroy(struct css_flatten *f)
 {
 	if (f == NULL)
 		return;
-	for (int i = 0; i < f->depth && i < MAX_DEPTH; i++)
+	for (int i = 0; i < f->depth && i < MAX_DEPTH; i++) {
 		free(f->stack[i].media);
+		if (f->stack[i].own)
+			free(f->stack[i].par);
+	}
+	free(f->parbuf);
+	for (int i = 0; i < 8; i++) {
+		free(f->mc[i].a);
+		free(f->mc[i].b);
+		free(f->mc[i].r);
+	}
 	free(f->out);
 	free(f->sel);
 	free(f);
@@ -1060,6 +1567,7 @@ static void prelude_block(struct css_flatten *f)
 {
 	const char *cond = f->pre;
 	size_t clen = f->plen;
+	char *par = (char *) style_parent(f);	/* outlives this block */
 
 	/* the condition follows the keyword */
 	while (clen > 0 && *cond != ' ' && *cond != '\t' && *cond != '\n' &&
@@ -1077,16 +1585,21 @@ static void prelude_block(struct css_flatten *f)
 		return;
 	}
 
+	if (f->depth >= MAX_DEPTH)
+		par = NULL;
 	switch (f->kw) {
 	case KW_LAYER:
+		close_parent(f);
 		push(f, B_DROP, NULL);
 		break;
 
 	case KW_SUPPORTS:
 		if (f->supports != NULL &&
 		    css_flatten_supports_condition(f->supports, cond, clen)) {
+			close_parent(f);
 			push(f, B_DROP, NULL);
 		} else {
+			par = NULL;
 			push(f, B_SKIP, NULL);
 			f->skip++;
 		}
@@ -1101,13 +1614,14 @@ static void prelude_block(struct css_flatten *f)
 				break;
 			}
 			q = media_fold_calc(q);
+			close_parent(f);
 			if (cur == NULL) {
 				emits_raw(f, "@media ");
 				emits_raw(f, q);
 				emitc_raw(f, '{');
 				push(f, B_MEDIA, q);
 			} else {
-				char *c = combine_media(cur, q);
+				char *c = combine_media_cached(f, cur, q);
 				free(q);
 				if (c == NULL) {
 					f->oom = true;
@@ -1126,8 +1640,11 @@ static void prelude_block(struct css_flatten *f)
 		emit_raw(f, f->pre, f->plen);
 		emitc_raw(f, '{');
 		push(f, B_NORMAL, NULL);
+		par = NULL;
 		break;
 	}
+	if (par != NULL && f->depth <= MAX_DEPTH)
+		f->stack[f->depth - 1].par = par;
 	f->plen = 0;
 }
 
@@ -1140,8 +1657,14 @@ static void block_end(struct css_flatten *f)
 		emitc_raw(f, '}');
 		return;
 	}
+	if (f->skip == 0 && style_parent(f) != NULL)
+		close_parent(f);
 	f->depth--;
 	if (f->depth < MAX_DEPTH) {
+		if (f->stack[f->depth].own)
+			free(f->stack[f->depth].par);
+		f->stack[f->depth].par = NULL;
+		f->stack[f->depth].own = false;
 		type = f->stack[f->depth].type;
 		media = f->stack[f->depth].media;
 		f->stack[f->depth].media = NULL;
@@ -1152,6 +1675,7 @@ static void block_end(struct css_flatten *f)
 		f->skip--;
 		break;
 	case B_DROP:
+	case B_STYLE:	/* closed above */
 		break;
 	case B_MEDIA_NESTED: {
 		/* back to the enclosing query */
@@ -1315,6 +1839,14 @@ long css_flatten_chunk(struct css_flatten *f, const char *in, size_t len,
 					f->kw = KW_SUPPORTS;
 				else {
 					/* not ours: pass it on unchanged */
+					f->at_other = f->skip == 0;
+					if (f->skip == 0 &&
+					    style_parent(f) != NULL) {
+						/* (see nested_block) */
+						f->mode = M_NORMAL;
+						f->prev = 'x';
+						break;
+					}
 					emitn(f, f->pre, f->plen);
 					f->plen = 0;
 					f->mode = M_NORMAL;
@@ -1371,6 +1903,38 @@ long css_flatten_chunk(struct css_flatten *f, const char *in, size_t len,
 			f->prev = 'x';
 			continue;
 		}
+		/* a whole plain declaration in this chunk: straight through,
+		 * without being held back */
+		if (f->open && f->slen == 0 && f->skip == 0 && !f->at_other &&
+		    !f->sel_overflow && f->prev != '/' &&
+		    style_parent(f) != NULL) {
+			size_t j;
+			int d = 0;
+			for (j = i; j < len; j++) {
+				char t = in[j];
+				if (t == ';' || t == '}') {
+					break;
+				} else if (t == '(') {
+					d++;
+				} else if (t == ')') {
+					if (--d < 0)
+						break;
+				} else if (t == '{' || t == '"' || t == '\'' ||
+					   t == '\\' || t == '@' || t == '*' ||
+					   t == '[') {
+					d = -1;
+					break;
+				}
+			}
+			if (j < len && d == 0 && j > i) {
+				if (in[j] == ';')
+					j++;
+				emit_raw(f, in + i, j - i);
+				f->prev = in[j - 1];
+				i = j - 1;
+				continue;
+			}
+		}
 		/* plain text up to the next character that matters: one span
 		 * (per-character emitting was a tenth of CNN's sheet parse) */
 		if (c != '\\' && c != '*' && c != '"' && c != '\'' &&
@@ -1421,27 +1985,49 @@ long css_flatten_chunk(struct css_flatten *f, const char *in, size_t len,
 			}
 			break;
 		case '{':
-			if (selector_context(f))
-				sel_rewrite(f);
-			else
-				sel_flush(f);
-			emit_raw(f, &c, 1);
-			push(f, B_NORMAL, NULL);
 			f->prev = c;
+			if (f->skip > 0) {
+				push(f, B_NORMAL, NULL);
+			} else if (selector_context(f)) {
+				style_block(f);
+			} else if (style_parent(f) != NULL) {
+				if (!held_balanced(f, false))
+					break;	/* in an unquoted url() */
+				nested_block(f);
+			} else {
+				emit_raw(f, &c, 1);
+				push(f, B_NORMAL, NULL);
+			}
 			continue;
 		case '}':
+			if (f->skip == 0 && style_parent(f) != NULL &&
+			    !held_balanced(f, true))
+				break;
+			if (f->at_other)
+				f->slen = 0;	/* (only in a style rule) */
+			f->at_other = false;
 			sel_flush(f);
 			block_end(f);
 			f->prev = c;
 			continue;
 		case ';':
-			if (selector_context(f)) {
-				emitc(f, c);
-				sel_flush(f);
-				f->prev = c;
-				continue;
+			if (f->skip == 0 && style_parent(f) != NULL) {
+				if (!held_balanced(f, false))
+					break;
+				if (f->at_other) {	/* "@apply x;" */
+					f->at_other = false;
+					f->slen = 0;
+					f->prev = c;
+					continue;
+				}
+			} else if (!selector_context(f)) {
+				break;
 			}
-			break;
+			f->at_other = false;
+			emitc(f, c);
+			sel_flush(f);
+			f->prev = c;
+			continue;
 		}
 		emitc(f, c);
 		f->prev = c;

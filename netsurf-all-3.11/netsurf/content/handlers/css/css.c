@@ -20,6 +20,9 @@
 #include <assert.h>
 #include <ctype.h>
 #include <strings.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 #include <libwapcaplet/libwapcaplet.h>
 #include <dom/dom.h>
 
@@ -278,15 +281,82 @@ nscss_process_data(struct content *c, const char *data, unsigned int size)
  * \param size  Number of bytes to process
  * \return CSS_OK on success, appropriate error otherwise
  */
+#ifdef __webos__
+/* ---- what pages lose: the most dropped CSS constructs, one log line
+ * per page load ("CSSDROP"). On with the switch file .netsurf/cssdrop. */
+#define DROP_SLOTS 96
+static struct { char what[56]; unsigned int n; } *drops;
+static unsigned int drops_other;
+
+static void nscss_dropped(const char *what)
+{
+	int i;
+
+	/* old browsers' own properties and hacks: dropped by design */
+	if (what[0] == '-' || what[0] == '?' || what[0] == '*' ||
+	    strncmp(what, "@-", 2) == 0 || strstr(what, ": -") != NULL ||
+	    strstr(what, ":-") != NULL)
+		return;
+	for (i = 0; i < DROP_SLOTS && drops[i].n != 0; i++) {
+		if (strncmp(drops[i].what, what,
+				sizeof(drops[i].what) - 1) == 0) {
+			drops[i].n++;
+			return;
+		}
+	}
+	if (i == DROP_SLOTS) {
+		drops_other++;
+		return;
+	}
+	snprintf(drops[i].what, sizeof(drops[i].what), "%s", what);
+	drops[i].n = 1;
+}
+
+/* exported interface documented in css.h */
+void nscss_log_dropped(void)
+{
+	int k, i;
+
+	if (drops == NULL) {
+		if (access("/media/internal/.netsurf/cssdrop", F_OK) != 0)
+			return;
+		drops = calloc(DROP_SLOTS, sizeof(*drops));
+		if (drops != NULL)
+			css_dropped_hook = nscss_dropped;
+		return;
+	}
+	fprintf(stderr, "CSSDROP");
+	for (k = 0; k < 12; k++) {
+		int best = -1;
+		for (i = 0; i < DROP_SLOTS; i++)
+			if (drops[i].n != 0 &&
+			    (best < 0 || drops[i].n > drops[best].n))
+				best = i;
+		if (best < 0)
+			break;
+		fprintf(stderr, "%s %u x %s", k ? " |" : "", drops[best].n,
+				drops[best].what);
+		drops[best].n = 0;
+	}
+	fprintf(stderr, "%s\n", k == 0 ? " none" : "");
+	memset(drops, 0, DROP_SLOTS * sizeof(*drops));
+	if (drops_other != 0)
+		fprintf(stderr, "CSSDROP +%u more kinds uncounted\n",
+				drops_other);
+	drops_other = 0;
+}
+#endif
+
 /**
  * @supports: is a declaration understood?  Parsed as an inline style, it
  * is if libcss keeps it, unless layout does not implement the value yet.
  */
-static bool nscss_supports_declaration(const char *decl, size_t len)
+bool nscss_supports_declaration(const char *decl, size_t len)
 {
 	static const char *const unimplemented[] = {
-		"subgrid", "masonry",
+		"subgrid", "masonry", "sticky",
 	};
+	void (*hook)(const char *what);
 	css_stylesheet *sheet;
 	bool ok = false;
 	size_t i = 0;
@@ -310,8 +380,12 @@ static bool nscss_supports_declaration(const char *decl, size_t len)
 		}
 	}
 
+	/* a feature test is not a dropped declaration */
+	hook = css_dropped_hook;
+	css_dropped_hook = NULL;
 	sheet = nscss_create_inline_style((const uint8_t *) decl, len,
 			"UTF-8", "about:blank", false);
+	css_dropped_hook = hook;
 	if (sheet == NULL)
 		return false;
 	css_stylesheet_has_declarations(sheet, &ok);

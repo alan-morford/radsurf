@@ -31,6 +31,8 @@
 
 #include "css/internal.h"
 #include "css/hints.h"
+#include "css/css.h"
+#include "css/css_flatten.h"
 #include "css/select.h"
 
 static css_error node_name(void *pw, void *node, css_qname *qname);
@@ -197,7 +199,35 @@ static css_stylesheet *nscss_create_sheet(const uint8_t *data, size_t len,
 		return NULL;
 	}
 
-	error = css_stylesheet_append_data(sheet, data, len);
+	if (inline_style) {
+		error = css_stylesheet_append_data(sheet, data, len);
+	} else {
+		/* the same at-rule rewriting as a fetched sheet gets */
+		struct css_flatten *fl =
+			css_flatten_create(nscss_supports_declaration);
+		const char *out;
+		long n;
+
+		error = CSS_NOMEM;
+		if (fl != NULL) {
+			n = css_flatten_chunk(fl, (const char *) data, len,
+					&out);
+			if (n >= 0)
+				error = n > 0 ? css_stylesheet_append_data(
+					sheet, (const uint8_t *) out, n) :
+					CSS_NEEDDATA;
+			if (error == CSS_OK || error == CSS_NEEDDATA) {
+				n = css_flatten_end(fl, &out);
+				if (n > 0)
+					error = css_stylesheet_append_data(
+						sheet, (const uint8_t *) out,
+						n);
+				else if (n < 0)
+					error = CSS_NOMEM;
+			}
+			css_flatten_destroy(fl);
+		}
+	}
 	if (error != CSS_OK && error != CSS_NEEDDATA) {
 		NSLOG(netsurf, INFO, "failed appending data: %d", error);
 		css_stylesheet_destroy(sheet);

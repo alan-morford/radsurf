@@ -65,6 +65,7 @@
 #include "desktop/searchweb.h"
 #include "desktop/global_history.h"
 #include "content/urldb.h"
+#include "content/handlers/css/css.h"
 #include "content/handlers/html/site_js.h"
 #include "content/handlers/html/webos_sel.h"
 #include "content/hlcache.h"
@@ -5042,6 +5043,7 @@ static void webos_log_load(struct gui_window *gw)
 	fprintf(stderr, "BENCH done ms=%llu rss=%ld hwm=%ld url=%s\n",
 		(unsigned long long)(now - webos_load_start), rss, hwm,
 		u ? u : "-");
+	nscss_log_dropped();
 	{
 		extern void webos_fbstate_pub(void);
 		webos_fbstate_pub();
@@ -5310,6 +5312,7 @@ main(int argc, char** argv)
 
 #ifdef __webos__
 	webos_early_init(&argc, argv);
+	nscss_log_dropped();	/* start counting, if switched on */
 #endif
 
         ret = netsurf_register(&framebuffer_table);
