@@ -1079,8 +1079,8 @@ static nserror set_defaults(struct nsoption_s *defaults)
 {
 	/* Set defaults for absent option strings */
 #ifdef __webos__
-	nsoption_setnull_charp(cookie_file, strdup(WEBOS_USER_DIR "/Cookies"));
-	nsoption_setnull_charp(cookie_jar, strdup(WEBOS_USER_DIR "/Cookies"));
+	nsoption_setnull_charp(cookie_file, strdup(webos_private_path("Cookies")));
+	nsoption_setnull_charp(cookie_jar, strdup(webos_private_path("Cookies")));
 	{
 		/* our own up-to-date Mozilla CA list, else the system's */
 		char *ca = realpath("res/ca-bundle.crt", NULL);
@@ -1289,6 +1289,22 @@ void webos_gui_paste(const char *text)
 	}
 	framebuffer_clipboard_set_local(text, strlen(text));
 	browser_window_key_press(window_list->bw, NS_KEY_PASTE);
+}
+
+/* exported interface documented in webos.h */
+void webos_gui_login_fill(const char *origin, const char *user,
+		const char *pass)
+{
+	extern bool html_login_fill(struct content *c, const char *origin,
+			const char *user, const char *pass);
+	struct hlcache_handle *h;
+
+	if (window_list == NULL)
+		return;
+	h = browser_window_get_content(window_list->bw);
+	if (h != NULL)
+		html_login_fill(hlcache_handle_get_content(h), origin, user,
+				pass);
 }
 
 /* exported interface documented in webos.h */

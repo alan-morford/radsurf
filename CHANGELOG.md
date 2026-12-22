@@ -2,7 +2,12 @@
 
 ## Unreleased
 
+### New
+- **Saved passwords:** after a login RadSurf offers to save the password; tapping the login box later offers to fill it in. webOS's Key Manager keeps them encrypted, for RadSurf only. They are offered only on the exact same site, over https, never inside frames, and only when you tap. Preferences has a list to look at and delete them, and a switch to stop the offers.
+- **Cookies and sites' stored data moved** from the USB drive, where any computer could read them, to RadSurf's own encrypted folder. You stay signed in.
+
 ### Fixes
+- **Forms made by scripts** (most sign-in pages of modern sites): the submit button and Enter did nothing. Fields a script added to a form were not sent.
 - **Borders using variables** (`border: 1px solid var(--color)`) were dropped entirely; they now draw.
 - **Modern colours:** `rgb(0 0 0 / 50%)`, `hsl()` with spaces, `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color()`, `color-mix()` and `light-dark()`.
 - **Selectors:** `:not()` takes lists and compounds, nested rules (`&:hover`) work.

@@ -89,7 +89,8 @@ The TouchPad's built-in browser is from 2011 and can no longer open much of the 
 ### Privacy and identity
 - RadSurf identifies itself honestly as NetSurf and does not pretend to be Chrome or Safari. Compatibility comes from implementing the standards, not from spoofing.
 - Built-in, rule-based ad hiding, with no tracking of its own.
-- Settings, cookies and storage stay on the device in `/media/internal/.netsurf/`.
+- Settings stay on the device in `/media/internal/.netsurf/`. Cookies and sites' stored data are in the app's own encrypted folder, out of reach over USB.
+- Saved passwords are kept encrypted by webOS's Key Manager, for RadSurf only.
 
 ## Install
 
@@ -110,7 +111,7 @@ RadSurf installs as its own app. It does not replace the stock browser or earlie
   - **Preferences**: search engine, JavaScript, images, ad blocking, Do Not Track, mobile sites, text size, and clearing history, cookies and cache.
   - **Report** emails the address of a page that does not work well.
   - **Help**.
-- **Files:** settings, cookies and history live in `/media/internal/.netsurf/`. Downloads go to `/media/internal/downloads`.
+- **Files:** settings and history live in `/media/internal/.netsurf/`; cookies and sites' stored data in the app's `private` folder. Downloads go to `/media/internal/downloads`.
 
 ## Please report issues
 

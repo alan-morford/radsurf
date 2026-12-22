@@ -23,11 +23,13 @@
 
 #include <string.h>
 
+#include "utils/nsurl.h"
 #include "utils/config.h"
 #include "utils/corestrings.h"
 #include "utils/log.h"
 
 #include "html/form_internal.h"
+#include "html/login.h"
 #include "html/private.h"
 
 /**
@@ -170,6 +172,67 @@ out:
 	dom_html_collection_unref(forms);
 
 	return ret;
+}
+
+/* documented in html/private.h */
+dom_node *html_forms_dom_form(const struct form_control *control)
+{
+	dom_html_form_element *form = NULL;
+	dom_string *tag = NULL;
+	dom_exception err = DOM_NOT_FOUND_ERR;
+
+	/* (elements that are no control at all get a hidden one) */
+	if (control->node == NULL || dom_element_get_tag_name(control->node,
+			&tag) != DOM_NO_ERR || tag == NULL)
+		return NULL;
+	if (dom_string_caseless_lwc_isequal(tag, corestring_lwc_input))
+		err = dom_html_input_element_get_form(
+			(dom_html_input_element *) control->node, &form);
+	else if (dom_string_caseless_lwc_isequal(tag, corestring_lwc_button))
+		err = dom_html_button_element_get_form(
+			(dom_html_button_element *) control->node, &form);
+	dom_string_unref(tag);
+	return err == DOM_NO_ERR ? (dom_node *) form : NULL;
+}
+
+/* documented in html/private.h */
+nserror html_forms_submit_script_made(html_content *html,
+		struct form_control *control, struct browser_window *target,
+		bool button)
+{
+	nsurl *doc_addr = content_get_url(&html->base), *action;
+	dom_node *node = html_forms_dom_form(control);
+	struct form *form;
+	nserror res = NSERROR_OK;
+
+	if (node == NULL)
+		return NSERROR_OK;
+#ifdef __webos__
+	html_login_submit(html, node);
+#endif
+	form = parse_form_element(html->encoding, node);
+	/* the event may change the form's attributes: read them after it */
+	if (form != NULL && form_submit_event(form)) {
+		form_free(form);
+		form = parse_form_element(html->encoding, node);
+		if (form != NULL) {
+			res = nsurl_join(html->base_url,
+				form->action == NULL || form->action[0] == 0 ?
+				nsurl_access(doc_addr) : form->action, &action);
+			if (res == NSERROR_OK) {
+				free(form->action);
+				form->action = strdup(nsurl_access(action));
+				nsurl_unref(action);
+				res = form->action == NULL ? NSERROR_NOMEM :
+					form_submit(doc_addr, target, form,
+						button ? control : NULL);
+			}
+		}
+	}
+	if (form != NULL)
+		form_free(form);
+	dom_node_unref(node);
+	return res;
 }
 
 static struct form *

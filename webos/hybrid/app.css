@@ -108,3 +108,15 @@ body { background: #141416; }
 .rad-btn-later { background: #3f3f3f !important; color: #f1f1f1 !important; }
 .rad-btn-update { background: #e60012 !important; color: #fff !important; padding: 0 34px; }
 .rad-btn.enyo-button-down { opacity: 0.8; }
+
+/* offers to save or fill in a login, under the address bar */
+.login-bar { position: absolute; width: 100%; min-width: 0 !important; padding: 0 !important; border-width: 0 !important; -webkit-border-image: none !important;
+	background: rgba(40, 40, 40, 0.97); -webkit-box-shadow: 0 3px 10px rgba(0, 0, 0, 0.5); }
+.login-bar .enyo-popup-inner { padding: 0 !important; margin: 0 !important; }
+.login-bar * { background-color: transparent; }
+.login-bar-text { color: #fff; font-size: 17px; line-height: 56px; padding: 0 16px; }
+.login-bar-button { color: #fff; font-size: 17px; line-height: 38px; height: 38px; max-width: 260px; padding: 0 18px;
+	margin: 9px 10px 9px 0; border-radius: 19px; background: #555; }
+.login-bar-main { background: #1e6fd9; }
+.login-bar-button:active { opacity: 0.7; }
+.login-list-user { color: #666; font-size: 15px; }

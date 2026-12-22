@@ -39,6 +39,7 @@
 #include "html/box_textarea.h"
 #include "html/font.h"
 #include "html/form_internal.h"
+#include "html/login.h"
 
 
 nserror box_textarea_keypress(html_content *html, struct box *box, uint32_t key)
@@ -63,6 +64,13 @@ nserror box_textarea_keypress(html_content *html, struct box *box, uint32_t key)
 	switch (key) {
 	case NS_KEY_NL:
 	case NS_KEY_CR:
+		if (form == NULL)
+			res = html_forms_submit_script_made(html, gadget,
+					html->bw, false);
+#ifdef __webos__
+		if (form != NULL && form->node != NULL)
+			html_login_submit(html, form->node);
+#endif
 		if (form && form_submit_event(form)) {
 			res = form_submit(content_get_url(c),
 					  html->bw,

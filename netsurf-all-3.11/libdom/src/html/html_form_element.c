@@ -31,6 +31,59 @@ static const struct dom_element_protected_vtable _protect_vtable = {
 
 static bool _dom_is_form_control(struct dom_node_internal *node, void *ctx);
 
+/* is an element a form? */
+static bool _dom_is_form(const struct dom_node_internal *node)
+{
+	const struct dom_html_document *doc =
+		(const struct dom_html_document *)(node->owner);
+
+	return node->type == DOM_ELEMENT_NODE && node->owner != NULL &&
+		dom_string_caseless_isequal(node->name,
+				doc->elements[DOM_HTML_ELEMENT_TYPE_FORM]);
+}
+
+/**
+ * The form a control belongs to: the one it is in, or else the one the
+ * parser gave it (a form misnested in a table) if that is still in the
+ * document.  Controls made by scripts, or moved by them, are only right by
+ * where they are.
+ *
+ * \param node    the control
+ * \param parsed  form the parser associated it with, or NULL.  May have
+ *                gone: only compared
+ * \return the form (not referenced) or NULL
+ */
+dom_html_form_element *_dom_html_form_owner(struct dom_node_internal *node,
+		const dom_html_form_element *parsed)
+{
+	struct dom_node_internal *n;
+
+	for (n = node->parent; n != NULL; n = n->parent) {
+		if (_dom_is_form(n))
+			return (dom_html_form_element *) n;
+	}
+	if (parsed == NULL)
+		return NULL;
+
+	/* look for it in the tree the control is in */
+	for (n = node; n->parent != NULL; n = n->parent)
+		;
+	while (n != NULL) {
+		if ((const void *) n == (const void *) parsed)
+			return _dom_is_form(n) ?
+					(dom_html_form_element *) n : NULL;
+		if (n->first_child != NULL) {
+			n = n->first_child;
+			continue;
+		}
+		while (n != NULL && n->next == NULL)
+			n = n->parent;
+		if (n != NULL)
+			n = n->next;
+	}
+	return NULL;
+}
+
 /**
  * Create a dom_html_form_element object
  *
@@ -311,16 +364,20 @@ static bool _dom_is_form_control(struct dom_node_internal *node, void *ctx)
         /* Form controls are INPUT TEXTAREA SELECT and BUTTON*/
         if (dom_string_caseless_isequal(node->name,
 					doc->elements[DOM_HTML_ELEMENT_TYPE_INPUT]))
-		return ((dom_html_input_element *)node)->form == form;
+		return _dom_html_form_owner(node,
+			((dom_html_input_element *)node)->form) == form;
 	if (dom_string_caseless_isequal(node->name,
 					doc->elements[DOM_HTML_ELEMENT_TYPE_TEXTAREA]))
-		return ((dom_html_text_area_element *)node)->form == form;
+		return _dom_html_form_owner(node,
+			((dom_html_text_area_element *)node)->form) == form;
 	if (dom_string_caseless_isequal(node->name,
 					doc->elements[DOM_HTML_ELEMENT_TYPE_SELECT]))
-		return ((dom_html_select_element *)node)->form == form;
+		return _dom_html_form_owner(node,
+			((dom_html_select_element *)node)->form) == form;
 	if (dom_string_caseless_isequal(node->name,
 					doc->elements[DOM_HTML_ELEMENT_TYPE_BUTTON])) {
-		return ((dom_html_button_element *)node)->form == form;
+		return _dom_html_form_owner(node,
+			((dom_html_button_element *)node)->form) == form;
 	}
 
 	return false;

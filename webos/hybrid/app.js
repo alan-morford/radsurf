@@ -35,6 +35,8 @@ enyo.kind({
 		{name: "editMenu", kind: "Popup", className: "edit-bar", modal: false,
 			dismissWithClick: false, dismissWithEscape: false, scrim: false, lazy: false,
 			components: [{name: "editItems", kind: "HFlexBox"}]},
+		/* save or fill in a login */
+		{name: "loginBar", kind: "NetSurfLoginBar", onPick: "loginPick"},
 		{name: "importWallpaperService", kind: "PalmService", service: "palm://com.palm.systemservice/",
 			method: "wallpaper/importWallpaper", onSuccess: "wallpaperImported", onFailure: "wallpaperError"},
 		{name: "setWallpaperService", kind: "PalmService", service: "palm://com.palm.systemservice/",
@@ -152,6 +154,8 @@ enyo.kind({
 		this.$.plugin.addCallback("updateChunk", enyo.bind(this, "updateChunk"), true);
 		this.$.plugin.addCallback("updateDone", enyo.bind(this, "updateDone"), true);
 		this.$.plugin.addCallback("pageLoaded", enyo.bind(this, "pageLoaded"), true);
+		this.$.plugin.addCallback("loginSubmitted", enyo.bind(this, "loginSubmitted"), true);
+		this.$.plugin.addCallback("loginTapped", enyo.bind(this, "loginTapped"), true);
 		this.$.plugin.addCallback("contextMenu", enyo.bind(this, "contextMenu"), true);
 		this.$.plugin.addCallback("imageSaved", enyo.bind(this, "imageSaved"), true);
 		this.$.plugin.addCallback("selectionCopied", enyo.bind(this, "selectionCopied"), true);
@@ -572,8 +576,98 @@ enyo.kind({
 		this.$.downloads.setDownloads(this.downloadList);
 	},
 	/* a page finished loading: remember it, for history and sharing */
+	/* ---- saved logins (logins.js) ---- */
+	/* a login form was submitted: {origin, user, pass} */
+	loginSubmitted: function(inJson) {
+		var t;
+		try {
+			t = enyo.json.parse(inJson);
+		} catch (e) {
+			return;
+		}
+		this.loginClose();
+		if (!NetSurfLogins.offering()) {
+			return;
+		}
+		NetSurfLogins.read(enyo.bind(this, function(l) {
+			var old, host = NetSurfLogins.host(t.origin);
+			if (!l || l.never.indexOf(t.origin) >= 0) {
+				return;
+			}
+			old = NetSurfLogins.find(l, t.origin, t.user);
+			if (old && old.p == t.pass) {
+				return;
+			}
+			this.login = {save: t};
+			/* unanswered, it goes (and the password with it) */
+			enyo.job("radsurf-login", enyo.bind(this, "loginClose"), 120000);
+			this.$.loginBar.ask((old ? $L("Update the saved password") : $L("Save the password")) +
+				(t.user ? $L(" for ") + t.user : "") + $L(" on ") + host + "?",
+				(old ? [] : [{caption: $L("Never"), value: "never"}]).concat([
+					{caption: $L("Not Now"), value: "no"},
+					{caption: old ? $L("Update") : $L("Save"), value: "save", main: true}]));
+			this.refocus();
+		}));
+	},
+	/* the user tapped a login field on a page of inOrigin */
+	loginTapped: function(inOrigin) {
+		if (this.login && this.login.save) {
+			return;
+		}
+		NetSurfLogins.read(enyo.bind(this, function(l) {
+			var users = l ? l.logins.filter(function(e) {
+				return e.o == inOrigin;
+			}).map(function(e) {
+				return e.u;
+			}) : [];
+			if (!users.length || (this.login && this.login.save)) {
+				return;
+			}
+			this.login = {fill: inOrigin, users: users};
+			this.$.loginBar.ask($L("Sign in to ") + NetSurfLogins.host(inOrigin) + $L(" as"),
+				users.slice(0, 4).map(function(u, i) {
+					return {caption: u || $L("Saved password"), value: i, main: true};
+				}).concat([{caption: $L("Close"), value: "no"}]));
+			this.refocus();
+		}));
+	},
+	loginPick: function(inSender, inValue) {
+		var g = this.login;
+		this.loginClose();
+		this.refocus();
+		if (!g || inValue == "no") {
+			return;
+		}
+		if (g.save) {
+			if (inValue == "never") {
+				NetSurfLogins.never(g.save.origin);
+			} else {
+				NetSurfLogins.save(g.save.origin, g.save.user, g.save.pass, function(ok) {
+					enyo.windows.addBannerMessage(ok ? $L("Password saved") :
+						$L("The password could not be saved"), enyo.json.stringify({dontLaunch: true}));
+				});
+			}
+			return;
+		}
+		NetSurfLogins.read(enyo.bind(this, function(l) {
+			var e = l && NetSurfLogins.find(l, g.fill, g.users[inValue]);
+			if (e) {
+				/* the plugin checks the page is still that site's */
+				this.command("loginFill", e.o + "\n" + e.u, e.p);
+			}
+		}));
+	},
+	loginClose: function() {
+		enyo.job.stop("radsurf-login");
+		this.login = null;
+		this.$.loginBar.close();
+	},
 	pageLoaded: function(inJson) {
 		var p;
+		/* (the offer to save stays: the next page is loading by then) */
+		if (this.login && this.login.fill) {
+			this.loginClose();
+		}
 		try {
 			p = enyo.json.parse(inJson);
 		} catch (e) {
@@ -1201,6 +1295,12 @@ enyo.kind({
 				{kind: "RowGroup", caption: $L("Text"), components: [
 					{kind: "ListSelector", name: "fontSize", label: $L("Text Size"), onChange: "fontChange"}
 				]},
+				{kind: "RowGroup", caption: $L("Passwords"), components: [
+					{kind: "LabeledContainer", caption: $L("Offer to Save Passwords"), components: [
+						{kind: "ToggleButton", name: "loginOffer", onChange: "loginOfferChange"}
+					]}
+				]},
+				{kind: "Button", caption: $L("Saved Passwords"), onclick: "openLogins"},
 				{kind: "Button", caption: $L("Clear History"), onclick: "confirm", what: "history"},
 				{kind: "Button", caption: $L("Clear Cookies"), onclick: "confirm", what: "cookies"},
 				{kind: "Button", caption: $L("Clear Cache"), onclick: "confirm", what: "cache"},
@@ -1210,6 +1310,7 @@ enyo.kind({
 		{kind: "Toolbar", pack: "center", className: "enyo-toolbar-light", components: [
 			{kind: "Button", caption: $L("Done"), onclick: "doClose", className: "enyo-button-dark netsurf-prefs-done"}
 		]},
+		{name: "loginList", kind: "NetSurfLoginList"},
 		{name: "prompt", kind: "ModalDialog", components: [
 			{name: "promptText", className: "netsurf-prompt-text"},
 			{layoutKind: "HFlexLayout", components: [
@@ -1246,6 +1347,7 @@ enyo.kind({
 		this.$.blockAds.setState(!!p.blockAds);
 		this.$.doNotTrack.setState(!!p.doNotTrack);
 		this.$.mobileSites.setState(!!p.mobileSites);
+		this.$.loginOffer.setState(NetSurfLogins.offering());
 		this.$.version.setContent("RadSurf " + (enyo.fetchAppInfo() || {}).version + " (NetSurf 3.11 engine)");
 	},
 	nearestSize: function(inSize) {
@@ -1261,6 +1363,12 @@ enyo.kind({
 	},
 	toggle: function(inSender, inState) {
 		this.doCommand("setPref", inSender.name, inState ? "true" : "false");
+	},
+	loginOfferChange: function(inSender, inState) {
+		NetSurfLogins.setOffering(inState);
+	},
+	openLogins: function() {
+		this.$.loginList.start();
 	},
 	searchChange: function(inSender, inValue) {
 		this.doCommand("setPref", "searchProvider", inValue);

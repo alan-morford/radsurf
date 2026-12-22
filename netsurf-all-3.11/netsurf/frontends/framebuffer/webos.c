@@ -1,3 +1,4 @@
+#include <dirent.h>
 #include <malloc.h>
 /*
  * Copyright 2026 NetSurf webOS port contributors
@@ -125,6 +126,122 @@ static char *json_get_string(const char *json, const char *key)
 	return out;
 }
 
+/* ---- the app's private files ---- */
+
+static char private_dir[512];	/* "" until found usable */
+static bool private_ok;
+
+/* exported interface documented in webos.h */
+const char *webos_private_path(const char *name)
+{
+	static char cookies[600], storage[600];
+	char *out = strcmp(name, "Cookies") == 0 ? cookies : storage;
+
+	if (name[0] == 0)
+		return private_ok ? private_dir : WEBOS_USER_DIR;
+	snprintf(out, sizeof cookies, "%s/%s",
+			private_ok ? private_dir : WEBOS_USER_DIR, name);
+	return out;
+}
+
+/* copy a file so that it is either whole at "to" or not there at all */
+static bool copy_file(const char *from, const char *to)
+{
+	char tmp[700], buf[8192];
+	FILE *in, *out;
+	size_t n;
+	bool ok = true;
+
+	in = fopen(from, "rb");
+	if (in == NULL)
+		return false;
+	snprintf(tmp, sizeof tmp, "%s.%d.tmp", to, (int) getpid());
+	out = fopen(tmp, "wb");
+	if (out == NULL) {
+		fclose(in);
+		return false;
+	}
+	while (ok && (n = fread(buf, 1, sizeof buf, in)) > 0)
+		ok = fwrite(buf, 1, n, out) == n;
+	ok = ok && !ferror(in) && fflush(out) == 0 && fsync(fileno(out)) == 0;
+	ok = (fclose(out) == 0) && ok;
+	fclose(in);
+	ok = ok && rename(tmp, to) == 0;
+	if (!ok)
+		unlink(tmp);
+	return ok;
+}
+
+/* move a file into the private folder; an older copy left behind by an
+ * earlier version does not replace a newer private one */
+static bool private_move(const char *from, const char *to)
+{
+	if (access(from, F_OK) != 0)
+		return true;
+	if (access(to, F_OK) != 0 && !copy_file(from, to))
+		return false;
+	return unlink(from) == 0;
+}
+
+/* Find the private folder, and move what used to be on the USB drive for
+ * anyone to read there: cookies and sites' stored data, which hold the
+ * keys to signed in sessions. Called in the application's directory. */
+static void private_init(void)
+{
+	char probe[560], from[700], to[900];
+	struct dirent *e;
+	DIR *d;
+	int fd, moved = 0, left = 0;
+
+	if (getcwd(private_dir, sizeof private_dir - 16) == NULL ||
+	    strncmp(private_dir, "/media/cryptofs/", 16) != 0)
+		return;
+	strcat(private_dir, "/private");
+	mkdir(private_dir, 0700);
+	snprintf(probe, sizeof probe, "%s/.w%d", private_dir, (int) getpid());
+	fd = open(probe, O_WRONLY | O_CREAT | O_EXCL, 0600);
+	if (fd < 0) {
+		fprintf(stderr, "private folder not usable: %s\n",
+				strerror(errno));
+		return;
+	}
+	close(fd);
+	unlink(probe);
+	private_ok = true;
+
+	if (!private_move(WEBOS_USER_DIR "/Cookies",
+			webos_private_path("Cookies"))) {
+		left++;
+		if (access(webos_private_path("Cookies"), F_OK) != 0) {
+			/* (no room?) stay signed in: go on as before */
+			fprintf(stderr, "private folder: cookies not moved\n");
+			private_ok = false;
+			return;
+		}
+	}
+	mkdir(webos_private_path("storage"), 0700);
+	d = opendir(WEBOS_USER_DIR "/storage");
+	if (d == NULL)
+		return;
+	while ((e = readdir(d)) != NULL) {
+		if (e->d_name[0] == '.')
+			continue;
+		snprintf(from, sizeof from, WEBOS_USER_DIR "/storage/%s",
+				e->d_name);
+		snprintf(to, sizeof to, "%s/%s",
+				webos_private_path("storage"), e->d_name);
+		if (private_move(from, to))
+			moved++;
+		else
+			left++;
+	}
+	closedir(d);
+	if (left == 0)
+		rmdir(WEBOS_USER_DIR "/storage");
+	fprintf(stderr, "private folder: moved %d stored files, %d left\n",
+			moved, left);
+}
+
 /* exported interface documented in webos.h */
 /* which NetSurf card this process is (0 = the first) */
 int webos_instance;
@@ -205,6 +322,8 @@ void webos_early_init(int *pargc, char **argv)
 			}
 		}
 	}
+
+	private_init();
 
 	/* The launcher passes a JSON parameter object as an argument.
 	 * Pick out a URL from it (target/url) and remove it from argv so
@@ -1321,6 +1440,47 @@ static void webos_page_json_call(const char *fn, const char *url,
 	free(buf);
 }
 
+/* clear a string that held a password */
+static void wipe(char *s)
+{
+	volatile char *p = s;
+
+	while (*p != 0)
+		*p++ = 0;
+}
+
+/* the page side of saved logins (html/login.h) */
+void webos_login_submitted(const char *origin, const char *user,
+		const char *pass);
+void webos_login_submitted(const char *origin, const char *user,
+		const char *pass)
+{
+	char *buf = NULL;
+	size_t len = 0, cap;
+
+	/* room for all of it at once: growing would leave copies behind */
+	cap = 6 * (strlen(origin) + strlen(user) + strlen(pass)) + 1024;
+	buf = calloc(1, cap);
+	if (buf == NULL)
+		return;
+	json_raw(&buf, &len, &cap, "{\"origin\":");
+	json_str(&buf, &len, &cap, origin);
+	json_raw(&buf, &len, &cap, ",\"user\":");
+	json_str(&buf, &len, &cap, user);
+	json_raw(&buf, &len, &cap, ",\"pass\":");
+	json_str(&buf, &len, &cap, pass);
+	json_raw(&buf, &len, &cap, "}");
+	webos_js_call("loginSubmitted", buf);
+	wipe(buf);
+	free(buf);
+}
+
+void webos_login_tapped(const char *origin);
+void webos_login_tapped(const char *origin)
+{
+	webos_js_call("loginTapped", origin);
+}
+
 /* exported interface documented in webos.h */
 void webos_js_call(const char *fn, const char *arg)
 {
@@ -1650,6 +1810,16 @@ static void top_sites_later(void *p)
 
 static void webos_run_command(char **a)
 {
+	if (strcmp(a[0], "loginFill") == 0) {
+		/* origin NEWLINE user, password: never logged, not kept */
+		char *user = strchr(a[1], '\n');
+		if (user != NULL) {
+			*user++ = 0;
+			webos_gui_login_fill(a[1], user, a[2]);
+		}
+		wipe(a[2]);
+		return;
+	}
 	NSLOG(netsurf, INFO, "js command %s(%s, %s)", a[0], a[1], a[2]);
 	if (strcmp(a[0], "navigate") == 0) {
 		webos_gui_navigate(a[1]);

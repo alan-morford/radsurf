@@ -37,6 +37,13 @@
 
 /** writable per-user directory (bind mounted rw into the PDK jail) */
 #define WEBOS_USER_DIR "/media/internal/.netsurf"
+/**
+ * Path of a file or directory that is private to the app: in its own
+ * folder, which is encrypted and not on the drive a computer sees over USB
+ * (WEBOS_USER_DIR is).  App updates keep it.  Falls back to WEBOS_USER_DIR.
+ * Returns a string that stays valid for "" , "Cookies" and "storage".
+ */
+const char *webos_private_path(const char *name);
 /** screen y of the top of the system keyboard (it overlays the app) */
 #define WEBOS_KEYBOARD_TOP webos_keyboard_top()
 
@@ -175,6 +182,10 @@ void webos_gui_save_image(const char *dir, const char *op);
 
 /** an item of the card's edit menu was chosen ("editMenu") */
 void webos_gui_edit_menu(const char *key);
+
+/** fill a saved login in on the page showing, if it is still origin's */
+void webos_gui_login_fill(const char *origin, const char *user,
+		const char *pass);
 
 /** a page finished loading: tell the app (history, share) */
 void webos_page_loaded(const char *url, const char *title);

@@ -57,6 +57,7 @@
 #include "html/box_inspect.h"
 #include "html/font.h"
 #include "html/form_internal.h"
+#include "html/login.h"
 #include <nsutils/time.h>
 #include "html/private.h"
 #include "html/webos_sel.h"
@@ -985,7 +986,20 @@ gadget_mouse_action(html_content *html,
 				mas->result.action = ACTION_SUBMIT;
 			}
 		} else {
-			mas->result.status = messages_get("FormBadSubmit");
+			dom_node *f = html_forms_dom_form(mas->gadget.control);
+
+			if (f == NULL) {
+				mas->result.status =
+						messages_get("FormBadSubmit");
+				break;
+			}
+			/* a script made the form */
+			dom_node_unref(f);
+			mas->result.pointer = get_pointer_shape(mas->gadget.box,
+								false);
+			if (mouse & (BROWSER_MOUSE_CLICK_1 |
+				     BROWSER_MOUSE_CLICK_2))
+				mas->result.action = ACTION_SUBMIT;
 		}
 		break;
 
@@ -1009,6 +1023,10 @@ gadget_mouse_action(html_content *html,
 					   true);
 		}
 
+#ifdef __webos__
+		if (mouse & BROWSER_MOUSE_CLICK_1)
+			html_login_tap(html, mas->gadget.control);
+#endif
 		ta_status = textarea_mouse_action(mas->gadget.control->data.text.ta,
 						  mouse,
 						  x - mas->gadget.box_x,
@@ -2045,6 +2063,19 @@ mouse_action_drag_none(html_content *html,
 	 */
 	switch (mas.result.action) {
 	case ACTION_SUBMIT:
+		if (mas.gadget.control->form == NULL) {
+			res = html_forms_submit_script_made(html,
+					mas.gadget.control,
+					browser_window_find_target(bw,
+						mas.gadget.target, mouse),
+					true);
+			break;
+		}
+#ifdef __webos__
+		if (mas.gadget.control->form != NULL &&
+		    mas.gadget.control->form->node != NULL)
+			html_login_submit(html, mas.gadget.control->form->node);
+#endif
 		if (!form_submit_event(mas.gadget.control->form))
 			break;
 		res = form_submit(content_get_url(c),

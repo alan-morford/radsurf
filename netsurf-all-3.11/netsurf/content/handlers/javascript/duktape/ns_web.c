@@ -1404,8 +1404,12 @@ static duk_ret_t nsweb_cv_png(duk_context *ctx)
 
 /* ---- persistent per-site storage (localStorage, IndexedDB) ---- */
 
-#ifndef NSWEB_STORE_DIR
-#define NSWEB_STORE_DIR "/media/internal/.netsurf/storage"
+#ifdef __webos__
+/* the app's own folder, not the drive a computer sees over USB */
+const char *webos_private_path(const char *name);
+#define NSWEB_STORE_DIR webos_private_path("storage")
+#elif !defined(NSWEB_STORE_DIR)
+#define NSWEB_STORE_DIR "/tmp/netsurf-storage"
 #endif
 #define NSWEB_STORE_MAX (8 * 1024 * 1024)
 
@@ -3962,6 +3966,29 @@ static duk_ret_t nsweb_formnav(duk_context *ctx)
 }
 
 #ifdef __webos__
+void html_login_submit(struct html_content *html, struct dom_node *form);
+
+/* __nsloginsubmit(form): a form is submitted by script or through one
+ * (requestSubmit()): its password may be one to save */
+static duk_ret_t nsweb_login_submit(duk_context *ctx)
+{
+	node_private_t *priv;
+	html_content *c;
+
+	if (!duk_is_object(ctx, 0))
+		return 0;
+	duk_get_prop_string(ctx, 0, dukky_magic_string_private);
+	priv = duk_get_pointer(ctx, -1);
+	duk_pop(ctx);
+	if (priv == NULL || priv->node == NULL)
+		return 0;
+	c = nsweb_node_html(priv->node);
+	/* only for the user's own doing, not for whatever a page tries */
+	if (c != NULL && !c->webos_closed && html_webos_user_active(c))
+		html_login_submit(c, priv->node);
+	return 0;
+}
+
 /* __nsfocus(element, focus): focus (the caller checked it can be) or
  * blur an element; a text control also takes the caret and keys when a
  * user action asked for it (else no keyboard pops up unasked) */
@@ -4041,6 +4068,10 @@ void nsweb_install(duk_context *ctx)
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 #ifdef __webos__
+	duk_push_string(ctx, "__nsloginsubmit");
+	duk_push_c_function(ctx, nsweb_login_submit, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE | DUK_DEFPROP_WRITABLE | DUK_DEFPROP_CONFIGURABLE);
 	duk_push_string(ctx, "__nsfocus");
 	duk_push_c_function(ctx, nsweb_focus, 2);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |

@@ -59,5 +59,9 @@ dom_exception _dom_html_form_element_copy_internal(
 				(dom_html_form_element *) (o), \
 				(dom_html_form_element *) (n))
 
+/* The form a control belongs to, by where it is */
+dom_html_form_element *_dom_html_form_owner(struct dom_node_internal *node,
+		const dom_html_form_element *parsed);
+
 #endif
 

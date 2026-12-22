@@ -438,6 +438,26 @@ dom_hubbub_error html_process_script(void *ctx, dom_node *node);
 
 /* in html/forms.c */
 struct form *html_forms_get_forms(const char *docenc, dom_html_document *doc);
+
+/**
+ * The form element a control belongs to, going by the document: a form a
+ * script made is not in the content's list of forms.
+ * \return the element (the caller unreferences it) or NULL
+ */
+struct dom_node *html_forms_dom_form(const struct form_control *control);
+
+/**
+ * Submit the form a control is in, when the control has no struct form
+ * because a script made the form: asks the page (submit event) first.
+ *
+ * \param html    content
+ * \param control the control
+ * \param target  where to load the answer
+ * \param button  whether control is the submit button used
+ */
+nserror html_forms_submit_script_made(struct html_content *html,
+		struct form_control *control, struct browser_window *target,
+		bool button);
 struct form_control *html_forms_get_control_for_node(struct form *forms,
 		dom_node *node);
 

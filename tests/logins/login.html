@@ -1,0 +1,16 @@
+<!doctype html><meta charset=utf-8><title>login test</title><style>body{margin:20px;padding-top:80px;font:16px sans-serif}input,button{font-size:18px;margin:4px;width:220px;height:34px}form,#spa{float:left;width:240px;margin-right:8px}</style>
+<form id=a method=get action="login.html"><b>classic</b><input id=au name=user><input id=ap type=password><button>Sign in</button></form>
+<div id=spa></div>
+<form id=c onsubmit="log('twostep');return false"><b>first step</b><input id=cu autocomplete="username"><button>Next</button></form>
+<form id=d onsubmit="log('signup');return false"><b>sign up</b><input id=du><input id=dp type=password autocomplete=new-password><input id=dq type=password autocomplete=new-password><button>Join</button></form>
+<script>
+function log(s){console.log('LOGIN '+s)}
+/* a form made by a script, as single page apps do */
+setTimeout(function(){var f=document.createElement('form');f.id='b';
+if(location.search=='?html')f.innerHTML='<b>script made</b><input id=bu name=bu type=email><input id=bp name=bp type=password><button name=go value=1><span>Go</span></button>';
+else{var t=document.createElement('b');t.textContent='script made';f.appendChild(t);[['input','bu','email'],['input','bp','password'],['button','go','submit']].forEach(function(d){var e=document.createElement(d[0]);e.id=d[1];e.name=d[1];e.type=d[2];if(d[0]=='button'){e.value='1';e.id='';e.textContent='Go'}f.appendChild(e)})}
+document.getElementById('spa').appendChild(f);
+f.addEventListener('submit',function(e){if(location.search!='?go')e.preventDefault();log('spa submit')});
+['au','ap','bu','bp','cu','dp'].forEach(function(i){var e=document.getElementById(i);['input','change'].forEach(function(t){e.addEventListener(t,function(){log(t+' '+i+' len='+e.value.length)})})});
+setTimeout(function(){[].forEach.call(document.querySelectorAll('input,button'),function(e){var r=e.getBoundingClientRect();log('at '+(e.id||e.parentNode.id+'-btn')+' '+Math.round(r.left+r.width/2)+' '+Math.round(r.top+r.height/2))})},800)},300);
+</script>

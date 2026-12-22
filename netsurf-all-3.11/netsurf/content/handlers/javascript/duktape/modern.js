@@ -6801,12 +6801,13 @@
             win.__nsformnav(action.href, true, qs);
           }
         });
-        force(FP, 'submit', function () { win.__nsSubmitForm(this, null); });
+        force(FP, 'submit', function () { if (win.__nsloginsubmit) win.__nsloginsubmit(this); win.__nsSubmitForm(this, null); });
       }
       if (typeof win.__nsSubmitForm === 'function')
         force(FP, 'requestSubmit', function (sub) {
           if (sub && sub.form !== this) throw win.__nsDOMErr ? win.__nsDOMErr('NotFoundError') : new Error('NotFoundError');
           if (this.noValidate || (sub && sub.hasAttribute && sub.hasAttribute('formnovalidate')) || this.checkValidity()) {
+            if (win.__nsloginsubmit) win.__nsloginsubmit(this);
             var e = new Event('submit', { cancelable: true, bubbles: true });
             try { Object.defineProperty(e, 'submitter', { value: sub || null }); } catch (x) { /* ignore */ }
             if (this.dispatchEvent(e)) win.__nsSubmitForm(this, sub || null);
