@@ -1,0 +1,33 @@
+<!doctype html><meta charset=utf-8><title>cq</title><style>
+body{margin:0;width:1000px;font:16px sans-serif}
+.c{container-type:inline-size}.n{container:card / inline-size}.o{container:outer/inline-size}
+p{margin:0;height:10px;border-top:1px solid red}
+@container (min-width:400px){.a{height:20px}}
+@container (width < 400px){.a{height:30px}}
+@container card (width>=300px){.b{height:40px}}
+@container card not (width>=300px){.b{height:50px}}
+@container outer (min-width:500px){.d{height:60px}}
+@media (min-width:600px){@container (min-width:400px){.e{height:70px}}}
+@container (min-width:400px){@media (min-width:9000px){.e{height:5px}}}
+@container outer (min-width:500px){@container card (min-width:200px){.f{height:80px}}}
+@container style(--x:1){.g{height:99px}}
+@container (min-height:1px){.g{height:98px}}
+@container not (min-width:1px){.h{height:97px}}
+@container (min-width:1px){.h{height:96px}}
+@supports (container-type:inline-size){.i{height:90px}}
+@container (inline-size > 20em){.j{height:33px}.k::before{content:"wide"}}
+.r{width:500px;display:grid;grid-template-columns:100px 400px}
+</style>
+<div class=c style="width:500px"><p class=a id=a1></div>
+<div class=c style="width:300px"><p class=a id=a2></div>
+<div class=n style="width:350px"><p class=b id=b1></div><div class=n style="width:250px"><p class=b id=b2></div><div class=c style="width:350px"><p class=b id=b3></div>
+<div class=o style="width:600px"><div class=n style="width:250px"><p class=d id=d1><p class=f id=f1></div></div>
+<div class=c><p class=e id=e1><p class=g id=g1></div><p class=h id=h1><p class=i id=i1>
+<div class=r><div class=c><div><p class=a id=s1></div></div><div class=c><div><p class=a id=s2></div></div></div>
+<div class=c><p class=j id=j1></div>
+<div class=c id=z style="width:500px"><p class=a id=z1></div>
+<script>function H(i){return i+'='+(document.getElementById(i).offsetHeight-1)}
+var exp='a1=20 a2=30 b1=40 b2=50 b3=10 d1=60 f1=80 e1=70 g1=10 h1=10 i1=90 s1=30 s2=20 j1=33 z1=20';
+function all(){return exp.split(' ').map(function(x){return H(x.split('=')[0])}).join(' ')}
+onload=function(){setTimeout(function(){var g=all();console.log('CQ '+(g===exp?'ALL OK':'got '+g+' want '+exp)+' cs='+getComputedStyle(document.getElementById('s1')).height);
+document.getElementById('z').style.width='300px';setTimeout(function(){console.log('CQ2 '+H('z1')+' (want z1=30)')},2500)},2500)}</script>

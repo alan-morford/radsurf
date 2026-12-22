@@ -72,6 +72,7 @@
 #include "desktop/textarea.h"
 #include "content/handlers/css/css.h"
 #include "content/handlers/css/css_flatten.h"
+#include "content/handlers/html/html_cq.h"
 
 /* ---- direct fetches for fetch()/XMLHttpRequest ----
  * These go straight to the fetch layer (not llcache) so that scripts get
@@ -1851,8 +1852,10 @@ static css_select_results *nsweb_select(html_content *c,
 	ctx.root_style = root;
 	ctx.parent_style = parent;
 	html_webos_ensure_dims(c);
+	html_cq_begin(c, n);
 	r = nscss_get_style(&ctx, n, &c->media, &c->unit_len_ctx,
 			inline_style);
+	html_cq_end();
 	if (inline_style != NULL)
 		css_stylesheet_destroy(inline_style);
 	return r;

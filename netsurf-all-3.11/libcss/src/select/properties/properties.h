@@ -133,6 +133,8 @@ PROPERTY_FUNCS(stress);
 PROPERTY_FUNCS(stroke_opacity);
 PROPERTY_FUNCS(row_gap);
 PROPERTY_FUNCS(object_fit);
+PROPERTY_FUNCS(container_type);
+PROPERTY_FUNCS(container_name);
 PROPERTY_FUNCS(text_overflow);
 PROPERTY_FUNCS(overflow_wrap);
 PROPERTY_FUNCS(word_break);

@@ -251,6 +251,16 @@ css_error css_media_query_matches(const char *query, size_t len,
 		const css_unit_ctx *unit_ctx, const css_media *media,
 		bool *match);
 
+/* Container queries.  The media feature (-ns-cq: N) is true if the client's
+ * evaluator says so for query N and the element being selected for. */
+typedef bool (*css_container_query_fn)(int query);
+void css_set_container_query_fn(css_container_query_fn fn);
+
+/* A parsed media query list, kept for repeated tests. NULL if invalid */
+struct css_mq_query *css_media_query_create(const char *query, size_t len);
+bool css_media_query_test(const struct css_mq_query *mq,
+		const css_unit_ctx *unit_ctx, const css_media *media);
+
 #ifdef __cplusplus
 }
 #endif

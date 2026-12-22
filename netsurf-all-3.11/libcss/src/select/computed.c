@@ -196,6 +196,8 @@ css_error css_computed_style_destroy(css_computed_style *style)
 		lwc_string_unref(style->i.grid_auto_columns);
 	if (style->i.grid_auto_rows != NULL)
 		lwc_string_unref(style->i.grid_auto_rows);
+	if (style->i.container_name != NULL)
+		lwc_string_unref(style->i.container_name);
 	if (style->i.grid_auto_flow != NULL)
 		lwc_string_unref(style->i.grid_auto_flow);
 	if (style->i.ns_gradient != NULL)
@@ -1364,6 +1366,17 @@ uint8_t css_computed_overflow_wrap(const css_computed_style *style)
 uint8_t css_computed_word_break(const css_computed_style *style)
 {
 	return get_word_break(style);
+}
+
+uint8_t css_computed_container_type(const css_computed_style *style)
+{
+	return get_container_type(style);
+}
+
+uint8_t css_computed_container_name(const css_computed_style *style,
+		lwc_string **text)
+{
+	return get_container_name(style, text);
 }
 
 uint8_t css_computed_object_fit(const css_computed_style *style)

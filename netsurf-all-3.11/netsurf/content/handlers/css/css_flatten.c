@@ -23,7 +23,7 @@ enum block {
 	B_STYLE		/* a style rule: declarations and nested rules */
 };
 
-enum kw { KW_OTHER, KW_LAYER, KW_MEDIA, KW_SUPPORTS };
+enum kw { KW_OTHER, KW_LAYER, KW_MEDIA, KW_SUPPORTS, KW_CONTAINER };
 
 struct css_flatten {
 	enum { M_NORMAL, M_COMMENT, M_STRING, M_PRELUDE } mode;
@@ -1562,12 +1562,126 @@ static void prelude_statement(struct css_flatten *f)
 	f->prev = ';';
 }
 
+/* ---- @container ------------------------------------------------------ */
+
+/* the queries seen, each once; sheets may outlive the page, so they stay */
+static struct css_flatten_cq *cqs;
+static int ncqs;
+
+/* exported function documented in css_flatten.h */
+const struct css_flatten_cq *css_flatten_container_query(int i)
+{
+	return i >= 0 && i < ncqs ? &cqs[i] : NULL;
+}
+
+static bool cq_contains(const char *s, const char *w)
+{
+	return strcasestr(s, w) != NULL;
+}
+
+/**
+ * The number of a container query, noting it if it is new.
+ *
+ * \param s  the prelude: [name] [condition]
+ * \return -1 if it asks for something that never holds here
+ */
+static int cq_number(const char *s, size_t n)
+{
+	char *t = strndup_trim(s, n), *name = NULL, *cond, *w, *p;
+	struct css_flatten_cq *a;
+	int i;
+
+	if (t == NULL)
+		return -1;
+	p = t;
+	if (ident_char(*p) || *p == '\\' || (unsigned char) *p >= 0x80) {
+		char *o;
+		w = o = strdup(p);
+		if (w == NULL) {
+			free(t);
+			return -1;
+		}
+		while (ident_char(*p) || *p == '\\' ||
+		       (unsigned char) *p >= 0x80) {
+			if (*p == '\\' && p[1] != '\0')
+				p++;
+			*o++ = *p++;
+		}
+		*o = '\0';
+		if (strcasecmp(w, "not") == 0 || *p == '(') {
+			/* not a name, but "not (...)" or "style(...)" */
+			free(w);
+			p = t;
+		} else {
+			name = w;
+		}
+	}
+	/* the logical sizes are the physical ones in horizontal text */
+	cond = malloc(strlen(p) + 4);
+	if (cond == NULL || cq_contains(p, "style(") ||
+	    cq_contains(p, "scroll-state(")) {
+		free(cond);
+		free(name);
+		free(t);
+		return -1;
+	}
+	for (w = cond; *p != '\0'; ) {
+		if (strncasecmp(p, "inline-size", 11) == 0) {
+			w += sprintf(w, "width");
+			p += 11;
+		} else if (strncasecmp(p, "block-size", 10) == 0) {
+			w += sprintf(w, "height");
+			p += 10;
+		} else {
+			*w++ = *p++;
+		}
+	}
+	*w = '\0';
+	free(t);
+	for (w = cond; isspace((unsigned char) *w); )
+		w++;
+	memmove(cond, w, strlen(w) + 1);
+	if (cond[0] == '\0')
+		strcpy(cond, "all");	/* just the container */
+	cond = media_fold_calc(cond);
+
+	for (i = 0; i < ncqs; i++)
+		if (strcmp(cqs[i].cond, cond) == 0 &&
+		    (name == NULL ? cqs[i].name == NULL :
+		     cqs[i].name != NULL && strcmp(cqs[i].name, name) == 0)) {
+			free(name);
+			free(cond);
+			return i;
+		}
+	if (ncqs == CSS_FLATTEN_CQ_MAX) {
+		free(name);
+		free(cond);
+		return -1;
+	}
+	if ((ncqs & 31) == 0) {
+		a = realloc(cqs, (ncqs + 32) * sizeof(*cqs));
+		if (a == NULL) {
+			free(name);
+			free(cond);
+			return -1;
+		}
+		cqs = a;
+	}
+	cqs[ncqs].name = name;
+	cqs[ncqs].cond = cond;
+	cqs[ncqs].needs_height = cq_contains(cond, "height") ||
+			cq_contains(cond, "aspect-ratio") ||
+			cq_contains(cond, "orientation");
+	return ncqs++;
+}
+
 /* the prelude is complete with a '{' */
 static void prelude_block(struct css_flatten *f)
 {
 	const char *cond = f->pre;
 	size_t clen = f->plen;
 	char *par = (char *) style_parent(f);	/* outlives this block */
+	char cq[32];
 
 	/* the condition follows the keyword */
 	while (clen > 0 && *cond != ' ' && *cond != '\t' && *cond != '\n' &&
@@ -1587,6 +1701,20 @@ static void prelude_block(struct css_flatten *f)
 
 	if (f->depth >= MAX_DEPTH)
 		par = NULL;
+	if (f->kw == KW_CONTAINER) {
+		/* as a media query, which nests and combines like one */
+		int q = cq_number(cond, clen);
+		if (q < 0) {
+			par = NULL;
+			push(f, B_SKIP, NULL);
+			f->skip++;
+			f->plen = 0;
+			return;
+		}
+		clen = snprintf(cq, sizeof cq, "(-ns-cq:%d)", q);
+		cond = cq;
+		f->kw = KW_MEDIA;
+	}
 	switch (f->kw) {
 	case KW_LAYER:
 		close_parent(f);
@@ -1837,6 +1965,9 @@ long css_flatten_chunk(struct css_flatten *f, const char *in, size_t len,
 				else if (f->plen == 9 &&
 				    strncasecmp(f->pre, "@supports", 9) == 0)
 					f->kw = KW_SUPPORTS;
+				else if (f->plen == 10 &&
+				    strncasecmp(f->pre, "@container", 10) == 0)
+					f->kw = KW_CONTAINER;
 				else {
 					/* not ours: pass it on unchanged */
 					f->at_other = f->skip == 0;

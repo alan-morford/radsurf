@@ -19,6 +19,7 @@ S_HTML := box_construct.c	\
 	layout.c		\
 	layout_flex.c		\
 	layout_grid.c		\
+	html_cq.c		\
 	object.c		\
 	redraw.c		\
 	redraw_border.c		\

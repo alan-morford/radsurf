@@ -119,6 +119,7 @@ void css__make_style_important(css_style *style)
 			case CSS_PROP_GRID_AUTO_COLUMNS:
 			case CSS_PROP_GRID_AUTO_ROWS:
 			case CSS_PROP_GRID_AUTO_FLOW:
+			case CSS_PROP_CONTAINER_NAME:
 			case CSS_PROP_GRID_COLUMN_START:
 			case CSS_PROP_GRID_COLUMN_END:
 			case CSS_PROP_GRID_ROW_START:

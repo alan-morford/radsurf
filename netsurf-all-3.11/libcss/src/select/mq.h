@@ -108,6 +108,11 @@ static inline bool mq_match_feature_eq_ident_op1(
 }
 
 
+/* container queries: the client's evaluator, and whether one was asked
+ * since these were last cleared */
+extern css_container_query_fn css__cq_fn;
+extern bool css__cq_in_rule, css__cq_in_select;
+
 /* ---- features beyond width/height/colour scheme ----------------------
  * Answers for a touch tablet: no hover, coarse pointer, 1dppx, colour
  * screen; motion reduced, as animation is costly on such hardware. */
@@ -171,6 +176,14 @@ static inline bool mq_match_feature_other(const css_mq_feature *feat,
 	const css_mq_value *v = &feat->value;
 
 #define IS(s) (l == sizeof(s) - 1 && strncasecmp(n, s, l) == 0)
+	if (n[0] == '-' && IS("-ns-cq")) {
+		/* a container query, by number: the answer depends on the
+		 * element (see css_set_container_query_fn) */
+		css__cq_in_rule = css__cq_in_select = true;
+		return css__cq_fn != NULL &&
+				v->type == CSS_MQ_VALUE_TYPE_NUM &&
+				css__cq_fn(FIXTOINT(v->data.num_or_ratio));
+	}
 	if (IS("orientation")) {
 		return mq_ident_feature(feat,
 				media->height >= media->width ?
@@ -415,10 +428,13 @@ static inline bool mq_rule_good_for_media(
 			if (mm->mq_gen == css__mq_gen) {
 				applies = mm->mq_applies;
 			} else {
+				css__cq_in_rule = false;
 				applies = mq__list_match(m->media,
 						unit_ctx, media, str);
-				mm->mq_applies = applies;
-				mm->mq_gen = css__mq_gen;
+				if (css__cq_in_rule == false) {
+					mm->mq_applies = applies;
+					mm->mq_gen = css__mq_gen;
+				}
 			}
 			if (applies == false) {
 				break;

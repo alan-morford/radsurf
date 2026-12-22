@@ -123,6 +123,8 @@ typedef struct html_content {
 
 	/** Whether an initial layout has been done */
 	bool had_initial_layout;
+	/** containers queried by stylesheets, or NULL */
+	struct html_cq *cq;
 	/** a relayout for objects that arrived is scheduled */
 	bool object_reformat_pending;
 

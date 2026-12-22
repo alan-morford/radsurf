@@ -760,8 +760,6 @@ static css_error css_select_style__get_sharable_node_data_for_candidate(
 	lwc_string **share_candidate_classes;
 	struct css_node_data *node_data;
 
-	UNUSED(type);
-
 	*sharable_node_data = NULL;
 
 	/* We get the candidate node data first, as if it has none, we can't
@@ -776,6 +774,11 @@ static css_error css_select_style__get_sharable_node_data_for_candidate(
 #endif
 		return error;
 	}
+
+	/* a cousin may be in another container, of another size */
+	if (type == CANDIDATE_COUSIN &&
+	    (node_data->flags & CSS_NODE_FLAGS_TAINT_CONTAINER))
+		return CSS_OK;
 
 	/* If one node has hints and other doesn't then can't share */
 	if ((node_data->flags & CSS_NODE_FLAGS_HAS_HINTS) !=
@@ -1346,6 +1349,8 @@ static const struct css_replay_list *css_select__intern_replay(
 }
 
 uint32_t css__mq_gen = 1;
+css_container_query_fn css__cq_fn;
+bool css__cq_in_rule, css__cq_in_select;
 
 /* exported function documented in select/mq.h */
 void css__mq_cache_update(const css_unit_ctx *unit_ctx,
@@ -1437,7 +1442,8 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 		state.node_data->flags |= share->flags &
 				(CSS_NODE_FLAGS_TAINT_PSEUDO_CLASS |
 				 CSS_NODE_FLAGS_TAINT_ATTRIBUTE |
-				 CSS_NODE_FLAGS_TAINT_SIBLING);
+				 CSS_NODE_FLAGS_TAINT_SIBLING |
+				 CSS_NODE_FLAGS_TAINT_CONTAINER);
 		goto complete;
 	}
 #ifdef DEBUG_STYLE_SHARING
@@ -1445,6 +1451,7 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 #endif
 
 	/* Not sharing; need to select. */
+	css__cq_in_select = false;
 	if (ctx->uses_revert ||
 			(inline_style != NULL && inline_style->uses_revert)) {
 		/* Need to track UA and USER origin styles for revert. */
@@ -1548,6 +1555,9 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 		if (error != CSS_OK)
 			goto cleanup;
 	}
+
+	if (css__cq_in_select)
+		state.node_data->flags |= CSS_NODE_FLAGS_TAINT_CONTAINER;
 
 	/* keep the chains whose results this node's style depended on */
 	state.node_data->replay_overflow = state.rp_overflow;
@@ -3240,4 +3250,39 @@ css_error css_media_query_matches(const char *query, size_t len,
 		css__mq_query_destroy(mq);
 	css__propstrings_unref();
 	return error;
+}
+
+/* exported function documented in libcss/select.h */
+void css_set_container_query_fn(css_container_query_fn fn)
+{
+	css__cq_fn = fn;
+}
+
+/* exported function documented in libcss/select.h */
+struct css_mq_query *css_media_query_create(const char *query, size_t len)
+{
+	lwc_string **propstrings;
+	css_mq_query *mq = NULL;
+
+	if (css__propstrings_get(&propstrings) != CSS_OK)
+		return NULL;
+	if (css_parse_media_query(propstrings, (const uint8_t *) query,
+			len, &mq) != CSS_OK)
+		mq = NULL;
+	css__propstrings_unref();
+	return mq;
+}
+
+/* exported function documented in libcss/select.h */
+bool css_media_query_test(const struct css_mq_query *mq,
+		const css_unit_ctx *unit_ctx, const css_media *media)
+{
+	css_select_strings str;
+	bool match;
+
+	if (css_select_strings_intern(&str) != CSS_OK)
+		return false;
+	match = mq__list_match(mq, unit_ctx, media, &str);
+	css_select_strings_unref(&str);
+	return match;
 }

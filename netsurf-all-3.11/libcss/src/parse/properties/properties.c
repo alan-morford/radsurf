@@ -196,7 +196,10 @@ const css_prop_handler property_handlers[LAST_PROP + 1 - FIRST_PROP] =
 	css__parse_transform_origin,
 	css__parse_text_overflow,
 	css__parse_overflow_wrap,
-	css__parse_word_break
+	css__parse_word_break,
+	css__parse_container,
+	css__parse_container_name,
+	css__parse_container_type
 };
 
 /** Mapping from property bytecode index to bytecode unit class mask. */

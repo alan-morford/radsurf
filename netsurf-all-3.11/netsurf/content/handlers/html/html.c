@@ -59,6 +59,7 @@
 
 #include "html/html.h"
 #include "html/private.h"
+#include "html/html_cq.h"
 #include "desktop/browser_private.h"
 #include "html/site_js.h"
 
@@ -812,6 +813,7 @@ static void html_webos_rebox(void *p)
 	html_object_rebox_begin(c);
 
 	nscss_webos_clear_node_data(html);
+	html_cq_invalidate();
 
 	html_webos_rebox_ok = false;
 	c->box_generation = c->dom_generation;
@@ -1690,6 +1692,17 @@ static void html_reformat(struct content *c, int width, int height)
 		html_webos_schedule_post_paint(htmlc, 100);
 	}
 	htmlc->had_initial_layout = true;
+#ifdef __webos__
+	if (html_cq_after_layout(htmlc)) {
+		/* a container is not the size its contents were styled for */
+		htmlc->dom_generation++;
+		if (!htmlc->webos_rebox_pending) {
+			htmlc->webos_rebox_retries = 0;
+			htmlc->webos_rebox_pending = true;
+			guit->misc->schedule(10, html_webos_rebox, htmlc);
+		}
+	}
+#endif
 
 	/* calculate next reflow time at three times what it took to reflow */
 	nsu_getmonotonic_ms(&ms_after);
@@ -1901,6 +1914,8 @@ static void html_destroy(struct content *c)
 		html_destroy_iframe(html->iframe);
 		html->iframe = NULL;
 	}
+
+	html_cq_destroy(html);
 
 	/* Destroy selection context */
 	if (html->select_ctx != NULL) {

@@ -272,6 +272,9 @@ const stringmap_entry stringmap[LAST_KNOWN] = {
 	SMAP("text-overflow"),
 	SMAP("overflow-wrap"),
 	SMAP("word-break"),
+	SMAP("container"),
+	SMAP("container-name"),
+	SMAP("container-type"),
 
 	SMAP("inherit"),
 	SMAP("unset"),
@@ -544,6 +547,8 @@ const stringmap_entry stringmap[LAST_KNOWN] = {
 	SMAP("anywhere"),
 	SMAP("break-all"),
 	SMAP("keep-all"),
+	SMAP("inline-size"),
+	SMAP("size"),
 
 	SMAP("aliceblue"),
 	SMAP("antiquewhite"),

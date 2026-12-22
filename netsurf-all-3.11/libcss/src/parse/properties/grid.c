@@ -206,6 +206,7 @@ GRID_LONGHAND(grid_column_start, CSS_PROP_GRID_COLUMN_START)
 GRID_LONGHAND(grid_column_end, CSS_PROP_GRID_COLUMN_END)
 GRID_LONGHAND(grid_row_start, CSS_PROP_GRID_ROW_START)
 GRID_LONGHAND(grid_row_end, CSS_PROP_GRID_ROW_END)
+GRID_LONGHAND(container_name, CSS_PROP_CONTAINER_NAME)
 GRID_LONGHAND(justify_items, CSS_PROP_JUSTIFY_ITEMS)
 GRID_LONGHAND(justify_self, CSS_PROP_JUSTIFY_SELF)
 
@@ -668,4 +669,41 @@ css_error css__parse_place_content(css_language *c,
 	return grid_place(c, vector, ctx, result, CSS_PROP_ALIGN_CONTENT,
 			CSS_PROP_JUSTIFY_CONTENT, css__parse_align_content,
 			css__parse_justify_content);
+}
+
+/* container: <name> [ / <type> ] */
+css_error css__parse_container(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result)
+{
+	static const opcode_t props[2] = { CSS_PROP_CONTAINER_NAME,
+			CSS_PROP_CONTAINER_TYPE };
+	int32_t orig = *ctx;
+	struct gbuf parts[2];
+	uint16_t type = CONTAINER_TYPE_NORMAL;
+	int n = 0;
+	css_error error;
+
+	if (grid_flag(c, vector, ctx, result, props, 2, &error))
+		return error;
+	error = grid_split(vector, ctx, parts, 2, &n);
+	if (error == CSS_OK && n > 1) {
+		const char *t = parts[1].s != NULL ? parts[1].s : "";
+		if (strcasecmp(t, "inline-size") == 0)
+			type = CONTAINER_TYPE_INLINE_SIZE;
+		else if (strcasecmp(t, "size") == 0)
+			type = CONTAINER_TYPE_SIZE;
+		else if (strcasecmp(t, "normal") != 0)
+			error = CSS_INVALID;
+	}
+	if (error == CSS_OK)
+		error = grid_store(c, result, CSS_PROP_CONTAINER_NAME,
+				parts[0].s, parts[0].len);
+	if (error == CSS_OK)
+		error = css__stylesheet_style_appendOPV(result,
+				CSS_PROP_CONTAINER_TYPE, 0, type);
+	grid_free_parts(parts, n);
+	if (error != CSS_OK)
+		*ctx = orig;
+	return error;
 }

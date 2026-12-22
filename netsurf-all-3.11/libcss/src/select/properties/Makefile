@@ -116,6 +116,7 @@ stroke_opacity.c \
 aspect_ratio.c \
 row_gap.c \
 object_fit.c \
+container_type.c \
 text_overflow.c \
 overflow_wrap.c \
 word_break.c \

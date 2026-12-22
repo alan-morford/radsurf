@@ -1328,6 +1328,14 @@ static void layout_minmax_block(
 				&min, &max);
 	}
 
+	if (block->style != NULL && block->object == NULL &&
+	    block->type != BOX_TABLE_CELL &&
+	    css_computed_container_type(block->style) !=
+			CSS_CONTAINER_TYPE_NORMAL) {
+		/* a container's width must not depend on its contents */
+		min = max = 0;
+	}
+
 	if (max < min) {
 		box_dump(stderr, block, 0, true);
 		assert(0);

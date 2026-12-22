@@ -38,6 +38,19 @@ long css_flatten_chunk(struct css_flatten *f, const char *in, size_t len,
 /** End of text: flush anything held back. Same results as above. */
 long css_flatten_end(struct css_flatten *f, const char **out);
 
+/** A container query: "@container [name] cond" */
+struct css_flatten_cq {
+	char *name;		/**< container-name, or NULL for any */
+	char *cond;		/**< the condition as a media query */
+	bool needs_height;	/**< asks about more than the width */
+};
+
+/** Most different queries kept; they stay for the session */
+#define CSS_FLATTEN_CQ_MAX 1024
+
+/** The query that "(-ns-cq: i)" stands for, or NULL */
+const struct css_flatten_cq *css_flatten_container_query(int i);
+
 /** A media query with its calc()s folded, as libcss needs; to be freed. */
 char *css_flatten_media_query(const char *q, size_t len);
 

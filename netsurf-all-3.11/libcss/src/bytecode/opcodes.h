@@ -257,6 +257,12 @@ enum op_word_break {
 	WORD_BREAK_BREAK_WORD	= 0x0003
 };
 
+enum op_container_type {
+	CONTAINER_TYPE_NORMAL	= 0x0000,
+	CONTAINER_TYPE_INLINE_SIZE	= 0x0001,
+	CONTAINER_TYPE_SIZE	= 0x0002
+};
+
 enum op_object_fit {
 	OBJECT_FIT_FILL			= 0x0000,
 	OBJECT_FIT_CONTAIN		= 0x0001,
