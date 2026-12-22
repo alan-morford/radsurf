@@ -1698,6 +1698,20 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		break;
 	}
 
+	/* text-overflow, overflow-wrap, word-break */
+	fprintf(stream, "text-overflow: %s ",
+		css_computed_text_overflow(style) ==
+			CSS_TEXT_OVERFLOW_ELLIPSIS ? "ellipsis" : "clip");
+	val = css_computed_overflow_wrap(style);
+	fprintf(stream, "overflow-wrap: %s ",
+		val == CSS_OVERFLOW_WRAP_BREAK_WORD ? "break-word" :
+		val == CSS_OVERFLOW_WRAP_ANYWHERE ? "anywhere" : "normal");
+	val = css_computed_word_break(style);
+	fprintf(stream, "word-break: %s ",
+		val == CSS_WORD_BREAK_BREAK_ALL ? "break-all" :
+		val == CSS_WORD_BREAK_KEEP_ALL ? "keep-all" :
+		val == CSS_WORD_BREAK_BREAK_WORD ? "break-word" : "normal");
+
 	/* text-transform */
 	val = css_computed_text_transform(style);
 	switch (val) {

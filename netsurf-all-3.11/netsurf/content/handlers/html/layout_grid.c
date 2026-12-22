@@ -1109,6 +1109,14 @@ static void grid_size_axis(struct gctx *g, int axis, int avail,
 							!t[i].collapsed)
 						base[i] += fs / cnt;
 		}
+	} else if (use_min && axis == 0) {
+		/* min-content size: a flexible track is as small as its
+		 * minimum, so minmax(0, 1fr) is nothing, and a fixed limit
+		 * is not reached for */
+		for (i = 0; i < n; i++)
+			if (t[i].mx.t != GS_FR && t[i].mx.t != GS_PX &&
+			    t[i].mx.t != GS_PCT)
+				base[i] = lim[i];
 	} else {
 		/* indefinite: tracks take their limits; one fr is the
 		 * largest base/fr of the flexible tracks */

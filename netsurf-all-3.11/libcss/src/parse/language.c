@@ -4145,6 +4145,8 @@ css_error parseProperty(css_language *c, const css_token *property,
 			i = ROW_GAP;
 		else if (pl == 15 && strncasecmp(pn, "grid-column-gap", 15) == 0)
 			i = COLUMN_GAP;
+		else if (pl == 9 && strncasecmp(pn, "word-wrap", 9) == 0)
+			i = OVERFLOW_WRAP;	/* its old name */
 		else
 			return CSS_INVALID;
 	}

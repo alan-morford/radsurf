@@ -1351,6 +1351,21 @@ uint8_t css_computed_justify_self(const css_computed_style *style,
 	return get_justify_self(style, text);
 }
 
+uint8_t css_computed_text_overflow(const css_computed_style *style)
+{
+	return get_text_overflow(style);
+}
+
+uint8_t css_computed_overflow_wrap(const css_computed_style *style)
+{
+	return get_overflow_wrap(style);
+}
+
+uint8_t css_computed_word_break(const css_computed_style *style)
+{
+	return get_word_break(style);
+}
+
 uint8_t css_computed_object_fit(const css_computed_style *style)
 {
 	return get_object_fit(style);

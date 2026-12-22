@@ -46,6 +46,7 @@
 #include "utils/log.h"
 #include "utils/talloc.h"
 #include "utils/utils.h"
+#include "utils/utf8.h"
 #include "utils/nsoption.h"
 #include "utils/corestrings.h"
 #include "utils/nsurl.h"
@@ -537,6 +538,55 @@ static int layout_atomic_space(const html_content *content, struct box *b)
 	return b->space;
 }
 
+/* Where text may be broken inside a word (overflow-wrap, word-break) */
+enum text_break {
+	TEXT_BREAK_NONE,	/* only at spaces */
+	TEXT_BREAK_WORD,	/* words too long for a line of their own */
+	TEXT_BREAK_ANYWHERE,	/* the same, and min-content knows it */
+	TEXT_BREAK_ALL		/* between any two characters */
+};
+
+static enum text_break layout_text_break(const css_computed_style *style)
+{
+	uint8_t wb, ow;
+
+	if (style == NULL)
+		return TEXT_BREAK_NONE;
+	wb = css_computed_word_break(style);
+	if (wb == CSS_WORD_BREAK_BREAK_ALL)
+		return TEXT_BREAK_ALL;
+	ow = css_computed_overflow_wrap(style);
+	if (wb == CSS_WORD_BREAK_BREAK_WORD || ow == CSS_OVERFLOW_WRAP_ANYWHERE)
+		return TEXT_BREAK_ANYWHERE;
+	if (ow == CSS_OVERFLOW_WRAP_BREAK_WORD)
+		return TEXT_BREAK_WORD;
+	return TEXT_BREAK_NONE;
+}
+
+/* Undo the breaks an earlier layout made inside words of this box: this
+ * layout may have another width.  (Breaks at spaces need no undoing: the
+ * pieces flow like words.) */
+static void layout_text_box_rejoin(struct box *b)
+{
+	struct box *n;
+
+	while ((n = b->next) != NULL && (n->flags & CLONE) &&
+	       n->type == b->type && b->text != NULL && b->space == 0 &&
+	       n->style == b->style && n->text == b->text + b->length) {
+		b->length += n->length;
+		b->space = n->space;
+		b->width = UNKNOWN_WIDTH;
+		b->flags &= ~MEASURED;
+		b->next = n->next;
+		if (n->next != NULL)
+			n->next->prev = b;
+		else
+			b->parent->last = b;
+		/* n stays allocated until the box tree goes: others may
+		 * still point at it */
+	}
+}
+
 /**
  * Calculate minimum and maximum width of a line.
  *
@@ -669,6 +719,7 @@ layout_minmax_line(struct box *first,
 			bool no_wrap_box;
 			if (!b->text)
 				continue;
+			layout_text_box_rejoin(b);
 
 			no_wrap_box = (css_computed_white_space(b->style) ==
 					CSS_WHITE_SPACE_NOWRAP ||
@@ -733,7 +784,22 @@ layout_minmax_line(struct box *first,
 				/* If we care what the minimum width is,
 				 * calculate it.  (It's only needed if we're
 				 * shrinking-to-fit.) */
-				/* min = widest single word */
+				/* min = widest single word, or character
+				 * if words may be broken */
+				if (layout_text_break(b->style) >=
+						TEXT_BREAK_ANYWHERE) {
+					for (i = 0; i < b->length; i = j) {
+						j = utf8_next(b->text,
+							b->length, i);
+						font_func->width(&fstyle,
+							b->text + i, j - i,
+							&width);
+						if (min < width)
+							min = width;
+					}
+					*line_has_height = true;
+					continue;
+				}
 				i = 0;
 				do {
 					for (j = i; j != b->length &&
@@ -1029,6 +1095,9 @@ static void layout_flex_item_contribution(struct box *child,
 	if (w < 0)
 		w = 0;
 	*cmin = *cmax = w;
+	if ((child->object || (child->flags & REPLACE_DIM)) &&
+	    layout_replaced_is_compressible(child))
+		*cmin = 0;
 }
 
 
@@ -1278,6 +1347,12 @@ static void layout_minmax_block(
 					&content->unit_len_ctx, width, wunit));
 			using_max_border_box = border_box;
 			using_min_border_box = border_box;
+			/* <img width=1000> with max-width: 100% */
+			if ((block->object || (block->flags & REPLACE_DIM)) &&
+			    layout_replaced_is_compressible(block)) {
+				min = 0;
+				using_min_border_box = false;
+			}
 		}
 
 		min_type = css_computed_min_width(block->style, &value, &unit);
@@ -2710,6 +2785,55 @@ static void add_float_to_container(struct box *cont, struct box *b)
  * A new box is created and inserted into the box tree after split_box,
  * containing the text after new_length excluding the initial space character.
  */
+/**
+ * Find where to break text that may be broken inside words.
+ *
+ * \param avail  width the text has to fit in
+ * \param alone  nothing else is on the line, so something must be placed
+ * \param split  updated to the length to keep, 0 to put all on the next line
+ * \param w      updated to the width of that length
+ */
+static void
+layout_text_find_break(const struct gui_layout_table *font_func,
+		       const plot_font_style_t *fstyle,
+		       const struct box *b,
+		       enum text_break mode,
+		       int avail,
+		       bool alone,
+		       size_t *split,
+		       int *w)
+{
+	size_t fit = 0, s;
+	int actual;
+
+	if (avail > 0)
+		font_func->position(fstyle, b->text, b->length, avail,
+				&fit, &actual);
+	if (fit > b->length)
+		fit = b->length;
+
+	s = fit;
+	if (mode != TEXT_BREAK_ALL) {
+		/* a break at a space comes first */
+		if (s < b->length)
+			while (s > 0 && b->text[s] != ' ')
+				s--;
+		if (s == 0 && alone)
+			s = fit;
+	} else if (s > 1 && s < b->length && b->text[s] != ' ' &&
+		   b->text[s - 1] == ' ') {
+		/* the space goes with the break */
+		s--;
+	}
+	if (s == 0 && alone)
+		s = utf8_next(b->text, b->length, 0);
+
+	*split = s;
+	*w = b->width;
+	if (s != 0)
+		font_func->width(fstyle, b->text, s, w);
+}
+
 static bool
 layout_text_box_split(html_content *content,
 		      plot_font_style_t *fstyle,
@@ -3136,6 +3260,28 @@ static int layout_box_baseline(const css_unit_ctx *ctx, const struct box *b,
 	return LAYOUT_NO_BASELINE;
 }
 
+/* Whether white-space forbids every break in the line from this box on.
+ * Lines with floats keep the general path, which moves them down. */
+static bool layout_line_unbreakable(const struct box *first)
+{
+	const struct box *b;
+	uint8_t ws = css_computed_white_space(first->parent->parent->style);
+
+	if (ws != CSS_WHITE_SPACE_NOWRAP && ws != CSS_WHITE_SPACE_PRE)
+		return false;
+	for (b = first; b != NULL && b->type != BOX_BR; b = b->next) {
+		if (b->type == BOX_FLOAT_LEFT || b->type == BOX_FLOAT_RIGHT)
+			return false;
+		if (b->style == NULL || (b->type != BOX_TEXT &&
+				b->type != BOX_INLINE))
+			continue;
+		ws = css_computed_white_space(b->style);
+		if (ws != CSS_WHITE_SPACE_NOWRAP && ws != CSS_WHITE_SPACE_PRE)
+			return false;
+	}
+	return true;
+}
+
 /**
  * Align a line's text and inline-blocks on a common baseline.  Only lines
  * holding an inline-block (or inline-flex) with vertical-align: baseline
@@ -3326,6 +3472,7 @@ layout_line(struct box *first,
 	struct box *d;
 	struct box *br_box = 0;
 	bool move_y = false;
+	bool no_break;
 	bool place_below = false;
 	int space_before = 0, space_after = 0;
 	unsigned int inline_count = 0;
@@ -3371,6 +3518,8 @@ layout_line(struct box *first,
 		 * look better with no minimum line-height */
 		used_height = height = 0;
 
+	no_break = layout_line_unbreakable(first);
+
 	/* pass 1: find height of line assuming sides at top of line: loop
 	 * body executed at least once
 	 * keep in sync with the loop in layout_minmax_line() */
@@ -3378,7 +3527,8 @@ layout_line(struct box *first,
 	NSLOG(layout, DEBUG,  "x0 %i, x1 %i, x1 - x0 %i", x0, x1, x1 - x0);
 
 
-	for (x = 0, b = first; x <= x1 - x0 && b != 0; b = b->next) {
+	for (x = 0, b = first; (no_break || x <= x1 - x0) && b != 0;
+			b = b->next) {
 		int min_width, max_width, min_height, max_height;
 
 		assert(lh__box_is_inline_content(b));
@@ -3468,6 +3618,7 @@ layout_line(struct box *first,
 				space_after = 0;
 				continue;
 			}
+			layout_text_box_rejoin(b);
 
 			if (b->width == UNKNOWN_WIDTH) {
 				/** \todo handle errors */
@@ -3605,7 +3756,8 @@ layout_line(struct box *first,
 
 	NSLOG(layout, DEBUG,  "x0 %i, x1 %i, x1 - x0 %i", x0, x1, x1 - x0);
 
-	for (x = x_previous = 0, b = first; x <= x1 - x0 && b; b = b->next) {
+	for (x = x_previous = 0, b = first; (no_break || x <= x1 - x0) && b;
+			b = b->next) {
 
 		NSLOG(layout, DEBUG,  "pass 2: b %p, x %i", b, x);
 
@@ -3791,10 +3943,12 @@ layout_line(struct box *first,
 		}
 	}
 
-	if (x1 - x0 < x && split_box) {
+	if (x1 - x0 < x && split_box && !no_break) {
 		/* the last box went over the end */
 		size_t split = 0;
 		int w;
+		bool over;
+		bool exact = false; /* text exactly filling the line fits */
 		bool no_wrap = css_computed_white_space(
 				split_box->style) == CSS_WHITE_SPACE_NOWRAP ||
 				css_computed_white_space(
@@ -3810,10 +3964,22 @@ layout_line(struct box *first,
 		    !(split_box->flags & IFRAME) &&
 		    !split_box->gadget && split_box->text) {
 
+			enum text_break brk =
+					layout_text_break(split_box->style);
+
 			font_plot_style_from_css(&content->unit_len_ctx,
 					split_box->style, &fstyle);
 			/** \todo handle errors */
-			font_func->split(&fstyle,
+			exact = brk != TEXT_BREAK_NONE;
+			if (exact)
+				layout_text_find_break(font_func, &fstyle,
+						split_box, brk,
+						x1 - x0 - x - space_before,
+						!left && !right &&
+						inline_count - inline_opens <= 1,
+						&split, &w);
+			else
+				font_func->split(&fstyle,
 					 split_box->text,
 					 split_box->length,
 					 x1 - x0 - x - space_before,
@@ -3825,6 +3991,9 @@ layout_line(struct box *first,
 
 		if (split == 0)
 			w = split_box->width;
+
+		over = split == 0 || x1 - x0 < x + space_before + w ||
+			(!exact && x1 - x0 == x + space_before + w);
 
 
 		NSLOG(layout, DEBUG,
@@ -3839,7 +4008,7 @@ layout_line(struct box *first,
 		      right,
 		      inline_count);
 
-		if ((split == 0 || x1 - x0 <= x + space_before + w) &&
+		if (over &&
 				((!left && !right &&
 				inline_count - inline_opens <= 1) ||
 				split_box->type == BOX_INLINE_END)) {
@@ -3870,10 +4039,18 @@ layout_line(struct box *first,
 						b->margin[RIGHT];
 				b = b->next;
 			}
+			/* a forced break after it ends this line, it does not
+			 * make an empty one */
+			if (b != NULL && b->type == BOX_BR) {
+				b->x = x;
+				b->width = 0;
+				br_box = b;
+				b = b->next;
+			}
 
 			NSLOG(layout, DEBUG,  "forcing");
 
-		} else if ((split == 0 || x1 - x0 <= x + space_before + w) &&
+		} else if (over &&
 				inline_count - inline_opens <= 1) {
 			/* first word of first box doesn't fit, but a float is
 			 * taking some of the width so move below it */
@@ -3904,7 +4081,7 @@ layout_line(struct box *first,
 
 			NSLOG(layout, DEBUG,  "moving below float");
 
-		} else if (split == 0 || x1 - x0 <= x + space_before + w) {
+		} else if (over) {
 			/* first word of box doesn't fit so leave box for next
 			 * line */
 			b = split_box;
@@ -3938,11 +4115,18 @@ layout_line(struct box *first,
 	switch (css_computed_text_align(first->parent->parent->style)) {
 	case CSS_TEXT_ALIGN_RIGHT:
 	case CSS_TEXT_ALIGN_LIBCSS_RIGHT:
-		x0 = x1 - x;
+		/* a line too long for its box is start-aligned */
+		if (x < x1 - x0 || css_computed_direction(
+				first->parent->parent->style) ==
+				CSS_DIRECTION_RTL)
+			x0 = x1 - x;
 		break;
 	case CSS_TEXT_ALIGN_CENTER:
 	case CSS_TEXT_ALIGN_LIBCSS_CENTER:
-		x0 = (x0 + (x1 - x)) / 2;
+		if (x < x1 - x0 || css_computed_direction(
+				first->parent->parent->style) ==
+				CSS_DIRECTION_RTL)
+			x0 = (x0 + (x1 - x)) / 2;
 		break;
 	case CSS_TEXT_ALIGN_LEFT:
 	case CSS_TEXT_ALIGN_LIBCSS_LEFT:

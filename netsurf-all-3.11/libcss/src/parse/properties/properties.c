@@ -193,7 +193,10 @@ const css_prop_handler property_handlers[LAST_PROP + 1 - FIRST_PROP] =
 	css__parse_border_bottom_left_radius,
 	css__parse_background_size,
 	css__parse_box_shadow,
-	css__parse_transform_origin
+	css__parse_transform_origin,
+	css__parse_text_overflow,
+	css__parse_overflow_wrap,
+	css__parse_word_break
 };
 
 /** Mapping from property bytecode index to bytecode unit class mask. */

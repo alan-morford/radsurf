@@ -239,6 +239,24 @@ enum op_grid_raw {
 	GRID_RAW_SET			= 0x0080
 };
 
+enum op_text_overflow {
+	TEXT_OVERFLOW_CLIP	= 0x0000,
+	TEXT_OVERFLOW_ELLIPSIS	= 0x0001
+};
+
+enum op_overflow_wrap {
+	OVERFLOW_WRAP_NORMAL	= 0x0000,
+	OVERFLOW_WRAP_BREAK_WORD	= 0x0001,
+	OVERFLOW_WRAP_ANYWHERE	= 0x0002
+};
+
+enum op_word_break {
+	WORD_BREAK_NORMAL	= 0x0000,
+	WORD_BREAK_BREAK_ALL	= 0x0001,
+	WORD_BREAK_KEEP_ALL	= 0x0002,
+	WORD_BREAK_BREAK_WORD	= 0x0003
+};
+
 enum op_object_fit {
 	OBJECT_FIT_FILL			= 0x0000,
 	OBJECT_FIT_CONTAIN		= 0x0001,

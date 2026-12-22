@@ -62,6 +62,9 @@ style = {
     ('unicode_bidi', 2),
     ('visibility', 2),
     ('white_space', 3),
+    ('text_overflow', 2),
+    ('overflow_wrap', 2),
+    ('word_break', 3),
     # Style group, with additional value
     ('background_color', 2, 'color'),
     ('background_image', 1, 'string'),

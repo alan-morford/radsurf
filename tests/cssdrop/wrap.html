@@ -1,0 +1,20 @@
+<!doctype html><meta charset=utf-8><title>wrap</title><style>body{margin:8px;font:16px/20px sans-serif}div.t{width:200px;border:1px solid #888;margin:4px 0}.e{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#g{position:absolute;left:300px;top:8px;width:600px}</style>
+<div class=t id=a>Supercalifragilisticexpialidocious_and_more_letters</div>
+<div class=t id=b style="overflow-wrap:break-word">Supercalifragilisticexpialidocious_and_more_letters</div>
+<div class=t id=c style="word-wrap:break-word">Go to Supercalifragilisticexpialidocious_and_more now</div>
+<div class=t id=d style="word-break:break-all">Go to Supercalifragilisticexpialidocious_and_more now</div>
+<div class=t id=h style="word-break:break-all;white-space:nowrap">Supercalifragilisticexpialidocious_and_more</div>
+<div class="t e" id=e>The quick brown fox jumps over the lazy dog</div>
+<div class="t e" id=f>The quick <b>brown fox</b> jumps <i>over</i> the lazy dog</div>
+<div class="t e">Short text fits</div>
+<div class="t e" style="overflow:visible">The quick brown fox jumps over the lazy dog</div>
+<div class="t e" style="width:12px">Wide</div>
+<div class="t e" style="text-align:center">Centred but much too long for this box</div>
+<div style="display:flex;width:200px;border:1px solid red"><span class=e style="flex:1;min-width:0">Flex child that is far too long</span><b>END</b></div>
+<div id=g><span id=m1 style="display:inline-block;width:min-content;overflow-wrap:anywhere">abcdefghij</span>
+<table style="width:1px"><tr><td id=m2 style="overflow-wrap:break-word">abcdefghij</table><table style="width:1px"><tr><td id=m3 style="overflow-wrap:anywhere">abcdefghij</table>
+<div class=t id=r style="overflow-wrap:anywhere;width:60px">Supercalifragilistic word</div><div class=t id=u style="overflow-wrap:anywhere">日本語éééééééééééééééééééééééééééééééééééééé</div></div>
+<script>onload=function(){function L(i){return Math.round((document.getElementById(i).offsetHeight-2)/20)}function W(i){return document.getElementById(i).offsetWidth}
+var o=[];'abcdhefu'.split('').forEach(function(i){o.push(i+'='+L(i))});var r1=L('r');document.getElementById("r").style.width='500px';var r2=L('r');document.getElementById("r").style.width='60px';o.push('r='+r1+'/'+r2+'/'+L('r'),'m2='+W('m2'),'m3='+W('m3'),'m1='+W('m1'));
+var g=getComputedStyle(document.getElementById('e')),k=getComputedStyle(document.getElementById('c'));
+o.push(g.textOverflow,k.overflowWrap,getComputedStyle(document.getElementById("d")).wordBreak,CSS.supports('text-overflow','ellipsis'),CSS.supports('word-wrap','break-word'),CSS.supports('word-break','nonsense'));console.log('WRAP '+o.join(' '))};setTimeout(function(){document.getElementById("r").style.width="500px";setTimeout(function(){console.log("WRAP2 r500="+Math.round((document.getElementById("r").offsetHeight-2)/20))},1500)},500)</script>

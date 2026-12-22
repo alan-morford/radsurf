@@ -41,6 +41,7 @@
 #include "utils/log.h"
 #include "utils/messages.h"
 #include "utils/utils.h"
+#include "utils/utf8.h"
 #include "utils/nsoption.h"
 #include "utils/corestrings.h"
 #include "netsurf/content.h"
@@ -1928,6 +1929,71 @@ static bool html_redraw_text_decoration(struct box *box,
  * \return true iff successful and redraw should proceed
  */
 
+/**
+ * text-overflow: ellipsis.  If the box's line is too long for a container
+ * that hides the rest, how much of the box's text to draw.
+ *
+ * \param length    updated to the length of the text to draw
+ * \param ellipsis  updated to where the ellipsis goes, from the box's left
+ *                  edge, or -1 if this box is not the one it goes in
+ * \return true if the box is affected
+ */
+static bool html_redraw_ellipsis(struct box *box,
+		const plot_font_style_t *fstyle, size_t *length, int *ellipsis)
+{
+	const css_computed_style *style;
+	struct box *line = box->parent, *b;
+	int edge, end, dots, actual;
+	size_t fit = 0;
+
+	if (line == NULL || line->type != BOX_INLINE_CONTAINER ||
+	    line->parent == NULL || (style = line->parent->style) == NULL ||
+	    css_computed_text_overflow(style) != CSS_TEXT_OVERFLOW_ELLIPSIS ||
+	    css_computed_overflow_x(style) == CSS_OVERFLOW_VISIBLE ||
+	    css_computed_direction(style) == CSS_DIRECTION_RTL)
+		return false;
+
+	/* does the line go over the edge of the block?
+	 * (the line container is as wide as its content) */
+	edge = line->parent->width;
+	end = box->x + box->width;
+	for (b = box->next; end <= edge && b != NULL &&
+			!(b->flags & NEW_LINE) && b->type != BOX_BR;
+			b = b->next)
+		if (b->type != BOX_FLOAT_LEFT && b->type != BOX_FLOAT_RIGHT &&
+		    !(b->type == BOX_INLINE_BLOCK && b->style != NULL &&
+		      (css_computed_position(b->style) ==
+				CSS_POSITION_ABSOLUTE ||
+		       css_computed_position(b->style) ==
+				CSS_POSITION_FIXED)))
+			end = b->x + b->width;
+	if (end <= edge)
+		return false;
+
+	guit->layout->width(fstyle, "\xe2\x80\xa6", 3, &dots);
+	edge -= dots;
+	if (box->x + box->width + box->space <= edge)
+		return false;	/* it is further on */
+
+	*ellipsis = -1;
+	*length = 0;
+	if (box->x > edge && !(box->flags & NEW_LINE) && box->prev != NULL)
+		return true;	/* it was further back */
+
+	if (edge > box->x)
+		guit->layout->position(fstyle, box->text, box->length,
+				edge - box->x, &fit, &actual);
+	if (fit > box->length)
+		fit = box->length;
+	/* the line's first character is always shown */
+	if (fit == 0 && box->length > 0 &&
+	    (box->prev == NULL || (box->flags & NEW_LINE)))
+		fit = utf8_next(box->text, box->length, 0);
+	*length = fit;
+	guit->layout->width(fstyle, box->text, fit, ellipsis);
+	return true;
+}
+
 static bool html_redraw_text_box(const html_content *html, struct box *box,
 		int x, int y, const struct rect *clip, float scale,
 		colour current_background_color,
@@ -1936,6 +2002,8 @@ static bool html_redraw_text_box(const html_content *html, struct box *box,
 	bool excluded = (box->object != NULL);
 	plot_font_style_t fstyle;
 	css_color col = 0xff000000;
+	size_t length = box->length;
+	int space = box->space, ellipsis = -1;
 
 	/* color: transparent (or any fully transparent colour) draws nothing;
 	 * the plotters ignore alpha and would draw it opaque */
@@ -1953,10 +2021,21 @@ static bool html_redraw_text_box(const html_content *html, struct box *box,
 	font_plot_style_from_css(&html->unit_len_ctx, box->style, &fstyle);
 	fstyle.background = current_background_color;
 
+	if (html_redraw_ellipsis(box, &fstyle, &length, &ellipsis)) {
+		space = 0;
+		if (ellipsis >= 0 && !text_redraw("\xe2\x80\xa6", 3, 0, 0,
+				&fstyle, x + (int)(ellipsis * scale), y, clip,
+				box->height, scale, true,
+				(struct content *)html, html->sel, ctx))
+			return false;
+		if (length == 0)
+			return true;
+	}
+
 	if (!text_redraw(box->text,
-			 box->length,
+			 length,
 			 box->byte_offset,
-			 box->space,
+			 space,
 			 &fstyle,
 			 x, y,
 			 clip,

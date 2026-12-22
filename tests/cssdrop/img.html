@@ -1,0 +1,7 @@
+<!doctype html><title>i</title><style>body{margin:0;width:600px}img{max-width:100%;height:auto;display:block}.o{display:grid}.f{display:flex;gap:8px;overflow:hidden}.c{display:flex;flex-direction:column}</style>
+<div class=o id=a><div><img width=1000 height=100 src="regress/ph.png"></div></div>
+<div class=o id=b><div><a style="display:block"><img width=1000 height=100 src="regress/ph.png"></a></div></div>
+<div class=o id=c><div><div class=f><div><img width=1000 height=100 src="regress/ph.png"></div><div><img width=1000 height=100 src="regress/ph.png"></div></div></div></div>
+<div class=o id=d><div><div class=f><div class=c><a><img width=1000 height=100 src="regress/ph.png"></a></div><div class=c><a><img width=1000 height=100 src="regress/ph.png"></a></div></div></div></div>
+<div class=o id=e><div><img width=1000 height=100 src="missing.png"></div></div>
+<script>onload=function(){console.log('IMG '+'abcde'.split('').map(function(i){return i+'='+Math.round(document.getElementById(i).firstElementChild.getBoundingClientRect().width)}).join(' '))}</script>

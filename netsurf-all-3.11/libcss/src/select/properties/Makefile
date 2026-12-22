@@ -116,6 +116,9 @@ stroke_opacity.c \
 aspect_ratio.c \
 row_gap.c \
 object_fit.c \
+text_overflow.c \
+overflow_wrap.c \
+word_break.c \
 svg_paint.c \
 grid_raw.c \
 table_layout.c \

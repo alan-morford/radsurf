@@ -592,6 +592,9 @@ uint8_t css_computed_justify_items(
 		const css_computed_style *style, lwc_string **text);
 uint8_t css_computed_justify_self(
 		const css_computed_style *style, lwc_string **text);
+uint8_t css_computed_text_overflow(const css_computed_style *style);
+uint8_t css_computed_overflow_wrap(const css_computed_style *style);
+uint8_t css_computed_word_break(const css_computed_style *style);
 uint8_t css_computed_object_fit(
 		const css_computed_style *style);
 

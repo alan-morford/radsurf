@@ -6,9 +6,9 @@
  */
 
 
-#define ALIGN_CONTENT_INDEX 16
-#define ALIGN_CONTENT_SHIFT 11
-#define ALIGN_CONTENT_MASK 0x3800
+#define ALIGN_CONTENT_INDEX 13
+#define ALIGN_CONTENT_SHIFT 8
+#define ALIGN_CONTENT_MASK 0x700
 static inline uint8_t get_align_content_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[ALIGN_CONTENT_INDEX];
@@ -32,9 +32,9 @@ static inline uint8_t get_align_content(const css_computed_style *style)
 #undef ALIGN_CONTENT_SHIFT
 #undef ALIGN_CONTENT_MASK
 
-#define ALIGN_ITEMS_INDEX 16
-#define ALIGN_ITEMS_SHIFT 14
-#define ALIGN_ITEMS_MASK 0x1c000
+#define ALIGN_ITEMS_INDEX 13
+#define ALIGN_ITEMS_SHIFT 11
+#define ALIGN_ITEMS_MASK 0x3800
 static inline uint8_t get_align_items_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[ALIGN_ITEMS_INDEX];
@@ -58,9 +58,9 @@ static inline uint8_t get_align_items(const css_computed_style *style)
 #undef ALIGN_ITEMS_SHIFT
 #undef ALIGN_ITEMS_MASK
 
-#define ALIGN_SELF_INDEX 16
-#define ALIGN_SELF_SHIFT 17
-#define ALIGN_SELF_MASK 0xe0000
+#define ALIGN_SELF_INDEX 13
+#define ALIGN_SELF_SHIFT 14
+#define ALIGN_SELF_MASK 0x1c000
 static inline uint8_t get_align_self_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[ALIGN_SELF_INDEX];
@@ -85,8 +85,8 @@ static inline uint8_t get_align_self(const css_computed_style *style)
 #undef ALIGN_SELF_MASK
 
 #define ASPECT_RATIO_INDEX 17
-#define ASPECT_RATIO_SHIFT 22
-#define ASPECT_RATIO_MASK 0xc00000
+#define ASPECT_RATIO_SHIFT 16
+#define ASPECT_RATIO_MASK 0x30000
 static inline uint8_t get_aspect_ratio_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[ASPECT_RATIO_INDEX];
@@ -115,8 +115,8 @@ static inline uint8_t get_aspect_ratio(const css_computed_style *style,
 #undef ASPECT_RATIO_MASK
 
 #define BACKGROUND_ATTACHMENT_INDEX 17
-#define BACKGROUND_ATTACHMENT_SHIFT 24
-#define BACKGROUND_ATTACHMENT_MASK 0x3000000
+#define BACKGROUND_ATTACHMENT_SHIFT 18
+#define BACKGROUND_ATTACHMENT_MASK 0xc0000
 static inline uint8_t get_background_attachment_bits(const css_computed_style
 		*style)
 {
@@ -142,8 +142,8 @@ static inline uint8_t get_background_attachment(const css_computed_style *style)
 #undef BACKGROUND_ATTACHMENT_MASK
 
 #define BACKGROUND_COLOR_INDEX 17
-#define BACKGROUND_COLOR_SHIFT 26
-#define BACKGROUND_COLOR_MASK 0xc000000
+#define BACKGROUND_COLOR_SHIFT 20
+#define BACKGROUND_COLOR_MASK 0x300000
 static inline uint8_t get_background_color_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[BACKGROUND_COLOR_INDEX];
@@ -170,8 +170,8 @@ static inline uint8_t get_background_color(const css_computed_style *style,
 #undef BACKGROUND_COLOR_MASK
 
 #define BACKGROUND_IMAGE_INDEX 18
-#define BACKGROUND_IMAGE_SHIFT 29
-#define BACKGROUND_IMAGE_MASK 0x20000000
+#define BACKGROUND_IMAGE_SHIFT 22
+#define BACKGROUND_IMAGE_MASK 0x400000
 static inline uint8_t get_background_image_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[BACKGROUND_IMAGE_INDEX];
@@ -197,7 +197,7 @@ static inline uint8_t get_background_image(const css_computed_style *style,
 #undef BACKGROUND_IMAGE_SHIFT
 #undef BACKGROUND_IMAGE_MASK
 
-#define BACKGROUND_POSITION_INDEX 14
+#define BACKGROUND_POSITION_INDEX 15
 #define BACKGROUND_POSITION_SHIFT 10
 #define BACKGROUND_POSITION_MASK 0x1ffc00
 static inline uint8_t get_background_position_bits(const css_computed_style
@@ -232,9 +232,9 @@ static inline uint8_t get_background_position(const css_computed_style *style,
 #undef BACKGROUND_POSITION_SHIFT
 #undef BACKGROUND_POSITION_MASK
 
-#define BACKGROUND_REPEAT_INDEX 16
-#define BACKGROUND_REPEAT_SHIFT 20
-#define BACKGROUND_REPEAT_MASK 0x700000
+#define BACKGROUND_REPEAT_INDEX 13
+#define BACKGROUND_REPEAT_SHIFT 17
+#define BACKGROUND_REPEAT_MASK 0xe0000
 static inline uint8_t get_background_repeat_bits(const css_computed_style
 		*style)
 {
@@ -260,8 +260,8 @@ static inline uint8_t get_background_repeat(const css_computed_style *style)
 #undef BACKGROUND_REPEAT_MASK
 
 #define BORDER_BOTTOM_COLOR_INDEX 17
-#define BORDER_BOTTOM_COLOR_SHIFT 28
-#define BORDER_BOTTOM_COLOR_MASK 0x30000000
+#define BORDER_BOTTOM_COLOR_SHIFT 22
+#define BORDER_BOTTOM_COLOR_MASK 0xc00000
 static inline uint8_t get_border_bottom_color_bits(const css_computed_style
 		*style)
 {
@@ -288,7 +288,7 @@ static inline uint8_t get_border_bottom_color(const css_computed_style *style,
 #undef BORDER_BOTTOM_COLOR_SHIFT
 #undef BORDER_BOTTOM_COLOR_MASK
 
-#define BORDER_BOTTOM_STYLE_INDEX 15
+#define BORDER_BOTTOM_STYLE_INDEX 16
 #define BORDER_BOTTOM_STYLE_SHIFT 28
 #define BORDER_BOTTOM_STYLE_MASK 0xf0000000
 static inline uint8_t get_border_bottom_style_bits(const css_computed_style
@@ -348,8 +348,8 @@ static inline uint8_t get_border_bottom_width(const css_computed_style *style,
 #undef BORDER_BOTTOM_WIDTH_MASK
 
 #define BORDER_COLLAPSE_INDEX 17
-#define BORDER_COLLAPSE_SHIFT 30
-#define BORDER_COLLAPSE_MASK 0xc0000000
+#define BORDER_COLLAPSE_SHIFT 24
+#define BORDER_COLLAPSE_MASK 0x3000000
 static inline uint8_t get_border_collapse_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[BORDER_COLLAPSE_INDEX];
@@ -373,9 +373,9 @@ static inline uint8_t get_border_collapse(const css_computed_style *style)
 #undef BORDER_COLLAPSE_SHIFT
 #undef BORDER_COLLAPSE_MASK
 
-#define BORDER_LEFT_COLOR_INDEX 13
-#define BORDER_LEFT_COLOR_SHIFT 0
-#define BORDER_LEFT_COLOR_MASK 0x3
+#define BORDER_LEFT_COLOR_INDEX 17
+#define BORDER_LEFT_COLOR_SHIFT 26
+#define BORDER_LEFT_COLOR_MASK 0xc000000
 static inline uint8_t get_border_left_color_bits(const css_computed_style
 		*style)
 {
@@ -461,9 +461,9 @@ static inline uint8_t get_border_left_width(const css_computed_style *style,
 #undef BORDER_LEFT_WIDTH_SHIFT
 #undef BORDER_LEFT_WIDTH_MASK
 
-#define BORDER_RIGHT_COLOR_INDEX 13
-#define BORDER_RIGHT_COLOR_SHIFT 2
-#define BORDER_RIGHT_COLOR_MASK 0xc
+#define BORDER_RIGHT_COLOR_INDEX 17
+#define BORDER_RIGHT_COLOR_SHIFT 28
+#define BORDER_RIGHT_COLOR_MASK 0x30000000
 static inline uint8_t get_border_right_color_bits(const css_computed_style
 		*style)
 {
@@ -549,7 +549,7 @@ static inline uint8_t get_border_right_width(const css_computed_style *style,
 #undef BORDER_RIGHT_WIDTH_SHIFT
 #undef BORDER_RIGHT_WIDTH_MASK
 
-#define BORDER_SPACING_INDEX 14
+#define BORDER_SPACING_INDEX 15
 #define BORDER_SPACING_SHIFT 21
 #define BORDER_SPACING_MASK 0xffe00000
 static inline uint8_t get_border_spacing_bits(const css_computed_style *style)
@@ -583,9 +583,9 @@ static inline uint8_t get_border_spacing(const css_computed_style *style,
 #undef BORDER_SPACING_SHIFT
 #undef BORDER_SPACING_MASK
 
-#define BORDER_TOP_COLOR_INDEX 13
-#define BORDER_TOP_COLOR_SHIFT 4
-#define BORDER_TOP_COLOR_MASK 0x30
+#define BORDER_TOP_COLOR_INDEX 17
+#define BORDER_TOP_COLOR_SHIFT 30
+#define BORDER_TOP_COLOR_MASK 0xc0000000
 static inline uint8_t get_border_top_color_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[BORDER_TOP_COLOR_INDEX];
@@ -699,9 +699,9 @@ static inline uint8_t get_bottom(const css_computed_style *style, css_fixed
 #undef BOTTOM_SHIFT
 #undef BOTTOM_MASK
 
-#define BOX_SIZING_INDEX 13
-#define BOX_SIZING_SHIFT 6
-#define BOX_SIZING_MASK 0xc0
+#define BOX_SIZING_INDEX 14
+#define BOX_SIZING_SHIFT 0
+#define BOX_SIZING_MASK 0x3
 static inline uint8_t get_box_sizing_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[BOX_SIZING_INDEX];
@@ -803,9 +803,9 @@ static inline uint8_t get_break_inside(const css_computed_style *style)
 #undef BREAK_INSIDE_SHIFT
 #undef BREAK_INSIDE_MASK
 
-#define CAPTION_SIDE_INDEX 13
-#define CAPTION_SIDE_SHIFT 8
-#define CAPTION_SIDE_MASK 0x300
+#define CAPTION_SIDE_INDEX 14
+#define CAPTION_SIDE_SHIFT 2
+#define CAPTION_SIDE_MASK 0xc
 static inline uint8_t get_caption_side_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[CAPTION_SIDE_INDEX];
@@ -829,9 +829,9 @@ static inline uint8_t get_caption_side(const css_computed_style *style)
 #undef CAPTION_SIDE_SHIFT
 #undef CAPTION_SIDE_MASK
 
-#define CLEAR_INDEX 16
-#define CLEAR_SHIFT 23
-#define CLEAR_MASK 0x3800000
+#define CLEAR_INDEX 13
+#define CLEAR_SHIFT 20
+#define CLEAR_MASK 0x700000
 static inline uint8_t get_clear_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[CLEAR_INDEX];
@@ -908,8 +908,8 @@ static inline uint8_t get_clip(
 #undef CLIP_MASK
 
 #define COLOR_INDEX 18
-#define COLOR_SHIFT 30
-#define COLOR_MASK 0x40000000
+#define COLOR_SHIFT 23
+#define COLOR_MASK 0x800000
 static inline uint8_t get_color_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[COLOR_INDEX];
@@ -935,9 +935,9 @@ static inline uint8_t get_color(const css_computed_style *style, css_color
 #undef COLOR_SHIFT
 #undef COLOR_MASK
 
-#define COLUMN_COUNT_INDEX 13
-#define COLUMN_COUNT_SHIFT 10
-#define COLUMN_COUNT_MASK 0xc00
+#define COLUMN_COUNT_INDEX 14
+#define COLUMN_COUNT_SHIFT 4
+#define COLUMN_COUNT_MASK 0x30
 static inline uint8_t get_column_count_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[COLUMN_COUNT_INDEX];
@@ -963,9 +963,9 @@ static inline uint8_t get_column_count(const css_computed_style *style, int32_t
 #undef COLUMN_COUNT_SHIFT
 #undef COLUMN_COUNT_MASK
 
-#define COLUMN_FILL_INDEX 13
-#define COLUMN_FILL_SHIFT 12
-#define COLUMN_FILL_MASK 0x3000
+#define COLUMN_FILL_INDEX 14
+#define COLUMN_FILL_SHIFT 6
+#define COLUMN_FILL_MASK 0xc0
 static inline uint8_t get_column_fill_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[COLUMN_FILL_INDEX];
@@ -1020,9 +1020,9 @@ static inline uint8_t get_column_gap(const css_computed_style *style, css_fixed
 #undef COLUMN_GAP_SHIFT
 #undef COLUMN_GAP_MASK
 
-#define COLUMN_RULE_COLOR_INDEX 13
-#define COLUMN_RULE_COLOR_SHIFT 14
-#define COLUMN_RULE_COLOR_MASK 0xc000
+#define COLUMN_RULE_COLOR_INDEX 14
+#define COLUMN_RULE_COLOR_SHIFT 8
+#define COLUMN_RULE_COLOR_MASK 0x300
 static inline uint8_t get_column_rule_color_bits(const css_computed_style
 		*style)
 {
@@ -1108,9 +1108,9 @@ static inline uint8_t get_column_rule_width(const css_computed_style *style,
 #undef COLUMN_RULE_WIDTH_SHIFT
 #undef COLUMN_RULE_WIDTH_MASK
 
-#define COLUMN_SPAN_INDEX 13
-#define COLUMN_SPAN_SHIFT 16
-#define COLUMN_SPAN_MASK 0x30000
+#define COLUMN_SPAN_INDEX 14
+#define COLUMN_SPAN_SHIFT 10
+#define COLUMN_SPAN_MASK 0xc00
 static inline uint8_t get_column_span_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[COLUMN_SPAN_INDEX];
@@ -1165,9 +1165,9 @@ static inline uint8_t get_column_width(const css_computed_style *style,
 #undef COLUMN_WIDTH_SHIFT
 #undef COLUMN_WIDTH_MASK
 
-#define CONTENT_INDEX 13
-#define CONTENT_SHIFT 18
-#define CONTENT_MASK 0xc0000
+#define CONTENT_INDEX 14
+#define CONTENT_SHIFT 12
+#define CONTENT_MASK 0x3000
 static inline uint8_t get_content_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[CONTENT_INDEX];
@@ -1196,8 +1196,8 @@ static inline uint8_t get_content(const css_computed_style *style, const
 #undef CONTENT_MASK
 
 #define COUNTER_INCREMENT_INDEX 18
-#define COUNTER_INCREMENT_SHIFT 31
-#define COUNTER_INCREMENT_MASK 0x80000000
+#define COUNTER_INCREMENT_SHIFT 24
+#define COUNTER_INCREMENT_MASK 0x1000000
 static inline uint8_t get_counter_increment_bits(const css_computed_style
 		*style)
 {
@@ -1224,9 +1224,9 @@ static inline uint8_t get_counter_increment(const css_computed_style *style,
 #undef COUNTER_INCREMENT_SHIFT
 #undef COUNTER_INCREMENT_MASK
 
-#define COUNTER_RESET_INDEX 17
-#define COUNTER_RESET_SHIFT 0
-#define COUNTER_RESET_MASK 0x1
+#define COUNTER_RESET_INDEX 18
+#define COUNTER_RESET_SHIFT 25
+#define COUNTER_RESET_MASK 0x2000000
 static inline uint8_t get_counter_reset_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[COUNTER_RESET_INDEX];
@@ -1280,9 +1280,9 @@ static inline uint8_t get_cursor(const css_computed_style *style, lwc_string
 #undef CURSOR_SHIFT
 #undef CURSOR_MASK
 
-#define DIRECTION_INDEX 13
-#define DIRECTION_SHIFT 20
-#define DIRECTION_MASK 0x300000
+#define DIRECTION_INDEX 14
+#define DIRECTION_SHIFT 14
+#define DIRECTION_MASK 0xc000
 static inline uint8_t get_direction_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[DIRECTION_INDEX];
@@ -1332,9 +1332,9 @@ static inline uint8_t get_display(const css_computed_style *style)
 #undef DISPLAY_SHIFT
 #undef DISPLAY_MASK
 
-#define EMPTY_CELLS_INDEX 13
-#define EMPTY_CELLS_SHIFT 22
-#define EMPTY_CELLS_MASK 0xc00000
+#define EMPTY_CELLS_INDEX 14
+#define EMPTY_CELLS_SHIFT 16
+#define EMPTY_CELLS_MASK 0x30000
 static inline uint8_t get_empty_cells_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[EMPTY_CELLS_INDEX];
@@ -1358,9 +1358,9 @@ static inline uint8_t get_empty_cells(const css_computed_style *style)
 #undef EMPTY_CELLS_SHIFT
 #undef EMPTY_CELLS_MASK
 
-#define FILL_INDEX 13
-#define FILL_SHIFT 24
-#define FILL_MASK 0x3000000
+#define FILL_INDEX 14
+#define FILL_SHIFT 18
+#define FILL_MASK 0xc0000
 static inline uint8_t get_fill_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[FILL_INDEX];
@@ -1386,9 +1386,9 @@ static inline uint8_t get_fill(const css_computed_style *style, css_color
 #undef FILL_SHIFT
 #undef FILL_MASK
 
-#define FILL_OPACITY_INDEX 17
-#define FILL_OPACITY_SHIFT 1
-#define FILL_OPACITY_MASK 0x2
+#define FILL_OPACITY_INDEX 18
+#define FILL_OPACITY_SHIFT 26
+#define FILL_OPACITY_MASK 0x4000000
 static inline uint8_t get_fill_opacity_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[FILL_OPACITY_INDEX];
@@ -1447,9 +1447,9 @@ static inline uint8_t get_flex_basis(const css_computed_style *style, css_fixed
 #undef FLEX_BASIS_SHIFT
 #undef FLEX_BASIS_MASK
 
-#define FLEX_DIRECTION_INDEX 16
-#define FLEX_DIRECTION_SHIFT 26
-#define FLEX_DIRECTION_MASK 0x1c000000
+#define FLEX_DIRECTION_INDEX 13
+#define FLEX_DIRECTION_SHIFT 23
+#define FLEX_DIRECTION_MASK 0x3800000
 static inline uint8_t get_flex_direction_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[FLEX_DIRECTION_INDEX];
@@ -1473,9 +1473,9 @@ static inline uint8_t get_flex_direction(const css_computed_style *style)
 #undef FLEX_DIRECTION_SHIFT
 #undef FLEX_DIRECTION_MASK
 
-#define FLEX_GROW_INDEX 17
-#define FLEX_GROW_SHIFT 2
-#define FLEX_GROW_MASK 0x4
+#define FLEX_GROW_INDEX 18
+#define FLEX_GROW_SHIFT 27
+#define FLEX_GROW_MASK 0x8000000
 static inline uint8_t get_flex_grow_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[FLEX_GROW_INDEX];
@@ -1503,9 +1503,9 @@ static inline uint8_t get_flex_grow(const css_computed_style *style, css_fixed
 #undef FLEX_GROW_SHIFT
 #undef FLEX_GROW_MASK
 
-#define FLEX_SHRINK_INDEX 17
-#define FLEX_SHRINK_SHIFT 3
-#define FLEX_SHRINK_MASK 0x8
+#define FLEX_SHRINK_INDEX 18
+#define FLEX_SHRINK_SHIFT 28
+#define FLEX_SHRINK_MASK 0x10000000
 static inline uint8_t get_flex_shrink_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[FLEX_SHRINK_INDEX];
@@ -1533,9 +1533,9 @@ static inline uint8_t get_flex_shrink(const css_computed_style *style,
 #undef FLEX_SHRINK_SHIFT
 #undef FLEX_SHRINK_MASK
 
-#define FLEX_WRAP_INDEX 13
-#define FLEX_WRAP_SHIFT 26
-#define FLEX_WRAP_MASK 0xc000000
+#define FLEX_WRAP_INDEX 14
+#define FLEX_WRAP_SHIFT 20
+#define FLEX_WRAP_MASK 0x300000
 static inline uint8_t get_flex_wrap_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[FLEX_WRAP_INDEX];
@@ -1559,9 +1559,9 @@ static inline uint8_t get_flex_wrap(const css_computed_style *style)
 #undef FLEX_WRAP_SHIFT
 #undef FLEX_WRAP_MASK
 
-#define FLOAT_INDEX 13
-#define FLOAT_SHIFT 28
-#define FLOAT_MASK 0x30000000
+#define FLOAT_INDEX 14
+#define FLOAT_SHIFT 22
+#define FLOAT_MASK 0xc00000
 static inline uint8_t get_float_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[FLOAT_INDEX];
@@ -1585,9 +1585,9 @@ static inline uint8_t get_float(const css_computed_style *style)
 #undef FLOAT_SHIFT
 #undef FLOAT_MASK
 
-#define FONT_FAMILY_INDEX 16
-#define FONT_FAMILY_SHIFT 29
-#define FONT_FAMILY_MASK 0xe0000000
+#define FONT_FAMILY_INDEX 13
+#define FONT_FAMILY_SHIFT 26
+#define FONT_FAMILY_MASK 0x1c000000
 static inline uint8_t get_font_family_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[FONT_FAMILY_INDEX];
@@ -1644,9 +1644,9 @@ static inline uint8_t get_font_size(const css_computed_style *style, css_fixed
 #undef FONT_SIZE_SHIFT
 #undef FONT_SIZE_MASK
 
-#define FONT_STYLE_INDEX 13
-#define FONT_STYLE_SHIFT 30
-#define FONT_STYLE_MASK 0xc0000000
+#define FONT_STYLE_INDEX 14
+#define FONT_STYLE_SHIFT 24
+#define FONT_STYLE_MASK 0x3000000
 static inline uint8_t get_font_style_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[FONT_STYLE_INDEX];
@@ -1670,9 +1670,9 @@ static inline uint8_t get_font_style(const css_computed_style *style)
 #undef FONT_STYLE_SHIFT
 #undef FONT_STYLE_MASK
 
-#define FONT_VARIANT_INDEX 16
-#define FONT_VARIANT_SHIFT 1
-#define FONT_VARIANT_MASK 0x6
+#define FONT_VARIANT_INDEX 14
+#define FONT_VARIANT_SHIFT 26
+#define FONT_VARIANT_MASK 0xc000000
 static inline uint8_t get_font_variant_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[FONT_VARIANT_INDEX];
@@ -1722,9 +1722,9 @@ static inline uint8_t get_font_weight(const css_computed_style *style)
 #undef FONT_WEIGHT_SHIFT
 #undef FONT_WEIGHT_MASK
 
-#define GRID_AUTO_COLUMNS_INDEX 17
-#define GRID_AUTO_COLUMNS_SHIFT 4
-#define GRID_AUTO_COLUMNS_MASK 0x10
+#define GRID_AUTO_COLUMNS_INDEX 18
+#define GRID_AUTO_COLUMNS_SHIFT 29
+#define GRID_AUTO_COLUMNS_MASK 0x20000000
 static inline uint8_t get_grid_auto_columns_bits(const css_computed_style
 		*style)
 {
@@ -1751,9 +1751,9 @@ static inline uint8_t get_grid_auto_columns(const css_computed_style *style,
 #undef GRID_AUTO_COLUMNS_SHIFT
 #undef GRID_AUTO_COLUMNS_MASK
 
-#define GRID_AUTO_FLOW_INDEX 17
-#define GRID_AUTO_FLOW_SHIFT 5
-#define GRID_AUTO_FLOW_MASK 0x20
+#define GRID_AUTO_FLOW_INDEX 18
+#define GRID_AUTO_FLOW_SHIFT 30
+#define GRID_AUTO_FLOW_MASK 0x40000000
 static inline uint8_t get_grid_auto_flow_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[GRID_AUTO_FLOW_INDEX];
@@ -1779,9 +1779,9 @@ static inline uint8_t get_grid_auto_flow(const css_computed_style *style,
 #undef GRID_AUTO_FLOW_SHIFT
 #undef GRID_AUTO_FLOW_MASK
 
-#define GRID_AUTO_ROWS_INDEX 17
-#define GRID_AUTO_ROWS_SHIFT 6
-#define GRID_AUTO_ROWS_MASK 0x40
+#define GRID_AUTO_ROWS_INDEX 18
+#define GRID_AUTO_ROWS_SHIFT 31
+#define GRID_AUTO_ROWS_MASK 0x80000000
 static inline uint8_t get_grid_auto_rows_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[GRID_AUTO_ROWS_INDEX];
@@ -1808,8 +1808,8 @@ static inline uint8_t get_grid_auto_rows(const css_computed_style *style,
 #undef GRID_AUTO_ROWS_MASK
 
 #define GRID_COLUMN_END_INDEX 17
-#define GRID_COLUMN_END_SHIFT 7
-#define GRID_COLUMN_END_MASK 0x80
+#define GRID_COLUMN_END_SHIFT 0
+#define GRID_COLUMN_END_MASK 0x1
 static inline uint8_t get_grid_column_end_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[GRID_COLUMN_END_INDEX];
@@ -1836,8 +1836,8 @@ static inline uint8_t get_grid_column_end(const css_computed_style *style,
 #undef GRID_COLUMN_END_MASK
 
 #define GRID_COLUMN_START_INDEX 17
-#define GRID_COLUMN_START_SHIFT 8
-#define GRID_COLUMN_START_MASK 0x100
+#define GRID_COLUMN_START_SHIFT 1
+#define GRID_COLUMN_START_MASK 0x2
 static inline uint8_t get_grid_column_start_bits(const css_computed_style
 		*style)
 {
@@ -1865,8 +1865,8 @@ static inline uint8_t get_grid_column_start(const css_computed_style *style,
 #undef GRID_COLUMN_START_MASK
 
 #define GRID_ROW_END_INDEX 17
-#define GRID_ROW_END_SHIFT 9
-#define GRID_ROW_END_MASK 0x200
+#define GRID_ROW_END_SHIFT 2
+#define GRID_ROW_END_MASK 0x4
 static inline uint8_t get_grid_row_end_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[GRID_ROW_END_INDEX];
@@ -1893,8 +1893,8 @@ static inline uint8_t get_grid_row_end(const css_computed_style *style,
 #undef GRID_ROW_END_MASK
 
 #define GRID_ROW_START_INDEX 17
-#define GRID_ROW_START_SHIFT 10
-#define GRID_ROW_START_MASK 0x400
+#define GRID_ROW_START_SHIFT 3
+#define GRID_ROW_START_MASK 0x8
 static inline uint8_t get_grid_row_start_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[GRID_ROW_START_INDEX];
@@ -1921,8 +1921,8 @@ static inline uint8_t get_grid_row_start(const css_computed_style *style,
 #undef GRID_ROW_START_MASK
 
 #define GRID_TEMPLATE_AREAS_INDEX 17
-#define GRID_TEMPLATE_AREAS_SHIFT 11
-#define GRID_TEMPLATE_AREAS_MASK 0x800
+#define GRID_TEMPLATE_AREAS_SHIFT 4
+#define GRID_TEMPLATE_AREAS_MASK 0x10
 static inline uint8_t get_grid_template_areas_bits(const css_computed_style
 		*style)
 {
@@ -1950,8 +1950,8 @@ static inline uint8_t get_grid_template_areas(const css_computed_style *style,
 #undef GRID_TEMPLATE_AREAS_MASK
 
 #define GRID_TEMPLATE_COLUMNS_INDEX 17
-#define GRID_TEMPLATE_COLUMNS_SHIFT 12
-#define GRID_TEMPLATE_COLUMNS_MASK 0x1000
+#define GRID_TEMPLATE_COLUMNS_SHIFT 5
+#define GRID_TEMPLATE_COLUMNS_MASK 0x20
 static inline uint8_t get_grid_template_columns_bits(const css_computed_style
 		*style)
 {
@@ -1979,8 +1979,8 @@ static inline uint8_t get_grid_template_columns(const css_computed_style
 #undef GRID_TEMPLATE_COLUMNS_MASK
 
 #define GRID_TEMPLATE_ROWS_INDEX 17
-#define GRID_TEMPLATE_ROWS_SHIFT 13
-#define GRID_TEMPLATE_ROWS_MASK 0x2000
+#define GRID_TEMPLATE_ROWS_SHIFT 6
+#define GRID_TEMPLATE_ROWS_MASK 0x40
 static inline uint8_t get_grid_template_rows_bits(const css_computed_style
 		*style)
 {
@@ -2038,9 +2038,9 @@ static inline uint8_t get_height(const css_computed_style *style, css_fixed
 #undef HEIGHT_SHIFT
 #undef HEIGHT_MASK
 
-#define JUSTIFY_CONTENT_INDEX 15
-#define JUSTIFY_CONTENT_SHIFT 1
-#define JUSTIFY_CONTENT_MASK 0xe
+#define JUSTIFY_CONTENT_INDEX 13
+#define JUSTIFY_CONTENT_SHIFT 29
+#define JUSTIFY_CONTENT_MASK 0xe0000000
 static inline uint8_t get_justify_content_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[JUSTIFY_CONTENT_INDEX];
@@ -2065,8 +2065,8 @@ static inline uint8_t get_justify_content(const css_computed_style *style)
 #undef JUSTIFY_CONTENT_MASK
 
 #define JUSTIFY_ITEMS_INDEX 17
-#define JUSTIFY_ITEMS_SHIFT 14
-#define JUSTIFY_ITEMS_MASK 0x4000
+#define JUSTIFY_ITEMS_SHIFT 7
+#define JUSTIFY_ITEMS_MASK 0x80
 static inline uint8_t get_justify_items_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[JUSTIFY_ITEMS_INDEX];
@@ -2093,8 +2093,8 @@ static inline uint8_t get_justify_items(const css_computed_style *style,
 #undef JUSTIFY_ITEMS_MASK
 
 #define JUSTIFY_SELF_INDEX 17
-#define JUSTIFY_SELF_SHIFT 15
-#define JUSTIFY_SELF_MASK 0x8000
+#define JUSTIFY_SELF_SHIFT 8
+#define JUSTIFY_SELF_MASK 0x100
 static inline uint8_t get_justify_self_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[JUSTIFY_SELF_INDEX];
@@ -2219,8 +2219,8 @@ static inline uint8_t get_line_height(
 #undef LINE_HEIGHT_MASK
 
 #define LIST_STYLE_IMAGE_INDEX 17
-#define LIST_STYLE_IMAGE_SHIFT 16
-#define LIST_STYLE_IMAGE_MASK 0x10000
+#define LIST_STYLE_IMAGE_SHIFT 9
+#define LIST_STYLE_IMAGE_MASK 0x200
 static inline uint8_t get_list_style_image_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[LIST_STYLE_IMAGE_INDEX];
@@ -2246,9 +2246,9 @@ static inline uint8_t get_list_style_image(const css_computed_style *style,
 #undef LIST_STYLE_IMAGE_SHIFT
 #undef LIST_STYLE_IMAGE_MASK
 
-#define LIST_STYLE_POSITION_INDEX 16
-#define LIST_STYLE_POSITION_SHIFT 3
-#define LIST_STYLE_POSITION_MASK 0x18
+#define LIST_STYLE_POSITION_INDEX 14
+#define LIST_STYLE_POSITION_SHIFT 28
+#define LIST_STYLE_POSITION_MASK 0x30000000
 static inline uint8_t get_list_style_position_bits(const css_computed_style
 		*style)
 {
@@ -2610,8 +2610,8 @@ static inline uint8_t get_ns_bg_size_w(const css_computed_style *style,
 #undef NS_BG_SIZE_W_MASK
 
 #define NS_GRADIENT_INDEX 17
-#define NS_GRADIENT_SHIFT 17
-#define NS_GRADIENT_MASK 0x20000
+#define NS_GRADIENT_SHIFT 10
+#define NS_GRADIENT_MASK 0x400
 static inline uint8_t get_ns_gradient_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[NS_GRADIENT_INDEX];
@@ -2793,8 +2793,8 @@ static inline uint8_t get_ns_rotate(const css_computed_style *style, css_fixed
 #undef NS_ROTATE_MASK
 
 #define NS_SHADOW_INDEX 17
-#define NS_SHADOW_SHIFT 18
-#define NS_SHADOW_MASK 0x40000
+#define NS_SHADOW_SHIFT 11
+#define NS_SHADOW_MASK 0x800
 static inline uint8_t get_ns_shadow_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[NS_SHADOW_INDEX];
@@ -3037,9 +3037,9 @@ static inline uint8_t get_ns_tskew(const css_computed_style *style, css_fixed
 #undef NS_TSKEW_SHIFT
 #undef NS_TSKEW_MASK
 
-#define OBJECT_FIT_INDEX 15
-#define OBJECT_FIT_SHIFT 4
-#define OBJECT_FIT_MASK 0x70
+#define OBJECT_FIT_INDEX 16
+#define OBJECT_FIT_SHIFT 1
+#define OBJECT_FIT_MASK 0xe
 static inline uint8_t get_object_fit_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[OBJECT_FIT_INDEX];
@@ -3064,8 +3064,8 @@ static inline uint8_t get_object_fit(const css_computed_style *style)
 #undef OBJECT_FIT_MASK
 
 #define OPACITY_INDEX 17
-#define OPACITY_SHIFT 19
-#define OPACITY_MASK 0x80000
+#define OPACITY_SHIFT 12
+#define OPACITY_MASK 0x1000
 static inline uint8_t get_opacity_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[OPACITY_INDEX];
@@ -3094,8 +3094,8 @@ static inline uint8_t get_opacity(const css_computed_style *style, css_fixed
 #undef OPACITY_MASK
 
 #define ORDER_INDEX 17
-#define ORDER_SHIFT 20
-#define ORDER_MASK 0x100000
+#define ORDER_SHIFT 13
+#define ORDER_MASK 0x2000
 static inline uint8_t get_order_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[ORDER_INDEX];
@@ -3124,8 +3124,8 @@ static inline uint8_t get_order(const css_computed_style *style, int32_t
 #undef ORDER_MASK
 
 #define ORPHANS_INDEX 17
-#define ORPHANS_SHIFT 21
-#define ORPHANS_MASK 0x200000
+#define ORPHANS_SHIFT 14
+#define ORPHANS_MASK 0x4000
 static inline uint8_t get_orphans_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[ORPHANS_INDEX];
@@ -3151,9 +3151,9 @@ static inline uint8_t get_orphans(const css_computed_style *style, int32_t
 #undef ORPHANS_SHIFT
 #undef ORPHANS_MASK
 
-#define OUTLINE_COLOR_INDEX 16
-#define OUTLINE_COLOR_SHIFT 5
-#define OUTLINE_COLOR_MASK 0x60
+#define OUTLINE_COLOR_INDEX 14
+#define OUTLINE_COLOR_SHIFT 30
+#define OUTLINE_COLOR_MASK 0xc0000000
 static inline uint8_t get_outline_color_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[OUTLINE_COLOR_INDEX];
@@ -3238,9 +3238,35 @@ static inline uint8_t get_outline_width(const css_computed_style *style,
 #undef OUTLINE_WIDTH_SHIFT
 #undef OUTLINE_WIDTH_MASK
 
-#define OVERFLOW_X_INDEX 15
-#define OVERFLOW_X_SHIFT 7
-#define OVERFLOW_X_MASK 0x380
+#define OVERFLOW_WRAP_INDEX 13
+#define OVERFLOW_WRAP_SHIFT 0
+#define OVERFLOW_WRAP_MASK 0x3
+static inline uint8_t get_overflow_wrap_bits(const css_computed_style *style)
+{
+	uint32_t bits = style->i.bits[OVERFLOW_WRAP_INDEX];
+	bits &= OVERFLOW_WRAP_MASK;
+	bits >>= OVERFLOW_WRAP_SHIFT;
+	
+	/* 2bits: tt : type */
+	return (bits & 0x3);
+}
+static inline uint8_t get_overflow_wrap(const css_computed_style *style)
+{
+	uint32_t bits = style->i.bits[OVERFLOW_WRAP_INDEX];
+	bits &= OVERFLOW_WRAP_MASK;
+	bits >>= OVERFLOW_WRAP_SHIFT;
+	
+	/* 2bits: tt : type */
+	
+	return (bits & 0x3);
+}
+#undef OVERFLOW_WRAP_INDEX
+#undef OVERFLOW_WRAP_SHIFT
+#undef OVERFLOW_WRAP_MASK
+
+#define OVERFLOW_X_INDEX 16
+#define OVERFLOW_X_SHIFT 4
+#define OVERFLOW_X_MASK 0x70
 static inline uint8_t get_overflow_x_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[OVERFLOW_X_INDEX];
@@ -3264,9 +3290,9 @@ static inline uint8_t get_overflow_x(const css_computed_style *style)
 #undef OVERFLOW_X_SHIFT
 #undef OVERFLOW_X_MASK
 
-#define OVERFLOW_Y_INDEX 15
-#define OVERFLOW_Y_SHIFT 10
-#define OVERFLOW_Y_MASK 0x1c00
+#define OVERFLOW_Y_INDEX 16
+#define OVERFLOW_Y_SHIFT 7
+#define OVERFLOW_Y_MASK 0x380
 static inline uint8_t get_overflow_y_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[OVERFLOW_Y_INDEX];
@@ -3414,9 +3440,9 @@ static inline uint8_t get_padding_top(const css_computed_style *style,
 #undef PADDING_TOP_SHIFT
 #undef PADDING_TOP_MASK
 
-#define PAGE_BREAK_AFTER_INDEX 15
-#define PAGE_BREAK_AFTER_SHIFT 13
-#define PAGE_BREAK_AFTER_MASK 0xe000
+#define PAGE_BREAK_AFTER_INDEX 16
+#define PAGE_BREAK_AFTER_SHIFT 10
+#define PAGE_BREAK_AFTER_MASK 0x1c00
 static inline uint8_t get_page_break_after_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[PAGE_BREAK_AFTER_INDEX];
@@ -3440,9 +3466,9 @@ static inline uint8_t get_page_break_after(const css_computed_style *style)
 #undef PAGE_BREAK_AFTER_SHIFT
 #undef PAGE_BREAK_AFTER_MASK
 
-#define PAGE_BREAK_BEFORE_INDEX 15
-#define PAGE_BREAK_BEFORE_SHIFT 16
-#define PAGE_BREAK_BEFORE_MASK 0x70000
+#define PAGE_BREAK_BEFORE_INDEX 16
+#define PAGE_BREAK_BEFORE_SHIFT 13
+#define PAGE_BREAK_BEFORE_MASK 0xe000
 static inline uint8_t get_page_break_before_bits(const css_computed_style
 		*style)
 {
@@ -3467,9 +3493,9 @@ static inline uint8_t get_page_break_before(const css_computed_style *style)
 #undef PAGE_BREAK_BEFORE_SHIFT
 #undef PAGE_BREAK_BEFORE_MASK
 
-#define PAGE_BREAK_INSIDE_INDEX 16
-#define PAGE_BREAK_INSIDE_SHIFT 7
-#define PAGE_BREAK_INSIDE_MASK 0x180
+#define PAGE_BREAK_INSIDE_INDEX 13
+#define PAGE_BREAK_INSIDE_SHIFT 2
+#define PAGE_BREAK_INSIDE_MASK 0xc
 static inline uint8_t get_page_break_inside_bits(const css_computed_style
 		*style)
 {
@@ -3494,9 +3520,9 @@ static inline uint8_t get_page_break_inside(const css_computed_style *style)
 #undef PAGE_BREAK_INSIDE_SHIFT
 #undef PAGE_BREAK_INSIDE_MASK
 
-#define POSITION_INDEX 15
-#define POSITION_SHIFT 19
-#define POSITION_MASK 0x380000
+#define POSITION_INDEX 16
+#define POSITION_SHIFT 16
+#define POSITION_MASK 0x70000
 static inline uint8_t get_position_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[POSITION_INDEX];
@@ -3520,9 +3546,9 @@ static inline uint8_t get_position(const css_computed_style *style)
 #undef POSITION_SHIFT
 #undef POSITION_MASK
 
-#define QUOTES_INDEX 16
-#define QUOTES_SHIFT 0
-#define QUOTES_MASK 0x1
+#define QUOTES_INDEX 17
+#define QUOTES_SHIFT 15
+#define QUOTES_MASK 0x8000
 static inline uint8_t get_quotes_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[QUOTES_INDEX];
@@ -3610,9 +3636,9 @@ static inline uint8_t get_row_gap(const css_computed_style *style, css_fixed
 #undef ROW_GAP_SHIFT
 #undef ROW_GAP_MASK
 
-#define STROKE_INDEX 16
-#define STROKE_SHIFT 9
-#define STROKE_MASK 0x600
+#define STROKE_INDEX 13
+#define STROKE_SHIFT 4
+#define STROKE_MASK 0x30
 static inline uint8_t get_stroke_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[STROKE_INDEX];
@@ -3638,7 +3664,7 @@ static inline uint8_t get_stroke(const css_computed_style *style, css_color
 #undef STROKE_SHIFT
 #undef STROKE_MASK
 
-#define STROKE_OPACITY_INDEX 15
+#define STROKE_OPACITY_INDEX 16
 #define STROKE_OPACITY_SHIFT 0
 #define STROKE_OPACITY_MASK 0x1
 static inline uint8_t get_stroke_opacity_bits(const css_computed_style *style)
@@ -3668,9 +3694,9 @@ static inline uint8_t get_stroke_opacity(const css_computed_style *style,
 #undef STROKE_OPACITY_SHIFT
 #undef STROKE_OPACITY_MASK
 
-#define TABLE_LAYOUT_INDEX 12
-#define TABLE_LAYOUT_SHIFT 0
-#define TABLE_LAYOUT_MASK 0x3
+#define TABLE_LAYOUT_INDEX 13
+#define TABLE_LAYOUT_SHIFT 6
+#define TABLE_LAYOUT_MASK 0xc0
 static inline uint8_t get_table_layout_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[TABLE_LAYOUT_INDEX];
@@ -3777,9 +3803,35 @@ static inline uint8_t get_text_indent(const css_computed_style *style,
 #undef TEXT_INDENT_SHIFT
 #undef TEXT_INDENT_MASK
 
-#define TEXT_TRANSFORM_INDEX 15
-#define TEXT_TRANSFORM_SHIFT 22
-#define TEXT_TRANSFORM_MASK 0x1c00000
+#define TEXT_OVERFLOW_INDEX 12
+#define TEXT_OVERFLOW_SHIFT 0
+#define TEXT_OVERFLOW_MASK 0x3
+static inline uint8_t get_text_overflow_bits(const css_computed_style *style)
+{
+	uint32_t bits = style->i.bits[TEXT_OVERFLOW_INDEX];
+	bits &= TEXT_OVERFLOW_MASK;
+	bits >>= TEXT_OVERFLOW_SHIFT;
+	
+	/* 2bits: tt : type */
+	return (bits & 0x3);
+}
+static inline uint8_t get_text_overflow(const css_computed_style *style)
+{
+	uint32_t bits = style->i.bits[TEXT_OVERFLOW_INDEX];
+	bits &= TEXT_OVERFLOW_MASK;
+	bits >>= TEXT_OVERFLOW_SHIFT;
+	
+	/* 2bits: tt : type */
+	
+	return (bits & 0x3);
+}
+#undef TEXT_OVERFLOW_INDEX
+#undef TEXT_OVERFLOW_SHIFT
+#undef TEXT_OVERFLOW_MASK
+
+#define TEXT_TRANSFORM_INDEX 16
+#define TEXT_TRANSFORM_SHIFT 19
+#define TEXT_TRANSFORM_MASK 0x380000
 static inline uint8_t get_text_transform_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[TEXT_TRANSFORM_INDEX];
@@ -3860,7 +3912,7 @@ static inline uint8_t get_unicode_bidi(const css_computed_style *style)
 #undef UNICODE_BIDI_SHIFT
 #undef UNICODE_BIDI_MASK
 
-#define VERTICAL_ALIGN_INDEX 14
+#define VERTICAL_ALIGN_INDEX 15
 #define VERTICAL_ALIGN_SHIFT 1
 #define VERTICAL_ALIGN_MASK 0x3fe
 static inline uint8_t get_vertical_align_bits(const css_computed_style *style)
@@ -3917,9 +3969,9 @@ static inline uint8_t get_visibility(const css_computed_style *style)
 #undef VISIBILITY_SHIFT
 #undef VISIBILITY_MASK
 
-#define WHITE_SPACE_INDEX 15
-#define WHITE_SPACE_SHIFT 25
-#define WHITE_SPACE_MASK 0xe000000
+#define WHITE_SPACE_INDEX 16
+#define WHITE_SPACE_SHIFT 22
+#define WHITE_SPACE_MASK 0x1c00000
 static inline uint8_t get_white_space_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[WHITE_SPACE_INDEX];
@@ -3943,7 +3995,7 @@ static inline uint8_t get_white_space(const css_computed_style *style)
 #undef WHITE_SPACE_SHIFT
 #undef WHITE_SPACE_MASK
 
-#define WIDOWS_INDEX 14
+#define WIDOWS_INDEX 15
 #define WIDOWS_SHIFT 0
 #define WIDOWS_MASK 0x1
 static inline uint8_t get_widows_bits(const css_computed_style *style)
@@ -4001,6 +4053,32 @@ static inline uint8_t get_width(const css_computed_style *style, css_fixed
 #undef WIDTH_INDEX
 #undef WIDTH_SHIFT
 #undef WIDTH_MASK
+
+#define WORD_BREAK_INDEX 16
+#define WORD_BREAK_SHIFT 25
+#define WORD_BREAK_MASK 0xe000000
+static inline uint8_t get_word_break_bits(const css_computed_style *style)
+{
+	uint32_t bits = style->i.bits[WORD_BREAK_INDEX];
+	bits &= WORD_BREAK_MASK;
+	bits >>= WORD_BREAK_SHIFT;
+	
+	/* 3bits: ttt : type */
+	return (bits & 0x7);
+}
+static inline uint8_t get_word_break(const css_computed_style *style)
+{
+	uint32_t bits = style->i.bits[WORD_BREAK_INDEX];
+	bits &= WORD_BREAK_MASK;
+	bits >>= WORD_BREAK_SHIFT;
+	
+	/* 3bits: ttt : type */
+	
+	return (bits & 0x7);
+}
+#undef WORD_BREAK_INDEX
+#undef WORD_BREAK_SHIFT
+#undef WORD_BREAK_MASK
 
 #define WORD_SPACING_INDEX 1
 #define WORD_SPACING_SHIFT 0

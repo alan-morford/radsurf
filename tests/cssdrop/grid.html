@@ -1,0 +1,7 @@
+<!doctype html><title>g</title><style>body{margin:0;width:600px}pre{margin:0}.o{display:grid}.c3{grid-template-columns:repeat(3,minmax(0,1fr))}.x{display:inline-block}</style>
+<div class=o id=a><div style="display:grid;grid-template-columns:repeat(1,minmax(0,1fr))"><pre>wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww</pre></div></div>
+<div class=o id=b><div style="display:grid;grid-template-columns:1fr"><pre>wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww</pre></div></div>
+<div class="o c3" id=c><p>one<p>two<p>three</div>
+<div class=x id=d><div class="o c3"><i>aaaa</i><i>bb</i><i>c</i></div></div>
+<div class=o id=e style="grid-template-columns:200px 1fr"><p>one<p>two</div>
+<script>onload=function(){console.log('GRID '+'abcde'.split('').map(function(i){var e=document.getElementById(i),k=i=='d'?e.firstElementChild:e;return i+'='+[].map.call(k.children,function(c){return Math.round(c.getBoundingClientRect().width)})}).join(' '))}</script>
