@@ -47,6 +47,8 @@ static void _entry_needs(hash_entry *e)
 					"root", 4) == 0)
 				e->need_root = true;
 			else if (d->type >= CSS_SELECTOR_ATTRIBUTE &&
+					d->type <=
+					CSS_SELECTOR_ATTRIBUTE_SUBSTRING &&
 					e->need_attr == NULL &&
 					d->qname.ns == NULL)
 				e->need_attr = d->qname.name;

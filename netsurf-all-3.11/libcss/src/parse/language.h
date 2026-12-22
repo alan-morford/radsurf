@@ -42,6 +42,10 @@ typedef struct css_language {
 		HAD_RULE
 	} state;			/**< State flag, for at-rule handling */
 
+	bool in_has;			/**< Parsing what is in :has() */
+#define CSS_HAS_TABLE 32
+	struct css_has *has_table[CSS_HAS_TABLE]; /**< The :has() lists seen,
+					 * a reference to each */
 	uint16_t layer;			/**< Cascade layer rules are in */
 
 	/** Interned strings */

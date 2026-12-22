@@ -2037,6 +2037,7 @@ dom_to_box(dom_node *n,
 	}
 
 	box_slot_cache_reset();
+	html_cq_invalidate();
 
 	ctx->content = c;
 	ctx->n = dom_node_ref(n);
@@ -2066,6 +2067,7 @@ nserror dom_to_box_sync(dom_node *n, html_content *c,
 	if (ctx == NULL)
 		return NSERROR_NOMEM;
 	box_slot_cache_reset();
+	html_cq_invalidate();
 	ctx->content = c;
 	ctx->n = dom_node_ref(n);
 	ctx->root_box = NULL;

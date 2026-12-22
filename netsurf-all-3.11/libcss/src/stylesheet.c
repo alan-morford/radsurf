@@ -858,6 +858,21 @@ css_error css__stylesheet_selector_create(css_stylesheet *sheet,
 	return CSS_OK;
 }
 
+/** Drop a reference to the selectors of a :has() */
+void css__stylesheet_has_destroy(css_stylesheet *sheet, struct css_has *has)
+{
+	if (has != NULL && has->refs > 1) {
+		has->refs--;
+		return;
+	}
+	while (has != NULL) {
+		struct css_has *next = has->next;
+		css__stylesheet_selector_destroy(sheet, has->sel);
+		free(has);
+		has = next;
+	}
+}
+
 /**
  * Destroy a selector object
  *
@@ -885,6 +900,9 @@ css_error css__stylesheet_selector_destroy(css_stylesheet *sheet,
 			if (detail->qname.ns != NULL)
 				lwc_string_unref(detail->qname.ns);
 			lwc_string_unref(detail->qname.name);
+			if (detail->type >= CSS_SELECTOR_HAS)
+				css__stylesheet_has_destroy(sheet,
+						detail->value.has);
 
 			if (detail->value_type ==
 					CSS_SELECTOR_DETAIL_VALUE_STRING &&
@@ -905,6 +923,9 @@ css_error css__stylesheet_selector_destroy(css_stylesheet *sheet,
 		if (detail->qname.ns != NULL)
 			lwc_string_unref(detail->qname.ns);
 		lwc_string_unref(detail->qname.name);
+		if (detail->type >= CSS_SELECTOR_HAS)
+			css__stylesheet_has_destroy(sheet,
+					detail->value.has);
 
 		if (detail->value_type == CSS_SELECTOR_DETAIL_VALUE_STRING &&
 				detail->value.string != NULL) {
@@ -1022,6 +1043,20 @@ css_error css__stylesheet_selector_append_specific(css_stylesheet *sheet,
 	case CSS_SELECTOR_ATTRIBUTE_SUBSTRING:
 		(*parent)->specificity += CSS_SPECIFICITY_C;
 		break;
+	case CSS_SELECTOR_IS:
+		if (lwc_string_length(detail->qname.name) == 5)
+			break;	/* :where() counts for nothing */
+		/* fall through */
+	case CSS_SELECTOR_HAS: {
+		/* as the most specific one inside */
+		const struct css_has *h;
+		uint32_t most = 0;
+		for (h = detail->value.has; h != NULL; h = h->next)
+			if (h->sel->specificity > most)
+				most = h->sel->specificity;
+		(*parent)->specificity += most;
+		break;
+	}
 	case CSS_SELECTOR_ID:
 		(*parent)->specificity += CSS_SPECIFICITY_B;
 		break;

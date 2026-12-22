@@ -46,7 +46,9 @@ typedef enum css_selector_type {
 	CSS_SELECTOR_ATTRIBUTE_INCLUDES,
 	CSS_SELECTOR_ATTRIBUTE_PREFIX,
 	CSS_SELECTOR_ATTRIBUTE_SUFFIX,
-	CSS_SELECTOR_ATTRIBUTE_SUBSTRING
+	CSS_SELECTOR_ATTRIBUTE_SUBSTRING,
+	CSS_SELECTOR_HAS,
+	CSS_SELECTOR_IS			/**< :is() and :where() */
 } css_selector_type;
 
 typedef enum css_combinator {
@@ -62,8 +64,22 @@ typedef enum css_selector_detail_value_type {
 	CSS_SELECTOR_DETAIL_VALUE_NTH
 } css_selector_detail_value_type;
 
+/** One of the selectors in :has() or :is().  A sheet keeps equal lists once. */
+struct css_has {
+	struct css_has *next;
+	struct css_selector *sel;
+	struct css_has *same_hash;	/**< css_language.has_table chain */
+	/* the rest but comb is used in the first of a list only */
+	uint32_t refs;
+	uint32_t gen;			/**< css__has_gen absent is for */
+	bool absent;			/**< The page lacks a name it needs */
+	uint8_t comb;			/**< From the element to sel */
+};
+
 typedef union css_selector_detail_value {
 	lwc_string *string;		/**< Interned string, or NULL */
+	struct css_has *has;		/**< CSS_SELECTOR_HAS and _IS;
+					 * a reference */
 	struct {
 		int32_t a;
 		int32_t b;
@@ -346,6 +362,7 @@ static inline css_error css_stylesheet_style_flag_value(css_style *style,
 
 css_error css__stylesheet_selector_create(css_stylesheet *sheet,
 		css_qname *qname, css_selector **selector);
+void css__stylesheet_has_destroy(css_stylesheet *sheet, struct css_has *has);
 css_error css__stylesheet_selector_destroy(css_stylesheet *sheet,
 		css_selector *selector);
 

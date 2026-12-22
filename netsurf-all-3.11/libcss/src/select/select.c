@@ -356,6 +356,7 @@ css_error css_select_ctx_destroy(css_select_ctx *ctx)
 		free(ctx->sheets);
 	}
 
+	css_has_cache_clear();
 	free(ctx->layer_rank);
 	free(ctx);
 
@@ -2792,6 +2793,299 @@ static inline bool match_nth(int32_t a, int32_t b, int32_t count)
 	}
 }
 
+/* answers to :has(), which is asked again for every element inside one that
+ * a selector such as ".a:has(.b) .c" names */
+#define HAS_CACHE 256
+static struct {
+	const void *node;
+	const struct css_has *has;
+	bool match;
+} has_cache[HAS_CACHE];
+
+/* The class names and ids on the page, as a bloom filter: most :has() rules
+ * look for things that are not there.  Worth making only once a number of
+ * questions have come since the page changed. */
+#define HAS_NAMES_BITS 16384
+#define HAS_NAMES_AFTER 64
+static uint32_t has_names[HAS_NAMES_BITS / 32];
+static uint32_t has_asked;	/* since the last change */
+static uint32_t css__has_gen = 1;	/* of has_names */
+
+/* exported function documented in libcss/select.h */
+void css_has_cache_clear(void)
+{
+	if (has_asked == 0)
+		return;
+	memset(has_cache, 0, sizeof(has_cache));
+	has_asked = 0;
+	css__has_gen++;
+}
+
+/**
+ * Does the compound s, and all to its left, match node x, as seen from scope?
+ * (The leftmost compound is relative to scope through has->comb.)
+ */
+static css_error has_matches(css_select_ctx *ctx, css_select_state *state,
+		const struct css_has *has, const css_selector *s, void *x,
+		void *scope, bool *match)
+{
+	css_select_handler *h = state->handler;
+	css_combinator comb = s->data.comb;
+	bool anchor = comb == CSS_COMBINATOR_NONE;
+	css_error error;
+
+	*match = true;
+	if (s->data.qname.name != ctx->str.universal) {
+		error = h->node_has_name(state->pw, x, &s->data.qname, match);
+		if (error != CSS_OK || *match == false)
+			return error;
+	}
+	error = match_details(ctx, x, &s->data, state, match, NULL);
+	if (error != CSS_OK || *match == false)
+		return error;
+
+	if (anchor) {
+		comb = has->comb;
+		if (comb == CSS_COMBINATOR_ANCESTOR)
+			return CSS_OK;	/* never looked outside scope */
+	}
+	*match = false;
+	for (;;) {
+		if (comb == CSS_COMBINATOR_ANCESTOR ||
+		    comb == CSS_COMBINATOR_PARENT)
+			error = h->parent_node(state->pw, x, &x);
+		else
+			error = h->sibling_node(state->pw, x, &x);
+		if (error != CSS_OK || x == NULL)
+			return error;
+		if (x == scope) {
+			*match = anchor;
+			return CSS_OK;
+		}
+		if (anchor == false) {
+			error = has_matches(ctx, state, has, s->combinator, x,
+					scope, match);
+			if (error != CSS_OK || *match)
+				return error;
+		}
+		if (comb == CSS_COMBINATOR_PARENT ||
+		    comb == CSS_COMBINATOR_SIBLING)
+			return CSS_OK;
+	}
+}
+
+/** match :is() for node */
+static css_error match_is(css_select_ctx *ctx, css_select_state *state,
+		const css_selector_detail *detail, void *node, bool *match)
+{
+	const struct css_has *l;
+	css_error error = CSS_OK;
+
+	*match = false;
+	for (l = detail->value.has; l != NULL && !*match; l = l->next) {
+		const css_selector *s = l->sel;
+		int budget = 512;
+
+		if (s->data.qname.name != ctx->str.universal) {
+			error = state->handler->node_has_name(state->pw, node,
+					&s->data.qname, match);
+			if (error != CSS_OK)
+				break;
+			if (*match == false)
+				continue;
+		}
+		error = match_details(ctx, node, &s->data, state, match, NULL);
+		if (error == CSS_OK && *match)
+			error = match_chain_rest(ctx, s, s, node, state,
+					false, &budget, match);
+		if (error != CSS_OK)
+			break;
+	}
+	return error;
+}
+
+static uint32_t has_name_bit(lwc_string *name)
+{
+	lwc_hash h = 0;
+
+	if (lwc_string_caseless_hash_value(name, &h) != lwc_error_ok)
+		h = 0;
+	return (h ^ (h >> 14)) % HAS_NAMES_BITS;
+}
+
+static void has_add_name(lwc_string *name)
+{
+	uint32_t b = has_name_bit(name);
+	has_names[b >> 5] |= 1u << (b & 31);
+	lwc_string_unref(name);
+}
+
+/** note the names on the page that node is in */
+static css_error has_collect_names(css_select_state *state, void *node)
+{
+	css_select_handler *h = state->handler;
+	css_error error;
+	void *root = node, *n, *next;
+
+	memset(has_names, 0, sizeof(has_names));
+	for (n = node; n != NULL; ) {
+		root = n;
+		error = h->parent_node(state->pw, n, &n);
+		if (error != CSS_OK)
+			return error;
+	}
+	for (n = root; n != NULL; n = next) {
+		lwc_string *id = NULL, **classes = NULL;
+		uint32_t i, n_classes = 0;
+
+		error = h->node_id(state->pw, n, &id);
+		if (error != CSS_OK)
+			return error;
+		if (id != NULL)
+			has_add_name(id);
+		error = h->node_classes(state->pw, n, &classes, &n_classes);
+		if (error != CSS_OK)
+			return error;
+		for (i = 0; i < n_classes; i++)
+			has_add_name(classes[i]);
+
+		error = h->first_child_node(state->pw, n, &next);
+		while (error == CSS_OK && next == NULL && n != root) {
+			error = h->next_sibling_node(state->pw, n, &next);
+			if (error == CSS_OK && next == NULL)
+				error = h->parent_node(state->pw, n, &n);
+			if (n == NULL)
+				break;
+		}
+		if (error != CSS_OK)
+			return error;
+	}
+	return CSS_OK;
+}
+
+/** does every selector of a :has() need a name that is not on the page? */
+static bool has_is_absent(const struct css_has *has)
+{
+	for (; has != NULL; has = has->next) {
+		const css_selector *s;
+		bool absent = false;
+
+		for (s = has->sel; s != NULL && !absent; s = s->combinator) {
+			const css_selector_detail *d = &s->data;
+			for (;; d++) {
+				if ((d->type == CSS_SELECTOR_CLASS ||
+				     d->type == CSS_SELECTOR_ID) &&
+				    d->negate == 0) {
+					uint32_t b = has_name_bit(
+							d->qname.name);
+					if ((has_names[b >> 5] &
+					     (1u << (b & 31))) == 0) {
+						absent = true;
+						break;
+					}
+				}
+				if (d->next == 0)
+					break;
+			}
+		}
+		if (!absent)
+			return false;
+	}
+	return true;
+}
+
+/** match :has() for node scope */
+static css_error match_has(css_select_ctx *ctx, css_select_state *state,
+		const css_selector_detail *detail, void *scope, bool *match)
+{
+	css_select_handler *h = state->handler;
+	struct css_has *list = detail->value.has;
+	const struct css_has *has;
+	unsigned int slot = (((uintptr_t) scope >> 4) * 31 +
+			((uintptr_t) list >> 4)) % HAS_CACHE;
+	css_error error;
+
+	*match = false;
+	if (h->first_child_node == NULL || h->next_sibling_node == NULL)
+		return CSS_OK;
+	if (has_cache[slot].node == scope && has_cache[slot].has == list) {
+		*match = has_cache[slot].match;
+		return CSS_OK;
+	}
+
+	if (has_asked < HAS_NAMES_AFTER) {
+		if (++has_asked == HAS_NAMES_AFTER) {
+			error = has_collect_names(state, scope);
+			if (error != CSS_OK) {
+				has_asked--;
+				return error;
+			}
+		}
+	}
+	if (has_asked == HAS_NAMES_AFTER) {
+		if (list->gen != css__has_gen) {
+			list->gen = css__has_gen;
+			list->absent = has_is_absent(list);
+		}
+		if (list->absent)
+			return CSS_OK;
+	}
+
+	for (has = list; has != NULL && !*match;
+	     has = has->next) {
+		bool after = has->comb == CSS_COMBINATOR_SIBLING ||
+				has->comb == CSS_COMBINATOR_GENERIC_SIBLING;
+		/* "> a", "+ a", "~ a": no need to look deeper */
+		bool flat = has->sel->data.comb == CSS_COMBINATOR_NONE &&
+				has->comb != CSS_COMBINATOR_ANCESTOR;
+		int depth = 0;
+		void *n, *next;
+
+		error = after ? h->next_sibling_node(state->pw, scope, &n) :
+				h->first_child_node(state->pw, scope, &n);
+		if (error != CSS_OK)
+			return error;
+		while (n != NULL) {
+			error = has_matches(ctx, state, has, has->sel, n,
+					scope, match);
+			if (error != CSS_OK)
+				return error;
+			if (*match)
+				break;
+			next = NULL;
+			if (!flat) {
+				error = h->first_child_node(state->pw, n,
+						&next);
+				if (error != CSS_OK)
+					return error;
+				if (next != NULL)
+					depth++;
+			}
+			while (next == NULL) {
+				if (depth == 0 &&
+				    has->comb == CSS_COMBINATOR_SIBLING)
+					break;	/* only the next one */
+				error = h->next_sibling_node(state->pw, n,
+						&next);
+				if (error != CSS_OK)
+					return error;
+				if (next != NULL || depth == 0)
+					break;
+				depth--;
+				error = h->parent_node(state->pw, n, &n);
+				if (error != CSS_OK)
+					return error;
+			}
+			n = next;
+		}
+	}
+
+	has_cache[slot].node = scope;
+	has_cache[slot].has = list;
+	has_cache[slot].match = *match;
+	return CSS_OK;
+}
+
 css_error match_detail(css_select_ctx *ctx, void *node,
 		const css_selector_detail *detail, css_select_state *state,
 		bool *match, css_pseudo_element *pseudo_element)
@@ -2989,6 +3283,17 @@ css_error match_detail(css_select_ctx *ctx, void *node,
 			*pseudo_element = CSS_PSEUDO_ELEMENT_AFTER;
 		} else
 			*match = false;
+		break;
+	case CSS_SELECTOR_IS:
+		error = match_is(ctx, state, detail, node, match);
+		break;
+	case CSS_SELECTOR_HAS:
+		error = match_has(ctx, state, detail, node, match);
+		add_node_flags(node, state, CSS_NODE_FLAGS_TAINT_PSEUDO_CLASS);
+		/* a cousin's ancestor may contain something else */
+		if (node != state->node)
+			state->node_data->flags |=
+					CSS_NODE_FLAGS_TAINT_CONTAINER;
 		break;
 	case CSS_SELECTOR_ATTRIBUTE:
 		error = state->handler->node_has_attribute(state->pw, node,

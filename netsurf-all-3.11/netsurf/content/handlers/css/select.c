@@ -95,6 +95,8 @@ static css_error get_libcss_node_data(void *pw, void *node,
 		void **libcss_node_data);
 static css_error parent_style(void *pw, void *node,
 		const css_computed_style **parent);
+static css_error first_child_node(void *pw, void *node, void **child);
+static css_error next_sibling_node(void *pw, void *node, void **sibling);
 
 /**
  * Selection callback table for libcss
@@ -138,8 +140,52 @@ static css_select_handler selection_handler = {
 	ua_default_for_property,
 	set_libcss_node_data,
 	get_libcss_node_data,
-	parent_style
+	parent_style,
+	first_child_node,
+	next_sibling_node
 };
+
+/** n (a reference) or the first element after it; none is kept */
+static css_error nscss_element_from(dom_node *n, void **result)
+{
+	*result = NULL;
+	while (n != NULL) {
+		dom_node_type type;
+		dom_node *next = NULL;
+
+		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE) {
+			dom_node_unref(n);
+			*result = n;
+			break;
+		}
+		if (dom_node_get_next_sibling(n, &next) != DOM_NO_ERR)
+			next = NULL;
+		dom_node_unref(n);
+		n = next;
+	}
+	return CSS_OK;
+}
+
+/** Callback to find an element's first child element */
+static css_error first_child_node(void *pw, void *node, void **child)
+{
+	dom_node *n = NULL;
+
+	if (dom_node_get_first_child((dom_node *) node, &n) != DOM_NO_ERR)
+		n = NULL;
+	return nscss_element_from(n, child);
+}
+
+/** Callback to find the element after one */
+static css_error next_sibling_node(void *pw, void *node, void **sibling)
+{
+	dom_node *n = NULL;
+
+	if (dom_node_get_next_sibling((dom_node *) node, &n) != DOM_NO_ERR)
+		n = NULL;
+	return nscss_element_from(n, sibling);
+}
 
 
 /**
@@ -1786,6 +1832,8 @@ void nscss_hover_set(const void *owner, dom_node *node)
 {
 	struct nscss_hover_slot *slot = NULL, *free_slot = NULL;
 	unsigned int i;
+
+	css_has_cache_clear();
 
 	for (i = 0; i < NSCSS_HOVER_SLOTS; i++) {
 		if (nscss_hover_slots[i].owner == owner)

@@ -1,0 +1,46 @@
+<!doctype html><meta charset=utf-8><title>has</title><style>
+p,div{margin:0}.t{height:10px;overflow:hidden}
+#a:has(.x){height:20px}
+#b:has(> .x){height:99px}
+#c:has(> i.x){height:20px}
+#d:has(+ .t.n){height:20px}
+#e:has(~ .zz){height:20px}
+#f:has(.p > .q .r){height:20px}
+#g:not(:has(.x)){height:20px}
+#h:has(.none, b[data-k="1"]){height:20px}
+.k:has(.x) .y{display:block;height:20px}.y{display:block;height:10px}
+#m:has(:is(.none,.x)) {height:20px}
+.s:has(input:checked){height:20px}
+.o:has(.x){height:10px}.o{height:30px}
+body:has(#a) #q{height:20px}
+.u:has(.x){height:20px}
+#v:has(+ .t .deep){height:20px}
+@supports selector(:has(a)){#w{height:20px}}
+:has(> [data-bare]){height:20px}
+.w1 :is(.p1,#p2:not(.zz),i.p3) > .z1{display:block;height:20px}.z1{display:block;height:10px}
+:where(.w1,.w2) .z4{display:block;height:20px}.z4{display:block;height:15px}
+:is(.w1,#none) .z5{display:block;height:20px}.w1 .z5{display:block;height:15px}
+</style>
+<div class=t id=a><i><b class=x></b></i></div>
+<div class=t id=b><i><b class=x></b></i></div>
+<div class=t id=c><i class=x></i></div>
+<div class=t id=d></div><div class="t n"></div>
+<div class=t id=e></div><div class="t"></div><div class="t zz"></div>
+<div class=t id=f><i class=p><i class=q><u><b class=r></b></u></i></i></div>
+<div class=t id=g><i></i></div>
+<div class=t id=h><b data-k=1></b></div>
+<div class=k><i class=x></i><i class=y id=k1></i></div><div class=k><i></i><i class=y id=k2></i></div>
+<div class=t id=m><i class=x></i></div>
+<div class="t s" id=s1><input type=checkbox checked></div><div class="t s" id=s2><input type=checkbox></div>
+<div class=o id=o1 style="overflow:hidden"><i class=x></i></div>
+<div class=t id=q></div>
+<div class="t u" id=u1></div><div class="t u" id=u2><i class=x></i></div>
+<div class=t id=v></div><div class=t><i><b class=deep></b></i></div>
+<div class=t id=w></div>
+<div id=aw style="overflow:hidden"><i data-bare></i></div>
+<div class=w1><i class=p1><i class=z1 id=i1></i></i><i id=p2><i class=z1 id=i2></i></i><b class=p3><i class=z1 id=i3></i></b><i class=z4 id=i4></i><i class=z5 id=i5></i></div>
+<script>var exp='a=20 b=10 c=20 d=20 e=20 f=20 g=20 h=20 k1=20 k2=10 m=20 s1=20 s2=10 o1=10 q=20 u1=10 u2=20 v=20 w=20 aw=20 i1=20 i2=20 i3=10 i4=15 i5=20';
+function G(){return exp.split(' ').map(function(x){var i=x.split('=')[0];return i+'='+document.getElementById(i).offsetHeight}).join(' ')}
+onload=function(){setTimeout(function(){var g=G();console.log('HAS '+(g===exp?'ALL OK':'got '+g+' want '+exp));
+document.getElementById('u1').innerHTML='<b class=x></b>';document.getElementById('u2').innerHTML='';document.getElementById('s2').firstChild.checked=true;
+setTimeout(function(){console.log('HAS2 '+['u1','u2','s2'].map(function(i){return i+'='+document.getElementById(i).offsetHeight}).join(' ')+' want u1=20 u2=10 s2=20')},2000)},1500)}</script>

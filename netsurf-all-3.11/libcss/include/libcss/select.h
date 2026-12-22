@@ -160,6 +160,10 @@ typedef struct css_select_handler {
 	 */
 	css_error (*parent_style)(void *pw, void *node,
 			const struct css_computed_style **parent);
+
+	/* for :has(); it never matches if these are NULL */
+	css_error (*first_child_node)(void *pw, void *node, void **child);
+	css_error (*next_sibling_node)(void *pw, void *node, void **sibling);
 } css_select_handler;
 
 /**
@@ -260,6 +264,10 @@ void css_set_container_query_fn(css_container_query_fn fn);
 struct css_mq_query *css_media_query_create(const char *query, size_t len);
 bool css_media_query_test(const struct css_mq_query *mq,
 		const css_unit_ctx *unit_ctx, const css_media *media);
+
+/** Forget the answers to :has(): the document, or the state of an element in
+ * it, has changed */
+void css_has_cache_clear(void);
 
 #ifdef __cplusplus
 }

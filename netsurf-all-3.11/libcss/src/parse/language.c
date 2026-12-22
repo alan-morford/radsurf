@@ -179,6 +179,8 @@ css_error css__language_create(css_stylesheet *sheet, css_parser *parser,
 	c->namespaces = NULL;
 	c->num_namespaces = 0;
 	c->layer = 0;
+	c->in_has = false;
+	memset(c->has_table, 0, sizeof(c->has_table));
 	c->strings = sheet->propstrings;
 
 	*language = c;
@@ -212,6 +214,14 @@ css_error css__language_destroy(css_language *language)
 	}
 
 	parserutils_stack_destroy(language->context);
+
+	for (uint32_t h = 0; h < CSS_HAS_TABLE; h++) {
+		while (language->has_table[h] != NULL) {
+			struct css_has *l = language->has_table[h];
+			language->has_table[h] = l->same_hash;
+			css__stylesheet_has_destroy(language->sheet, l);
+		}
+	}
 
 	free(language);
 
@@ -2672,6 +2682,114 @@ css_error parseNth(css_language *c,
 	return CSS_OK;
 }
 
+static bool same_selector(const css_selector *a, const css_selector *b)
+{
+	for (; a != NULL && b != NULL; a = a->combinator, b = b->combinator) {
+		const css_selector_detail *x = &a->data, *y = &b->data;
+		for (;; x++, y++) {
+			if (x->type != y->type || x->comb != y->comb ||
+			    x->next != y->next || x->negate != y->negate ||
+			    x->value_type != y->value_type ||
+			    x->qname.name != y->qname.name ||
+			    x->qname.ns != y->qname.ns)
+				return false;
+			if (x->value_type == CSS_SELECTOR_DETAIL_VALUE_NTH ?
+			    (x->value.nth.a != y->value.nth.a ||
+			     x->value.nth.b != y->value.nth.b) :
+			    x->value.string != y->value.string)
+				return false;
+			if (x->next == 0)
+				break;
+		}
+	}
+	return a == b;
+}
+
+/** the list the sheet already has if it has an equal one, else this */
+static struct css_has *share_has(css_language *c, struct css_has *list)
+{
+	const css_selector_detail *d = &list->sel->data;
+	struct css_has **slot, *l, *x, *y;
+
+	while (d->next)
+		d++;
+	slot = &c->has_table[((uintptr_t) d->qname.name >> 4) % CSS_HAS_TABLE];
+	for (l = *slot; l != NULL; l = l->same_hash) {
+		for (x = l, y = list; x != NULL && y != NULL;
+		     x = x->next, y = y->next)
+			if (x->comb != y->comb || !same_selector(x->sel, y->sel))
+				break;
+		if (x == NULL && y == NULL) {
+			css__stylesheet_has_destroy(c->sheet, list);
+			l->refs++;
+			return l;
+		}
+	}
+	list->same_hash = *slot;
+	*slot = list;
+	list->refs = 2;		/* the table's and the caller's */
+	return list;
+}
+
+/** What is inside :has( ): selectors, each after a combinator or none; or
+ * inside :is( ): selectors */
+static css_error parse_has(css_language *c, const parserutils_vector *vector,
+		int32_t *ctx, bool is, struct css_has **result)
+{
+	struct css_has *list = NULL, **tail = &list;
+	const css_token *token;
+	css_error error = CSS_OK;
+	bool nested = c->in_has;
+
+	if (nested && !is)
+		return CSS_INVALID;	/* :has() can't be nested */
+	c->in_has = true;
+	do {
+		css_combinator comb = CSS_COMBINATOR_ANCESTOR;
+		css_selector *sel = NULL;
+		const css_selector_detail *d;
+
+		consumeWhitespace(vector, ctx);
+		token = parserutils_vector_peek(vector, *ctx);
+		if (!is && token != NULL && (tokenIsChar(token, '>') ||
+				tokenIsChar(token, '+') ||
+				tokenIsChar(token, '~')))
+			parseCombinator(c, vector, ctx, &comb);
+		error = parseSelector(c, vector, ctx, &sel);
+		for (d = error == CSS_OK ? &sel->data : NULL; d != NULL;
+		     d = d->next ? d + 1 : NULL)
+			if (d->type == CSS_SELECTOR_PSEUDO_ELEMENT)
+				error = CSS_INVALID;
+		if (error == CSS_OK) {
+			*tail = calloc(1, sizeof(**tail));
+			if (*tail == NULL)
+				error = CSS_NOMEM;
+		}
+		if (error != CSS_OK) {
+			if (sel != NULL)
+				css__stylesheet_selector_destroy(c->sheet,
+						sel);
+			break;
+		}
+		(*tail)->sel = sel;
+		(*tail)->comb = comb;
+		tail = &(*tail)->next;
+
+		token = parserutils_vector_peek(vector, *ctx);
+		if (token == NULL || tokenIsChar(token, ',') == false)
+			break;
+		parserutils_vector_iterate(vector, ctx);
+	} while (true);
+	c->in_has = nested;
+
+	if (error != CSS_OK) {
+		css__stylesheet_has_destroy(c->sheet, list);
+		return error;
+	}
+	*result = share_has(c, list);
+	return CSS_OK;
+}
+
 css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 		int32_t *ctx, bool in_not, css_selector_detail *specific)
 {
@@ -2803,6 +2921,29 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 				value_type, false, specific);
 	}
 
+	if (!require_element && token->type == CSS_TOKEN_FUNCTION &&
+	    ((lwc_string_length(token->idata) == 3 &&
+	      strncasecmp(lwc_string_data(token->idata), "has", 3) == 0) ||
+	     (lwc_string_length(token->idata) == 2 &&
+	      strncasecmp(lwc_string_data(token->idata), "is", 2) == 0) ||
+	     (lwc_string_length(token->idata) == 5 &&
+	      strncasecmp(lwc_string_data(token->idata), "where", 5) == 0))) {
+		bool is = lwc_string_length(token->idata) != 3;
+		error = parse_has(c, vector, ctx, is, &detail_value.has);
+		if (error != CSS_OK)
+			return error;
+		token = parserutils_vector_iterate(vector, ctx);
+		if (token == NULL || tokenIsChar(token, ')') == false) {
+			css__stylesheet_has_destroy(c->sheet,
+					detail_value.has);
+			return CSS_INVALID;
+		}
+		return css__stylesheet_selector_detail_init(c->sheet,
+				is ? CSS_SELECTOR_IS : CSS_SELECTOR_HAS,
+				&qname, detail_value,
+				CSS_SELECTOR_DETAIL_VALUE_NTH, false, specific);
+	}
+
 	/* Search lut for selector type */
 	for (lut_idx = 0; lut_idx < N_ELEMENTS(pseudo_lut); lut_idx++) {
 		if ((lwc_string_caseless_isequal(qname.name,
@@ -2902,8 +3043,13 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 		}
 
 		token = parserutils_vector_iterate(vector, ctx);
-		if (token == NULL || tokenIsChar(token, ')') == false)
+		if (token == NULL || tokenIsChar(token, ')') == false) {
+			if (type == CSS_SELECTOR_HAS ||
+					type == CSS_SELECTOR_IS)
+				css__stylesheet_has_destroy(c->sheet,
+						detail_value.has);
 			return CSS_INVALID;
+		}
 	}
 
 	return css__stylesheet_selector_detail_init(c->sheet,
@@ -2994,6 +3140,7 @@ css_error parseSelectorSpecifics(css_language *c,
 			tokenIsChar(token, '+') == false &&
 			tokenIsChar(token, '>') == false &&
 			tokenIsChar(token, '~') == false &&
+			tokenIsChar(token, ')') == false &&
 			tokenIsChar(token, ',') == false) {
 		error = parseAppendSpecific(c, vector, ctx, parent);
 		if (error != CSS_OK)
@@ -3193,6 +3340,7 @@ css_error parseSelector(css_language *c, const parserutils_vector *vector,
 	*result = selector;
 
 	while ((token = parserutils_vector_peek(vector, *ctx)) != NULL &&
+			tokenIsChar(token, ')') == false &&
 			tokenIsChar(token, ',') == false) {
 		css_combinator comb = CSS_COMBINATOR_NONE;
 		css_selector *other = NULL;
@@ -3210,6 +3358,7 @@ css_error parseSelector(css_language *c, const parserutils_vector *vector,
 		if (comb == CSS_COMBINATOR_ANCESTOR &&
 				((token = parserutils_vector_peek(vector,
 					*ctx)) == NULL ||
+				tokenIsChar(token, ')') ||
 				tokenIsChar(token, ',')))
 			continue;
 

@@ -55,6 +55,10 @@ struct html_cq {
 static html_content *cur_html;
 static dom_node *cur_node;
 
+/** The page and state of it that libcss remembers :has() answers for */
+static html_content *has_html;
+static unsigned int has_gen;
+
 /** The containers around cur_node, nearest first; kept while elements with
  * the same parent follow */
 static struct {
@@ -76,6 +80,7 @@ void html_cq_invalidate(void)
 {
 	unsigned int i;
 
+	has_html = NULL;
 	for (i = 0; i < chain.n; i++)
 		if (chain.c[i].name != NULL)
 			lwc_string_unref(chain.c[i].name);
@@ -293,6 +298,11 @@ void html_cq_begin(html_content *html, dom_node *node)
 	if (!set) {
 		set = true;
 		css_set_container_query_fn(html_cq_match);
+	}
+	if (html != has_html || html->mut_generation != has_gen) {
+		has_html = html;
+		has_gen = html->mut_generation;
+		css_has_cache_clear();
 	}
 	cur_html = html;
 	cur_node = node;

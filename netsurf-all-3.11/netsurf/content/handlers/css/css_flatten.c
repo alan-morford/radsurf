@@ -559,13 +559,10 @@ static bool expand_not(const char *s, size_t len, size_t from,
 		struct sbuf *out, int *count)
 {
 	long at = find_not(s, len, from), e;
-	size_t i, nlen, il;
+	size_t nlen, il;
 	const char *in;
 
 	if (at < 0) {
-		for (i = 0; i + 5 < len; i++)
-			if (s[i] == ':' && strncasecmp(s + i, ":has(", 5) == 0)
-				return true;
 		if (*count >= SEL_EXPAND_MAX)
 			return false;
 		if ((*count)++ > 0)
@@ -615,6 +612,135 @@ static bool expand_not(const char *s, size_t len, size_t from,
 	}
 }
 
+static bool expand_sel(const char *s, size_t len, struct sbuf *out,
+		int *count, int level);
+
+/**
+ * May the :is(/:where( from s[at] to its ')' at s[end] stay?  libcss finds
+ * rules by their last compound, so there it is better multiplied out; before
+ * that, a list of compounds is matched much faster than as many rules.
+ */
+static bool is_native(const char *s, size_t len, size_t at, size_t nlen,
+		size_t end)
+{
+	size_t i, st[SEL_EXPAND_MAX], ln[SEL_EXPAND_MAX];
+	int n, k, depth = 0;
+
+	if (nlen != 4 && nlen != 7)
+		return false;	/* an old name */
+	for (i = end + 1; i < len; i++) {	/* a combinator after it? */
+		if (s[i] == '\\')
+			i++;
+		else if (s[i] == '(' || s[i] == '[')
+			depth++;
+		else if (s[i] == ')' || s[i] == ']')
+			depth--;
+		else if (depth == 0 && is_comb(s[i]))
+			break;
+	}
+	while (i < len && isspace((unsigned char) s[i]))
+		i++;
+	if (i >= len)
+		return false;
+	n = split_commas(s + at + nlen, end - at - nlen, st, ln,
+			SEL_EXPAND_MAX);
+	if (n < 2)
+		return false;
+	for (k = 0; k < n; k++) {
+		const char *a = s + at + nlen + st[k];
+		size_t al = ln[k], e, t;
+		if (!trim_ws(&a, &al))
+			return false;
+		for (i = 0; i < al; i = e) {
+			e = simple_end(a, al, i);
+			if (e == 0)
+				return false;
+			if (a[i] != ':')
+				continue;
+			/* (no ::before, nor lists in lists) */
+			if (a[i + 1] == ':' || find_is(a + i, e - i, &t) == 0 ||
+			    strncasecmp(a + i, ":not(", 5) == 0 ||
+			    strncasecmp(a + i, ":has(", 5) == 0)
+				return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Expand what is in each :has(): libcss takes a list of plain selectors.
+ * Those it cannot take are left out.
+ *
+ * \return false if nothing is left in one, so that s can never match
+ */
+static bool expand_has(const char *s, size_t len, struct sbuf *out)
+{
+	size_t i, done = 0;
+
+	for (i = 0; i + 5 < len; i++) {
+		size_t st[SEL_EXPAND_MAX], ln[SEL_EXPAND_MAX];
+		int n, k, kept = 0;
+		long e;
+
+		if (s[i] == '\\') {
+			i++;
+			continue;
+		}
+		if (s[i] != ':' || strncasecmp(s + i, ":has(", 5) != 0)
+			continue;
+		e = group_end(s, len, i + 5);
+		if (e < 0)
+			return false;
+		sb_add(out, s + done, i + 5 - done);
+		n = split_commas(s + i + 5, e - i - 5, st, ln, SEL_EXPAND_MAX);
+		for (k = 0; k < n; k++) {
+			const char *a = s + i + 5 + st[k];
+			size_t al = ln[k], ast[SEL_EXPAND_MAX],
+					aln[SEL_EXPAND_MAX], j;
+			struct sbuf one = { NULL, 0, 0, false };
+			char comb = 0;
+			int count = 0, m = 0, q;
+
+			if (!trim_ws(&a, &al))
+				continue;
+			if (*a == '>' || *a == '+' || *a == '~') {
+				comb = *a++;
+				al--;
+				if (!trim_ws(&a, &al))
+					continue;
+			}
+			for (j = 0; j + 5 < al; j++)
+				if (strncasecmp(a + j, ":has(", 5) == 0)
+					break;
+			if (j + 5 < al || !expand_sel(a, al, &one, &count, 1)) {
+				free(one.s);
+				continue;
+			}
+			if (one.len > 0)
+				m = split_commas(one.s, one.len, ast, aln,
+						SEL_EXPAND_MAX);
+			for (q = 0; q < m; q++) {
+				const char *b = one.s + ast[q];
+				size_t bl = aln[q];
+				if (!trim_ws(&b, &bl))
+					continue;
+				if (kept++ > 0)
+					sb_add(out, ",", 1);
+				if (comb)
+					sb_add(out, &comb, 1);
+				sb_add(out, b, bl);
+			}
+			free(one.s);
+		}
+		if (kept == 0)
+			return false;
+		done = (size_t) e;
+		i = (size_t) e;
+	}
+	sb_add(out, s + done, len - done);
+	return !out->oom;
+}
+
 /**
  * Expand one selector (no top-level commas) into out, comma separated.
  * 
@@ -627,6 +753,19 @@ static bool expand_sel(const char *s, size_t len, struct sbuf *out,
 	long at = find_is(s, len, &nlen), end;
 	int n, i;
 
+	if (level == 0) {
+		struct sbuf h = { NULL, 0, 0, false };
+		bool ok = true;
+		for (i = 0; (size_t) i + 5 < len; i++)
+			if (s[i] == ':' && strncasecmp(s + i, ":has(", 5) == 0)
+				break;
+		if ((size_t) i + 5 < len) {
+			if (expand_has(s, len, &h))
+				ok = expand_sel(h.s, h.len, out, count, 1);
+			free(h.s);
+			return ok;
+		}
+	}
 	if (at < 0)
 		return expand_not(s, len, 0, out, count);
 	if (level > 8)
@@ -634,6 +773,15 @@ static bool expand_sel(const char *s, size_t len, struct sbuf *out,
 	end = group_end(s, len, at + nlen);
 	if (end < 0)
 		return false;
+	while (is_native(s, len, at, nlen, end)) {
+		long more = find_is(s + end + 1, len - end - 1, &nlen);
+		if (more < 0)
+			return expand_not(s, len, 0, out, count);
+		at = end + 1 + more;
+		end = group_end(s, len, at + nlen);
+		if (end < 0)
+			return false;
+	}
 	n = split_commas(s + at + nlen, end - (at + nlen), st, ln,
 			SEL_EXPAND_MAX);
 	if (n <= 0)
@@ -693,7 +841,6 @@ static char *strstr_n(char *s, size_t len)
 /* does a selector list hold anything libcss cannot take as it is? */
 static bool sel_needs(const char *s, size_t len)
 {
-	bool list = memchr(s ? s : "", ',', len) != NULL;
 	size_t i, n;
 	for (i = 0; i + 4 < len; i++) {
 		if (s[i] != ':')
@@ -706,7 +853,8 @@ static bool sel_needs(const char *s, size_t len)
 				return true;
 			break;
 		case 'h':
-			if (list && strncasecmp(s + i, ":has", 4) == 0)
+			if (len - i > 5 &&
+			    strncasecmp(s + i, ":has(", 5) == 0)
 				return true;
 			break;
 		case 'i': case 'w': case 'm': case '-':
@@ -1311,6 +1459,16 @@ static bool sp_in_parens(struct sp *p)
 			p->i = end;
 			return r;
 		}
+	}
+	if (p->n - p->i > 9 && strncasecmp(p->s + p->i, "selector(", 9) == 0) {
+		/* the one that is asked about: "selector(:has(a))" */
+		size_t start = p->i + 9, k = start;
+		p->i = start;
+		p->i = sp_close(p);
+		while (k < p->i && p->s[k] != ':' && p->s[k] != ')')
+			k++;
+		return p->i - k > 5 &&
+				strncasecmp(p->s + k, ":has(", 5) == 0;
 	}
 	/* selector(...), font-tech(...) and the like: assume not */
 	while (p->i < p->n && ident_char(p->s[p->i]))

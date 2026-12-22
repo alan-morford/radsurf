@@ -5,7 +5,7 @@
 ### Fixes
 - **Borders using variables** (`border: 1px solid var(--color)`) were dropped entirely; they now draw.
 - **Modern colours:** `rgb(0 0 0 / 50%)`, `hsl()` with spaces, `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color()`, `color-mix()` and `light-dark()`.
-- **Selectors:** `:not()` takes lists and compounds, nested rules (`&:hover`) work, and an unsupported `:has()` no longer loses the other selectors in its list.
+- **Selectors:** `:not()` takes lists and compounds, nested rules (`&:hover`) work.
 - **`text-overflow: ellipsis`**, **`overflow-wrap`** (and `word-wrap`) and **`word-break`** work: long words and links break to fit their box, cut-off text ends in "…".
 - `white-space: nowrap` lines no longer wrap where bold, italic or link text starts; a too-long word followed by `<br>` no longer leaves a blank line; centred or right-aligned lines that are too long start at the left edge.
 - Grid columns such as `minmax(0, 1fr)` and pictures with `max-width: 100%` no longer force the page wider than the screen.
@@ -13,6 +13,8 @@
 - **Container queries** (`@container`, `container-type`, `container-name`): cards and panels lay out for the space they have, not the screen. `style()` and scroll-state queries and `cqw`-type units are not supported.
 - **Cascade layers** (`@layer`) now rank as they should: rules outside layers beat those inside, and later layers beat earlier ones (reversed for `!important`). Layers were ignored before, so the wrong rule often won. `@import … layer()` is not supported.
 - The rule after an `@namespace` line is no longer lost.
+- **`:has()`** works in stylesheets, and `@supports selector(:has(…))` says so.
+- **`:is()` / `:where()`** lists on parent elements are matched directly instead of being multiplied out: less memory and faster pages on sites that use many (CNN). `:where()` there no longer adds weight to a rule.
 - `text-decoration` with a style, colour or thickness is accepted (drawn as a plain line).
 - `@supports` no longer claims `position: sticky`.
 - Scripts reading styles during page load see rules inside `@layer`, `@supports` and nested `@media`.
