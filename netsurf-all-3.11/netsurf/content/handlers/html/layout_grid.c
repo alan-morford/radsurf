@@ -1480,7 +1480,8 @@ static bool grid_layout_item(struct box *b, int avail, html_content *content)
 
 /* exported interface documented in layout_internal.h */
 bool layout_grid(struct box *grid, int available_width,
-		html_content *content, int max_height, int min_height)
+		html_content *content, int max_height, int min_height,
+		bool grow)
 {
 	struct gctx g;
 	int width = grid->width, height = grid->height, i;
@@ -1599,7 +1600,7 @@ bool layout_grid(struct box *grid, int available_width,
 		grid_area(&g.ax[1], it, 1, &y0, &ah);
 
 		if (htype == CSS_HEIGHT_SET && hu == CSS_UNIT_PCT) {
-			int nh = FPCT_OF_INT_TOINT(hv, ah);
+			int nh = lh__pct(g.uctx, b->style, hv, ah, true);
 			if (css_computed_box_sizing(b->style) ==
 					CSS_BOX_SIZING_BORDER_BOX)
 				nh -= b->padding[TOP] + b->padding[BOTTOM] +
@@ -1660,7 +1661,9 @@ bool layout_grid(struct box *grid, int available_width,
 		}
 	}
 
-	if (ok && grid->height == AUTO) {
+	/* (grow: a height from aspect-ratio, content may need more) */
+	if (ok && (grid->height == AUTO ||
+			(grow && grid_total(&g.ax[1]) > grid->height))) {
 		int h = grid_total(&g.ax[1]);
 		if (max_height >= 0 && h > max_height)
 			h = max_height;

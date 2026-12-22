@@ -249,6 +249,8 @@ struct css_stylesheet {
 	struct css_varblob **vb_table;		/**< dedup hash (lazy) */
 	uint32_t vb_table_size;
 
+	struct css_regprop *regprops;		/**< its @property rules */
+
 	lwc_string **string_vector;             /**< Bytecode string vector */
 	uint32_t string_vector_l;               /**< The string vector allocated
 						 * length in entries */
@@ -264,6 +266,21 @@ typedef struct css_vtok {
 	lwc_string *idata;
 	uint8_t type;			/**< css_token_type */
 } css_vtok;
+
+/* a custom property registered by an \@property rule */
+struct css_regprop {
+	struct css_regprop *hnext;	/**< same hash, any sheet, newest first */
+	struct css_regprop *snext;	/**< same sheet */
+	lwc_string *name;
+	css_vtok *toks;			/**< initial-value, or NULL */
+	int32_t ntoks;
+	bool inherits;
+};
+struct css_regprop *css__regprop_add(struct css_stylesheet *sheet,
+		lwc_string *name);
+void css__regprops_free(struct css_stylesheet *sheet);
+/* the registration of name, or NULL */
+const struct css_regprop *css__regprop_find(const lwc_string *name);
 
 typedef struct css_varblob {
 	struct css_stylesheet *sheet;	/**< sheet it belongs to */

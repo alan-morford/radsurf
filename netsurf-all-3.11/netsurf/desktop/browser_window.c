@@ -736,7 +736,14 @@ static bool frag_scroll(struct browser_window *bw)
 				bw->frag_id,
 				&rect.x0,
 				&rect.y0)) {
-		return false;
+		/* "#" and "#top" are the top of the page */
+		if (lwc_string_length(bw->frag_id) != 0 &&
+		    (lwc_string_length(bw->frag_id) != 3 ||
+		     strncasecmp(lwc_string_data(bw->frag_id),
+				 "top", 3) != 0)) {
+			return false;
+		}
+		rect.x0 = rect.y0 = 0;
 	}
 
 	rect.x1 = rect.x0;
@@ -1601,6 +1608,20 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 			/* Reformatted content should be redrawn */
 			browser_window_update(bw, false);
 		}
+#ifdef __webos__
+		/* the caret goes back at its place in the new layout: hidden,
+		 * it takes the on screen keyboard with it, in the middle of
+		 * typing */
+		if (c == bw->current_content &&
+		    content_get_type(c) == CONTENT_HTML &&
+		    browser_window_get_root(bw)->focus == bw) {
+			extern void html_webos_caret_restore(struct content *);
+			extern bool webos_caret_restoring;
+			webos_caret_restoring = true;
+			html_webos_caret_restore(hlcache_handle_get_content(c));
+			webos_caret_restoring = false;
+		}
+#endif
 		break;
 
 	case CONTENT_MSG_REDRAW:
@@ -3508,8 +3529,7 @@ browser_window_navigate(struct browser_window *bw,
 		 * don't bother to fetch, just update the window.
 		 */
 		if ((same_url) &&
-		    (fetch_is_post == false) &&
-		    (nsurl_has_component(url, NSURL_QUERY) == false)) {
+		    (fetch_is_post == false)) {
 			nsurl_unref(url);
 
 			if (referrer != NULL) {

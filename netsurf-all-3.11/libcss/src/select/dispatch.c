@@ -686,5 +686,29 @@ struct prop_table prop_dispatch[CSS_N_PROPERTIES] = {
 	{
 		PROPERTY_FUNCS(line_clamp),
 		0,
+	},
+	{
+		PROPERTY_FUNCS(pointer_events),
+		1,
+	},
+	{
+		PROPERTY_FUNCS(ns_itrans_x),
+		0,
+	},
+	{
+		PROPERTY_FUNCS(ns_itrans_y),
+		0,
+	},
+	{
+		PROPERTY_FUNCS(ns_irotate),
+		0,
+	},
+	{
+		PROPERTY_FUNCS(ns_iscale_x),
+		0,
+	},
+	{
+		PROPERTY_FUNCS(ns_iscale_y),
+		0,
 	}
 };

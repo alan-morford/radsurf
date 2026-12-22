@@ -2832,8 +2832,10 @@ static duk_ret_t nsweb_element_from_point(duk_context *ctx)
 			int score = 0;
 			struct box *p;
 			if (b->style != NULL &&
-			    css_computed_visibility(b->style) ==
-					CSS_VISIBILITY_HIDDEN)
+			    (css_computed_visibility(b->style) ==
+					CSS_VISIBILITY_HIDDEN ||
+			     css_computed_pointer_events(b->style) ==
+					CSS_POINTER_EVENTS_NONE))
 				continue;
 			for (p = b; p != NULL; p = p->parent) {
 				int32_t z = 0;

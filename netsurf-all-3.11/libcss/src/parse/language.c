@@ -65,6 +65,8 @@ static css_error addNamespace(css_language *c,
 static css_error lookupNamespace(css_language *c,
 		lwc_string *prefix, lwc_string **uri);
 
+static bool cssvar_is_custom(const css_token *t);
+
 /* Selector list parsing */
 static css_error parseClass(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
@@ -179,6 +181,7 @@ css_error css__language_create(css_stylesheet *sheet, css_parser *parser,
 	c->namespaces = NULL;
 	c->num_namespaces = 0;
 	c->layer = 0;
+	c->regprop = NULL;
 	c->in_has = false;
 	memset(c->has_table, 0, sizeof(c->has_table));
 	c->strings = sheet->propstrings;
@@ -474,6 +477,43 @@ css_error handleEndRuleset(css_language *c, const parserutils_vector *vector)
  * "@ns-layer N [P];": the rules that follow are in cascade layer N (0: in
  * none), which is inside layer P.  Written by the client from \@layer.
  */
+/* "inherits" and "initial-value" of the \@property rule being read */
+static css_error handle_regprop(css_language *c, const css_token *ident,
+		const parserutils_vector *vector, int32_t ctx)
+{
+	struct css_regprop *r = c->regprop;
+	const char *n = lwc_string_data(ident->idata);
+	size_t l = lwc_string_length(ident->idata);
+	const css_token *t;
+	int32_t from, count = 0;
+
+	consumeWhitespace(vector, &ctx);
+	if (l == 8 && strncasecmp(n, "inherits", 8) == 0) {
+		t = parserutils_vector_iterate(vector, &ctx);
+		if (t != NULL && t->type == CSS_TOKEN_IDENT)
+			r->inherits = lwc_string_length(t->idata) == 4 &&
+				strncasecmp(lwc_string_data(t->idata),
+						"true", 4) == 0;
+	} else if (l == 13 && strncasecmp(n, "initial-value", 13) == 0 &&
+			r->toks == NULL) {
+		from = ctx;
+		while (parserutils_vector_iterate(vector, &ctx) != NULL)
+			count++;
+		r->toks = calloc(count ? count : 1, sizeof(css_vtok));
+		if (r->toks == NULL)
+			return CSS_NOMEM;
+		while ((t = parserutils_vector_iterate(vector, &from)) !=
+				NULL) {
+			r->toks[r->ntoks].type = t->type;
+			if (t->idata != NULL)
+				r->toks[r->ntoks].idata =
+						lwc_string_ref(t->idata);
+			r->ntoks++;
+		}
+	}
+	return CSS_OK;
+}
+
 static css_error handle_layer(css_language *c,
 		const parserutils_vector *vector, int32_t ctx)
 {
@@ -529,6 +569,7 @@ css_error handleStartAtRule(css_language *c, const parserutils_vector *vector)
 
 	assert(c != NULL);
 
+	c->regprop = NULL;
 	atkeyword = parserutils_vector_iterate(vector, &ctx);
 
 	consumeWhitespace(vector, &ctx);
@@ -714,6 +755,17 @@ css_error handleStartAtRule(css_language *c, const parserutils_vector *vector)
 		if (error != CSS_OK)
 			return error;
 		rule = NULL;
+	} else if (lwc_string_length(atkeyword->idata) == 8 &&
+			strncasecmp(lwc_string_data(atkeyword->idata),
+				"property", 8) == 0) {
+		token = parserutils_vector_iterate(vector, &ctx);
+		if (!cssvar_is_custom(token))
+			return CSS_INVALID;
+		c->regprop = css__regprop_add(c->sheet, token->idata);
+		if (c->regprop == NULL)
+			return CSS_NOMEM;
+		c->state = HAD_RULE;
+		rule = NULL;
 	} else if (lwc_string_caseless_isequal(atkeyword->idata, c->strings[MEDIA],
 			&match) == lwc_error_ok && match) {
 		css_mq_query *media = NULL;
@@ -832,6 +884,7 @@ css_error handleEndAtRule(css_language *c, const parserutils_vector *vector)
 	UNUSED(vector);
 
 	assert(c != NULL);
+	c->regprop = NULL;
 
 	entry = parserutils_stack_get_current(c->context);
 	if (entry == NULL || entry->type != CSS_PARSER_START_ATRULE)
@@ -904,6 +957,9 @@ css_error handleBlockContent(css_language *c, const parserutils_vector *vector)
 	/* Block content comprises either declarations (if the current block is
 	 * associated with @page, @font-face or a selector), or rulesets (if the
 	 * current block is associated with @media). */
+
+	if (c->regprop != NULL)
+		return handleDeclaration(c, vector);
 
 	entry = parserutils_stack_get_current(c->context);
 	if (entry == NULL || entry->data == NULL)
@@ -1717,11 +1773,26 @@ typedef struct calc_val {
 	double n;
 } calc_val;
 
+/* the arguments of an outermost min(), max() or clamp() */
+struct calc_mm {
+	int kind, n;		/* n: 0 if there was none */
+	calc_val a[3];
+};
+
 typedef struct calc_ctx {
 	const css_token *const *t;
 	int32_t i, n;
 	int depth;
+	struct calc_mm *mm;	/* where to note them, or NULL */
 } calc_ctx;
+
+/* px for 1%: of the font size in font-size and line-height */
+static double calc_pct = 10.24;
+
+static double calc_unit_px(int k)
+{
+	return k == CALC_PCT ? calc_pct : calc_px[k];
+}
 
 static bool calc_sum(calc_ctx *x, calc_val *out);
 
@@ -1802,7 +1873,7 @@ static double calc_guess_px(const calc_val *a)
 	if (a->num)
 		return a->n;
 	for (k = 0; k < CALC_NCLS; k++)
-		px += a->v[k] * calc_px[k];
+		px += a->v[k] * calc_unit_px(k);
 	return px;
 }
 
@@ -1822,7 +1893,9 @@ static bool calc_minmax(calc_ctx *x, int kind, calc_val *out)
 {
 	calc_val arg[3];
 	int na = 0, k;
+	struct calc_mm *mm = x->mm;
 
+	x->mm = NULL;
 	for (;;) {
 		if (na == 3 || !calc_sum(x, &arg[na]))
 			return false;
@@ -1842,6 +1915,11 @@ static bool calc_minmax(calc_ctx *x, int kind, calc_val *out)
 	for (k = 1; k < na; k++)
 		if (!calc_compatible(&arg[0], &arg[k]))
 			return false;
+	if (mm != NULL) {
+		mm->kind = kind;
+		mm->n = na;
+		memcpy(mm->a, arg, na * sizeof(arg[0]));
+	}
 
 	if (kind == 2) {	/* clamp(lo, v, hi) = max(lo, min(v, hi)) */
 		const calc_val *v = &arg[1];
@@ -2043,12 +2121,12 @@ static bool calc_make_token(const calc_val *a, css_token *tok)
 			v = r.v[CALC_PX];
 		} else if (used == 1) {
 			/* fold px into the single relative unit */
-			v = r.v[only] + r.v[CALC_PX] / calc_px[only];
+			v = r.v[only] + r.v[CALC_PX] / calc_unit_px(only);
 		} else {
 			if (r.v[CALC_DEG] != 0 || r.v[CALC_S] != 0)
 				return false;
 			only = r.v[CALC_PCT] != 0 ? CALC_PCT : CALC_PX;
-			v = calc_guess_px(&r) / calc_px[only];
+			v = calc_guess_px(&r) / calc_unit_px(only);
 		}
 		tok->type = only == CALC_PCT ? CSS_TOKEN_PERCENTAGE :
 			CSS_TOKEN_DIMENSION;
@@ -2084,6 +2162,75 @@ static bool calc_is_start(const css_token *t)
 		cssvar_is_func(t, "max") || cssvar_is_func(t, "clamp");
 }
 
+/* properties whose percentages layout can take mixed with lengths */
+static bool calc_exact_prop(const lwc_string *name)
+{
+	static const char *const names[] = { "width", "height", "min-width",
+		"max-width", "min-height", "max-height", "left", "right",
+		"top", "bottom", "flex", "flex-basis", "inline-size",
+		"block-size", "min-inline-size", "max-inline-size",
+		"min-block-size", "max-block-size", "translate" };
+	const char *n = lwc_string_data(name);
+	size_t l = lwc_string_length(name), i;
+
+	if ((l >= 6 && strncasecmp(n, "margin", 6) == 0) ||
+	    (l >= 7 && strncasecmp(n, "padding", 7) == 0) ||
+	    (l >= 5 && strncasecmp(n, "inset", 5) == 0) ||
+	    (l == 9 && strncasecmp(n, "transform", 9) == 0))
+		return true;
+	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+		if (strlen(names[i]) == l && strncasecmp(n, names[i], l) == 0)
+			return true;
+	return false;
+}
+
+static void calc_note(const calc_val *a, float *v, bool *pct, bool *len)
+{
+	int k;
+	for (k = 0; k < CALC_DEG; k++) {
+		v[k] = (float) a->v[k];
+		if (a->v[k] != 0) {
+			if (k == CALC_PCT)
+				*pct = true;
+			else
+				*len = true;
+		}
+	}
+}
+
+/* a token for a percentage mixed with lengths, to be worked out in layout */
+static bool calc_exact_token(const calc_val *a, const struct calc_mm *mm,
+		css_token *tok)
+{
+	css_calc c;
+	bool pct = false, len = false;
+	char buf[24];
+	css_fixed f;
+	int i;
+
+	if (a->num || a->v[CALC_DEG] != 0 || a->v[CALC_S] != 0)
+		return false;
+	memset(&c, 0, sizeof(c));
+	if (mm->n > 1) {
+		c.kind = mm->kind == 0 ? CSS_CALC_MIN : mm->kind == 1 ?
+				CSS_CALC_MAX : CSS_CALC_CLAMP;
+		c.n = mm->n;
+		for (i = 0; i < c.n; i++)
+			calc_note(&mm->a[i], c.v[i], &pct, &len);
+	} else {
+		c.kind = CSS_CALC_SUM;
+		c.n = 1;
+		calc_note(a, c.v[0], &pct, &len);
+	}
+	if (!pct || !len || (f = css_calc_intern(&c)) == 0)
+		return false;
+	memset(tok, 0, sizeof(*tok));
+	tok->type = CSS_TOKEN_PERCENTAGE;
+	snprintf(buf, sizeof(buf), "%d", (int) (f >> CSS_RADIX_POINT));
+	return lwc_intern_string(buf, strlen(buf), &tok->idata) ==
+			lwc_error_ok;
+}
+
 static bool calc_uses_calc(const parserutils_vector *vector, int32_t ctx)
 {
 	const css_token *t;
@@ -2103,9 +2250,11 @@ static css_error parsePropertyCalc(css_language *c, const css_token *ident,
 	lwc_string **made = NULL;
 	int32_t n = 0, cap = 0, i, nmade = 0, nctx = 0;
 	css_error error = CSS_INVALID;
+	bool exact;
 
 	if (!calc_uses_calc(vector, *ctx))
 		return parseProperty(c, ident, vector, ctx, rule);
+	exact = ident->idata != NULL && calc_exact_prop(ident->idata);
 
 	while ((t = parserutils_vector_iterate(vector, ctx)) != NULL) {
 		if (n == cap) {
@@ -2120,6 +2269,17 @@ static css_error parsePropertyCalc(css_language *c, const css_token *ident,
 		}
 		toks[n++] = t;
 	}
+	calc_pct = 10.24;
+	if (ident->idata != NULL) {
+		bool m;
+		if ((lwc_string_caseless_isequal(ident->idata,
+				c->strings[LINE_HEIGHT], &m) == lwc_error_ok &&
+				m) ||
+		    (lwc_string_caseless_isequal(ident->idata,
+				c->strings[FONT_SIZE], &m) == lwc_error_ok &&
+				m))
+			calc_pct = 0.16;
+	}
 	made = malloc((n ? n : 1) * sizeof(*made));
 	if (made == NULL ||
 	    parserutils_vector_create(sizeof(css_token), 32, &out) !=
@@ -2130,7 +2290,8 @@ static css_error parsePropertyCalc(css_language *c, const css_token *ident,
 	}
 	for (i = 0; i < n; i++) {
 		if (calc_is_start(toks[i])) {
-			calc_ctx x = { toks, i, n, 0 };
+			struct calc_mm mm = { 0, 0, { { { 0 }, false, 0 } } };
+			calc_ctx x = { toks, i, n, 0, NULL };
 			calc_val v;
 			css_token tok;
 			bool ok;
@@ -2138,6 +2299,7 @@ static css_error parsePropertyCalc(css_language *c, const css_token *ident,
 			if (cssvar_is_func(toks[i], "min") ||
 			    cssvar_is_func(toks[i], "max") ||
 			    cssvar_is_func(toks[i], "clamp")) {
+				x.mm = &mm;
 				ok = calc_term(&x, &v);
 			} else {
 				x.i = i + 1;
@@ -2147,7 +2309,8 @@ static css_error parsePropertyCalc(css_language *c, const css_token *ident,
 					tokenIsChar(toks[x.i], ')');
 				x.i++;
 			}
-			if (!ok || !calc_make_token(&v, &tok))
+			if (!ok || !((exact && calc_exact_token(&v, &mm, &tok)) ||
+					calc_make_token(&v, &tok)))
 				goto done;
 			tok.line = toks[i]->line;
 			tok.col = toks[i]->col;
@@ -2185,6 +2348,18 @@ css_error handleDeclaration(css_language *c, const parserutils_vector *vector)
 	 * + In @font-face
 	 * + In ruleset
 	 */
+	if (c->regprop != NULL) {
+		consumeWhitespace(vector, &ctx);
+		ident = parserutils_vector_iterate(vector, &ctx);
+		if (ident == NULL || ident->type != CSS_TOKEN_IDENT)
+			return CSS_INVALID;
+		consumeWhitespace(vector, &ctx);
+		token = parserutils_vector_iterate(vector, &ctx);
+		if (token == NULL || tokenIsChar(token, ':') == false)
+			return CSS_INVALID;
+		return handle_regprop(c, ident, vector, ctx);
+	}
+
 	entry = parserutils_stack_get_current(c->context);
 	if (entry == NULL || entry->data == NULL)
 		return CSS_INVALID;

@@ -27,7 +27,26 @@
 #define AUTO INT_MIN
 
 /* Fixed point percentage (a) of an integer (b), to an integer */
-#define FPCT_OF_INT_TOINT(a, b) (FIXTOINT(FDIV((a * b), F_100)))
+#define FPCT_OF_INT_TOINT(a, b) (css_calc_is(a) ? \
+		(int) css_calc_px(NULL, NULL, (a), (b)) : \
+		(FIXTOINT(FDIV(((a) * (b)), F_100))))
+
+/**
+ * A percentage of base, which may be an expression such as 100% - 2em, for
+ * a box with the given style; not below 0 when it is a size.
+ */
+static inline int lh__pct(const css_unit_ctx *ctx,
+		const css_computed_style *style, css_fixed pct, int base,
+		bool size)
+{
+	float v;
+	if (!css_calc_is(pct))
+		return FPCT_OF_INT_TOINT(pct, base);
+	v = css_calc_px(style, ctx, pct, base);
+	if (size && v < 0)
+		v = 0;
+	return (int) (v < 0 ? v - 0.02f : v + 0.02f);
+}
 
 /**
  * Layout a block formatting context.
@@ -123,9 +142,13 @@ bool layout_flex(
 /** Whether a (flex type) box is a CSS grid container. */
 bool layout_box_is_grid(const struct box *b);
 
+/** Degrees a box (which has a style) is rotated by transform and rotate. */
+css_fixed layout_box_rotation(const struct box *box);
+
 /** Lay out a grid container (called by layout_flex). */
 bool layout_grid(struct box *grid, int available_width,
-		html_content *content, int max_height, int min_height);
+		html_content *content, int max_height, int min_height,
+		bool grow);
 
 /** Minimum and maximum content widths of a grid container's tracks. */
 void layout_grid_minmax(struct box *grid, html_content *content,
@@ -376,6 +399,21 @@ static inline enum css_align_self_e lh__box_align_self(
 	return align_self;
 }
 
+/** Add a percentage, or an expression with one, to fixed + frac * base. */
+static inline void lh__pct_parts(const css_unit_ctx *ctx,
+		const css_computed_style *style, css_fixed pct,
+		int *fixed, float *frac)
+{
+	float at0;
+	if (!css_calc_is(pct)) {
+		*frac += FIXTOFLT(FDIV(pct, F_100));
+		return;
+	}
+	at0 = css_calc_px(style, ctx, pct, 0);
+	*fixed += (int) at0;
+	*frac += (css_calc_px(style, ctx, pct, 1000) - at0) / 1000;
+}
+
 /**
  * Determine width of margin, borders, and padding on one side of a box.
  *
@@ -410,7 +448,8 @@ static inline void calculate_mbp_width(
 		type = margin_funcs[side](style, &value, &unit);
 		if (type == CSS_MARGIN_SET) {
 			if (unit == CSS_UNIT_PCT) {
-				*frac += FIXTOFLT(FDIV(value, F_100));
+				lh__pct_parts(unit_len_ctx, style, value,
+						fixed, frac);
 			} else {
 				*fixed += FIXTOINT(css_unit_len2device_px(
 						style, unit_len_ctx,
@@ -434,7 +473,7 @@ static inline void calculate_mbp_width(
 	if (padding) {
 		padding_funcs[side](style, &value, &unit);
 		if (unit == CSS_UNIT_PCT) {
-			*frac += FIXTOFLT(FDIV(value, F_100));
+			lh__pct_parts(unit_len_ctx, style, value, fixed, frac);
 		} else {
 			*fixed += FIXTOINT(css_unit_len2device_px(
 					style, unit_len_ctx,
@@ -595,8 +634,8 @@ static inline void layout_find_dimensions(
 
 		if (wtype == CSS_WIDTH_SET) {
 			if (unit == CSS_UNIT_PCT) {
-				*width = FPCT_OF_INT_TOINT(
-						value, available_width);
+				*width = lh__pct(unit_len_ctx, style,
+						value, available_width, true);
 			} else {
 				*width = FIXTOINT(css_unit_len2device_px(
 						style, unit_len_ctx,
@@ -626,8 +665,9 @@ static inline void layout_find_dimensions(
 			    unit_len_ctx->viewport_height > 0) {
 				/* fixed: its containing block is the
 				 * viewport (CSS 2.1 10.1, 10.5) */
-				*height = FPCT_OF_INT_TOINT(value, FIXTOINT(
-					unit_len_ctx->viewport_height));
+				*height = lh__pct(unit_len_ctx, style, value,
+					FIXTOINT(unit_len_ctx->viewport_height),
+					true);
 			} else if (unit == CSS_UNIT_PCT) {
 				enum css_height_e cbhtype;
 
@@ -688,15 +728,15 @@ static inline void layout_find_dimensions(
 					 * containing block has a valid
 					 * specified height.
 					 * (CSS 2.1 Section 10.5) */
-					*height = FPCT_OF_INT_TOINT(value,
-						containing_block->height);
+					*height = lh__pct(unit_len_ctx, style, value,
+						containing_block->height, true);
 				} else if ((!box->parent ||
 						!box->parent->parent) &&
 						viewport_height >= 0) {
 					/* If root element or it's child
 					 * (HTML or BODY) */
-					*height = FPCT_OF_INT_TOINT(value,
-							viewport_height);
+					*height = lh__pct(unit_len_ctx, style, value,
+							viewport_height, true);
 				} else {
 					/* precentage height not permissible
 					 * treat height as auto */
@@ -740,8 +780,8 @@ static inline void layout_find_dimensions(
 
 		if (type == CSS_MAX_WIDTH_SET) {
 			if (unit == CSS_UNIT_PCT) {
-				*max_width = FPCT_OF_INT_TOINT(value,
-						available_width);
+				*max_width = lh__pct(unit_len_ctx, style, value,
+						available_width, true);
 			} else {
 				*max_width = FIXTOINT(css_unit_len2device_px(
 						style, unit_len_ctx,
@@ -767,8 +807,8 @@ static inline void layout_find_dimensions(
 
 		if (type == CSS_MIN_WIDTH_SET) {
 			if (unit == CSS_UNIT_PCT) {
-				*min_width = FPCT_OF_INT_TOINT(value,
-						available_width);
+				*min_width = lh__pct(unit_len_ctx, style, value,
+						available_width, true);
 			} else {
 				*min_width = FIXTOINT(css_unit_len2device_px(
 						style, unit_len_ctx,
@@ -849,8 +889,8 @@ static inline void layout_find_dimensions(
 
 			if (type == CSS_MARGIN_SET) {
 				if (unit == CSS_UNIT_PCT) {
-					margin[i] = FPCT_OF_INT_TOINT(value,
-							available_width);
+					margin[i] = lh__pct(unit_len_ctx, style, value,
+							available_width, false);
 				} else {
 					margin[i] = FIXTOINT(css_unit_len2device_px(
 							style, unit_len_ctx,
@@ -868,8 +908,8 @@ static inline void layout_find_dimensions(
 			padding_funcs[i](style, &value, &unit);
 
 			if (unit == CSS_UNIT_PCT) {
-				padding[i] = FPCT_OF_INT_TOINT(value,
-						available_width);
+				padding[i] = lh__pct(unit_len_ctx, style, value,
+						available_width, true);
 			} else {
 				padding[i] = FIXTOINT(css_unit_len2device_px(
 						style, unit_len_ctx,

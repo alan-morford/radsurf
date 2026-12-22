@@ -190,6 +190,13 @@ enum css_properties_e {
 	CSS_PROP_CONTAINER_TYPE	= 0x0a4,
 	CSS_PROP_CONTAINER_NAME	= 0x0a5,
 	CSS_PROP_LINE_CLAMP	= 0x0a6,
+	CSS_PROP_POINTER_EVENTS	= 0x0a7,
+	/* the translate, rotate and scale properties */
+	CSS_PROP_NS_ITRANS_X	= 0x0a8,
+	CSS_PROP_NS_ITRANS_Y	= 0x0a9,
+	CSS_PROP_NS_IROTATE	= 0x0aa,
+	CSS_PROP_NS_ISCALE_X	= 0x0ab,
+	CSS_PROP_NS_ISCALE_Y	= 0x0ac,
 
 	CSS_N_PROPERTIES
 };
@@ -1000,6 +1007,13 @@ enum css_word_break_e {
 	CSS_WORD_BREAK_BREAK_ALL	= 0x2,
 	CSS_WORD_BREAK_KEEP_ALL	= 0x3,
 	CSS_WORD_BREAK_BREAK_WORD	= 0x4
+};
+
+/* the SVG values are all "auto" on a page's boxes */
+enum css_pointer_events_e {
+	CSS_POINTER_EVENTS_INHERIT	= 0x0,
+	CSS_POINTER_EVENTS_AUTO		= 0x1,
+	CSS_POINTER_EVENTS_NONE		= 0x2
 };
 
 /* 1 to 14: that many lines */

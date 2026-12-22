@@ -30,6 +30,8 @@
 #include "netsurf/browser_window.h"
 #include "netsurf/content.h"
 #include "content/hlcache.h"
+#include "desktop/browser_history.h"
+#include "desktop/browser_private.h"
 #include "html/html_save.h"
 /* from html/box_special.h (that header needs html internals) */
 char *html_image_source(dom_node *img);
@@ -473,6 +475,34 @@ static const char reader_css[] =
 	"#r td,#r th{border:1px solid #ddd;padding:.2em .4em}";
 
 /* exported interface documented in webos.h */
+/* is this address one of the pages made here */
+bool webos_reader_is_page(nsurl *url)
+{
+	static const char pre[] = "file://" WEBOS_USER_DIR "/reader-";
+
+	return url != NULL &&
+		strncmp(nsurl_access(url), pre, sizeof(pre) - 1) == 0;
+}
+
+/* back from reader view to the page it was made from */
+static bool reader_close(struct browser_window *bw, struct hlcache_handle *h)
+{
+	/* the page's <base> is the address of the original */
+	nsurl *page = html_get_base_url(h);
+	struct history_entry *back = NULL;
+
+	if (page == NULL || webos_reader_is_page(page))
+		return false;
+	if (browser_window_history_back_available(bw))
+		back = bw->history->current->back;
+	/* Back keeps the place in the page */
+	if (back != NULL && nsurl_compare(back->page.url, page,
+			NSURL_COMPLETE))
+		return browser_window_history_back(bw, false) == NSERROR_OK;
+	webos_gui_navigate(nsurl_access(page));
+	return true;
+}
+
 bool webos_reader_open(struct browser_window *bw)
 {
 	struct hlcache_handle *h;
@@ -498,6 +528,8 @@ bool webos_reader_open(struct browser_window *bw)
 	if (doc == NULL)
 		return false;
 	page = hlcache_handle_get_url(h);
+	if (webos_reader_is_page(page))
+		return reader_close(bw, h);
 
 	if (dom_html_document_get_body((dom_html_document *)doc,
 				       (dom_html_element **)&body) !=

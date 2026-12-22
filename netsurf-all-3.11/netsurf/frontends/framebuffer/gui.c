@@ -1357,9 +1357,10 @@ static void webos_site_state(nsurl *url)
 	for (i = 0; k != NULL && k[i] != 0; i++)
 		if (k[i] == '"' || k[i] == '\\' || (unsigned char)k[i] < 0x20)
 			k = NULL;
-	snprintf(json, sizeof json, "{\"site\":\"%s\",\"js\":%s}",
+	snprintf(json, sizeof json, "{\"site\":\"%s\",\"js\":%s,\"reader\":%s}",
 		 k != NULL ? k : "",
-		 k != NULL && site_js_effective(k) ? "true" : "false");
+		 k != NULL && site_js_effective(k) ? "true" : "false",
+		 webos_reader_is_page(url) ? "true" : "false");
 	webos_js_call("siteState", json);
 	free(key);
 }
@@ -5168,7 +5169,8 @@ gui_window_place_caret(struct gui_window *g, int x, int y, int height,
 		 */
 		int sy = bwidget->scrolly + bwidget->pany;
 		int visible = WEBOS_KEYBOARD_TOP - fbtk_get_absy(g->browser);
-		if ((y - sy) < 0 || (y + height - sy) > (visible - 20)) {
+		if (!webos_caret_restoring && ((y - sy) < 0 ||
+				(y + height - sy) > (visible - 20))) {
 			widget_scroll_y(g, y - visible / 3, true);
 		}
 	}

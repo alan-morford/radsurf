@@ -1,0 +1,7 @@
+<!DOCTYPE html><title>taps</title><style>body{margin:0;font:20px sans-serif}a,button,input{display:block;margin:10px;height:30px}
+#ov{position:fixed;top:0;left:0;right:0;bottom:0;pointer-events:none}#ov b{position:absolute;right:10px;top:10px;pointer-events:auto}
+#no{pointer-events:none}</style>
+<a href="#" onclick="log('hash')">hash link</a><a href="#x">to x</a><button onclick="log('button')">under overlay</button>
+<a id=no href="gone.html">disabled link</a><input id=i><div id=out>loaded</div><div style="height:1500px"></div><div id=x>X</div><div style="height:1500px"></div>
+<div id=ov><b onclick="log('overlay child')">CHILD</b></div>
+<script>var out=document.getElementById("out"),ov=document.getElementById("ov");window.t0=Math.random();function log(s){out.textContent+=' '+s;console.log('TT '+s+' '+(window.t1==window.t0?'same page':'?')+' y='+scrollY+' '+location.href)}window.t1=t0;console.log('TT load '+location.href+' cs='+getComputedStyle(ov).pointerEvents);addEventListener('hashchange',function(){log('hashchange')})</script>

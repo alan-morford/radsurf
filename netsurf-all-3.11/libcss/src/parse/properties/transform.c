@@ -99,7 +99,8 @@ static bool skip_args(const parserutils_vector *vector, int32_t *ctx)
 static void add(css_fixed *acc, uint32_t *acc_unit, bool *have,
 		css_fixed v, uint32_t u)
 {
-	if (*have && *acc_unit == u) {
+	if (*have && *acc_unit == u && !(u == UNIT_PCT &&
+			(css_calc_is(v) || css_calc_is(*acc)))) {
 		*acc += v;
 	} else if (v != 0 || !*have) {
 		*acc = v;
@@ -413,6 +414,174 @@ invalid:
 	return CSS_INVALID;
 }
 
+
+/* the end of a value? */
+static bool at_end(const parserutils_vector *vector, int32_t *ctx)
+{
+	const css_token *t;
+	consumeWhitespace(vector, ctx);
+	t = parserutils_vector_peek(vector, *ctx);
+	return t == NULL || tokenIsChar(t, '!');
+}
+
+static bool take_none(css_language *c, const parserutils_vector *vector,
+		int32_t *ctx)
+{
+	bool match;
+	const css_token *t = parserutils_vector_peek(vector, *ctx);
+	if (t == NULL || t->type != CSS_TOKEN_IDENT ||
+	    lwc_string_caseless_isequal(t->idata, c->strings[NONE],
+			&match) != lwc_error_ok || !match)
+		return false;
+	parserutils_vector_iterate(vector, ctx);
+	return true;
+}
+
+/* inherit, initial, ... for each of the n properties from op */
+static css_error ind_flag(css_language *c, const parserutils_vector *vector,
+		int32_t *ctx, css_style *result, opcode_t op, int n,
+		bool *done)
+{
+	const css_token *t = parserutils_vector_peek(vector, *ctx);
+	enum flag_value flag;
+	css_error error = CSS_OK;
+	int i;
+
+	*done = false;
+	if (t == NULL)
+		return CSS_INVALID;
+	flag = get_css_flag_value(c, t);
+	if (flag == FLAG_VALUE__NONE)
+		return CSS_OK;
+	*done = true;
+	parserutils_vector_iterate(vector, ctx);
+	for (i = 0; i < n && error == CSS_OK; i++)
+		error = css_stylesheet_style_flag_value(result, flag, op + i);
+	return error;
+}
+
+static css_error ind_set(css_style *result, opcode_t op, css_fixed v,
+		uint32_t unit)
+{
+	css_error error = css__stylesheet_style_appendOPV(result, op, 0,
+			NS_TRANSLATE_SET);
+	if (error == CSS_OK)
+		error = css__stylesheet_style_vappend(result, 2, v, unit);
+	return error;
+}
+
+/* translate: none | x [y [z]] (z is ignored) */
+css_error css__parse_translate(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result)
+{
+	int32_t orig_ctx = *ctx;
+	css_fixed v[3] = { 0, 0, 0 };
+	uint32_t u[3] = { UNIT_PX, UNIT_PX, UNIT_PX };
+	bool done;
+	int n;
+	css_error error = ind_flag(c, vector, ctx, result,
+			CSS_PROP_NS_ITRANS_X, 2, &done);
+
+	if (error == CSS_OK && !done) {
+		if (!take_none(c, vector, ctx)) {
+			for (n = 0; n < 3 && !at_end(vector, ctx); n++)
+				if (arg(c, vector, ctx, &v[n], &u[n]) !=
+						CSS_OK)
+					break;
+			if (n == 0 || !at_end(vector, ctx))
+				error = CSS_INVALID;
+		}
+		if (error == CSS_OK)
+			error = ind_set(result, CSS_PROP_NS_ITRANS_X,
+					v[0], u[0]);
+		if (error == CSS_OK)
+			error = ind_set(result, CSS_PROP_NS_ITRANS_Y,
+					v[1], u[1]);
+	}
+	if (error != CSS_OK)
+		*ctx = orig_ctx;
+	return error;
+}
+
+/* rotate: none | [z] <angle> (around the other axes: not drawn) */
+css_error css__parse_rotate(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result)
+{
+	int32_t orig_ctx = *ctx;
+	const css_token *t;
+	float deg = 0;
+	bool done;
+	css_error error = ind_flag(c, vector, ctx, result,
+			CSS_PROP_NS_IROTATE, 1, &done);
+
+	if (error == CSS_OK && !done) {
+		if (!take_none(c, vector, ctx)) {
+			bool flat = false;
+			t = parserutils_vector_peek(vector, *ctx);
+			if (t != NULL && t->type == CSS_TOKEN_IDENT &&
+			    lwc_string_length(t->idata) == 1) {
+				char a = lwc_string_data(t->idata)[0] | 0x20;
+				if (a < 'x' || a > 'z')
+					error = CSS_INVALID;
+				flat = a != 'z';
+				parserutils_vector_iterate(vector, ctx);
+			}
+			if (error == CSS_OK)
+				error = angle_arg(c, vector, ctx, &deg);
+			if (error == CSS_OK && !at_end(vector, ctx))
+				error = CSS_INVALID;
+			if (flat)
+				deg = 0;
+			deg = fmodf(deg, 360.0f);
+			if (deg < 0)
+				deg += 360.0f;
+			if (deg > 359.95f)
+				deg = 0;
+		}
+		if (error == CSS_OK)
+			error = ind_set(result, CSS_PROP_NS_IROTATE,
+					FLTTOFIX(deg), UNIT_PX);
+	}
+	if (error != CSS_OK)
+		*ctx = orig_ctx;
+	return error;
+}
+
+/* scale: none | x [y [z]] (z is ignored) */
+css_error css__parse_scale(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result)
+{
+	int32_t orig_ctx = *ctx;
+	float v[3] = { 1, 1, 1 };
+	bool done;
+	int n;
+	css_error error = ind_flag(c, vector, ctx, result,
+			CSS_PROP_NS_ISCALE_X, 2, &done);
+
+	if (error == CSS_OK && !done) {
+		if (!take_none(c, vector, ctx)) {
+			for (n = 0; n < 3 && !at_end(vector, ctx); n++)
+				if (num_arg(vector, ctx, &v[n]) != CSS_OK)
+					break;
+			if (n == 0 || !at_end(vector, ctx))
+				error = CSS_INVALID;
+			if (n == 1)
+				v[1] = v[0];
+		}
+		if (error == CSS_OK)
+			error = ind_set(result, CSS_PROP_NS_ISCALE_X,
+					FLTTOFIX(v[0]), UNIT_PX);
+		if (error == CSS_OK)
+			error = ind_set(result, CSS_PROP_NS_ISCALE_Y,
+					FLTTOFIX(v[1]), UNIT_PX);
+	}
+	if (error != CSS_OK)
+		*ctx = orig_ctx;
+	return error;
+}
 
 /* transform-origin: x [y [z]] as -ns-torigin-x/-y (z is ignored) */
 static int origin_kw(css_language *c, const css_token *t)

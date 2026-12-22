@@ -99,6 +99,11 @@ struct css_computed_style_i {
  * ns_bg_size_h                     1 + 5           4
  * ns_bg_size_w                     1 + 5           4
  * ns_gradient                      1             sizeof(ptr)
+ * ns_irotate                       1 + 5           4
+ * ns_iscale_x                      1 + 5           4
+ * ns_iscale_y                      1 + 5           4
+ * ns_itrans_x                      1 + 5           4
+ * ns_itrans_y                      1 + 5           4
  * ns_radius_bl                     1 + 5           4
  * ns_radius_br                     1 + 5           4
  * ns_radius_tl                     1 + 5           4
@@ -129,6 +134,7 @@ struct css_computed_style_i {
  * page_break_after                 3             
  * page_break_before                3             
  * page_break_inside                2             
+ * pointer_events                   2             
  * position                         3             
  * right                            2 + 5           4
  * row_gap                          2 + 5           4
@@ -181,9 +187,9 @@ struct css_computed_style_i {
  * quotes                           1             sizeof(ptr)
  * 
  * ---                            ---             ---
- *                                593 bits        308 + 23sizeof(ptr) bytes
+ *                                625 bits        328 + 23sizeof(ptr) bytes
  *                                ===================
- *                                383 + 23sizeof(ptr) bytes
+ *                                407 + 23sizeof(ptr) bytes
  * 
  * Bit allocations:
  * 
@@ -226,41 +232,45 @@ struct css_computed_style_i {
  * 11 nnnnnnssssssrrrrrraaaaaaddddddvv
  * ns_torigin_x; ns_rotate; ns_radius_tr; ns_radius_tl; ns_radius_br; visibility
  * 
- * 12 nnnnnnssssssbbbbbbllllllccccccuu
- * ns_radius_bl; ns_bg_size_w; ns_bg_size_h; list_style_type; cursor;
+ * 12 nnnnnnssssssiiiiiiccccccaaaaaauu
+ * ns_radius_bl; ns_itrans_y; ns_itrans_x; ns_iscale_y; ns_iscale_x;
  * unicode_bidi
  * 
- * 13 tttttdddddbbbbrrrreeeeooooiiiixx
- * text_decoration; display; break_inside; break_before; break_after;
- * border_top_style; border_right_style; text_overflow
+ * 13 nnnnnnssssssbbbbbbllllllcccccctt
+ * ns_irotate; ns_bg_size_w; ns_bg_size_h; list_style_type; cursor;
+ * text_overflow
  * 
- * 14 ppoouullffnnaaeeiimmddccttssrrCC
+ * 14 tttttdddddbbbbrrrreeeeooooiiiiaa
+ * text_decoration; display; break_inside; break_before; break_after;
+ * border_top_style; border_right_style; table_layout
+ * 
+ * 15 ppoouullffnnaaeeiimmddccttssrrCC
  * page_break_inside; overflow_wrap; outline_color; list_style_position;
  * font_variant; font_style; float; flex_wrap; fill; empty_cells; direction;
  * content; container_type; column_span; column_rule_color; column_fill
  * 
- * 15 bbbbbbbbbbbaaaaaaaaaaavvvvvvvvvw
+ * 16 bbbbbbbbbbbaaaaaaaaaaavvvvvvvvvw
  * border_spacing; background_position; vertical_align; widows
  * 
- * 16 ooojjjffflllcccbbbaaaiiigggttssr
+ * 17 ooojjjffflllcccbbbaaaiiigggssppt
  * object_fit; justify_content; font_family; flex_direction; clear;
- * background_repeat; align_self; align_items; align_content; table_layout;
- * stroke; stroke_opacity
+ * background_repeat; align_self; align_items; align_content; stroke;
+ * pointer_events; stroke_opacity
  * 
- * 17 ccaabboorrddeettkkggssqpOinNljum
+ * 18 ccaabboorrddeettkkggssqpOinNljum
  * column_count; caption_side; box_sizing; border_top_color;
  * border_right_color; border_left_color; border_collapse; border_bottom_color;
  * background_color; background_attachment; aspect_ratio; quotes; orphans;
  * order; opacity; ns_shadow; ns_gradient; list_style_image; justify_self;
  * justify_items; grid_template_rows
  * 
- * 18 gridcoautflpnemCb...............
+ * 19 gridcoautflpnemCb...............
  * grid_template_columns; grid_template_areas; grid_row_start; grid_row_end;
  * grid_column_start; grid_column_end; grid_auto_rows; grid_auto_flow;
  * grid_auto_columns; flex_shrink; flex_grow; fill_opacity; counter_reset;
  * counter_increment; container_name; color; background_image
  */
-	uint32_t bits[19];
+	uint32_t bits[20];
 	
 	css_fixed aspect_ratio;
 	css_color background_color;
@@ -323,6 +333,11 @@ struct css_computed_style_i {
 	css_fixed ns_bg_size_h;
 	css_fixed ns_bg_size_w;
 	lwc_string *ns_gradient;
+	css_fixed ns_irotate;
+	css_fixed ns_iscale_x;
+	css_fixed ns_iscale_y;
+	css_fixed ns_itrans_x;
+	css_fixed ns_itrans_y;
 	css_fixed ns_radius_bl;
 	css_fixed ns_radius_br;
 	css_fixed ns_radius_tl;

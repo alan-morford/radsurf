@@ -150,6 +150,41 @@ css_fixed css_unit_len2device_px(
 		const css_fixed length,
 		const css_unit unit);
 
+/**
+ * An expression that mixes a percentage with lengths, as calc(100% - 2em) or
+ * min(100%, 40em): not known before layout.  Each distinct one is kept once,
+ * and a percentage (CSS_UNIT_PCT) with css_calc_is() true refers to it.
+ */
+#define CSS_CALC_TERMS 11
+typedef struct css_calc {
+	enum { CSS_CALC_SUM, CSS_CALC_MIN, CSS_CALC_MAX, CSS_CALC_CLAMP } kind;
+	int n;				/**< sums (1 for CSS_CALC_SUM) */
+	/** px em rem ex ch % vw vh vmin vmax, and unused */
+	float v[3][CSS_CALC_TERMS];
+} css_calc;
+
+#define CSS_CALC_BASE 0x40000000	/* 1048576% */
+
+static inline bool css_calc_is(css_fixed pct)
+{
+	return pct >= CSS_CALC_BASE;
+}
+
+/** The percentage standing for an expression, or 0 if there are too many. */
+css_fixed css_calc_intern(const css_calc *calc);
+
+/**
+ * Value of a percentage, which may be an expression.
+ *
+ * \param style  the element's style, or NULL (then 1em is 16px)
+ * \param ctx    length conversion context, or NULL
+ * \param pct    the percentage
+ * \param base   what it is of, in device pixels
+ * \return device pixels
+ */
+float css_calc_px(const css_computed_style *style, const css_unit_ctx *ctx,
+		css_fixed pct, float base);
+
 #ifdef __cplusplus
 }
 #endif

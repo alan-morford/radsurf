@@ -380,6 +380,17 @@ uint8_t css_computed_ns_tscale_y(const css_computed_style *style,
 		css_fixed *length, css_unit *unit);
 uint8_t css_computed_ns_tskew(const css_computed_style *style,
 		css_fixed *length, css_unit *unit);
+/** the translate, rotate and scale properties: applied outside transform */
+uint8_t css_computed_ns_itrans_x(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+uint8_t css_computed_ns_itrans_y(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+uint8_t css_computed_ns_irotate(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+uint8_t css_computed_ns_iscale_x(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+uint8_t css_computed_ns_iscale_y(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
 
 uint8_t css_computed_fill(const css_computed_style *style,
 		css_color *color);
@@ -596,6 +607,8 @@ uint8_t css_computed_text_overflow(const css_computed_style *style);
 uint8_t css_computed_overflow_wrap(const css_computed_style *style);
 uint8_t css_computed_word_break(const css_computed_style *style);
 uint8_t css_computed_container_type(const css_computed_style *style);
+
+uint8_t css_computed_pointer_events(const css_computed_style *style);
 
 uint8_t css_computed_line_clamp(const css_computed_style *style);
 /** space-separated names as written ("none" too), or NULL */

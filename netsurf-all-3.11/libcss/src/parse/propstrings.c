@@ -278,6 +278,10 @@ const stringmap_entry stringmap[LAST_KNOWN] = {
 	SMAP("container-type"),
 	SMAP("line-clamp"),
 	SMAP("-webkit-line-clamp"),
+	SMAP("pointer-events"),
+	SMAP("translate"),
+	SMAP("rotate"),
+	SMAP("scale"),
 
 	SMAP("inherit"),
 	SMAP("unset"),

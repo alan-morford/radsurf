@@ -1,0 +1,31 @@
+<!doctype html><meta charset=utf-8><style>
+@property --tx{syntax:"*";inherits:false;initial-value:0}
+@property --ty{syntax:"*";inherits:false;initial-value:0}
+@property --sx{syntax:"*";inherits:false;initial-value:1}
+@property --sy{syntax:"*";inherits:false;initial-value:1}
+@property --in{syntax:"<length>";inherits:true;initial-value:7px}
+@property --no{syntax:"*";inherits:false}
+body{margin:0;font:16px/1.5 Arial}
+.w{position:relative;height:60px;border-bottom:1px solid #ccc}
+.b{position:absolute;left:100px;top:10px;width:40px;height:20px;background:#07c}
+.tx{--tx:-50%;translate:var(--tx) var(--ty)}
+.ty{--ty:5px;translate:var(--tx) var(--ty)}
+.sx{--sx:0%;scale:var(--sx) var(--sy)}
+.s2{--sx:150%;--sy:150%;scale:var(--sx) var(--sy)}
+.leg{transform:var(--none,)}
+.lh{font-size:12px;line-height:calc(100% + .25rem)}
+.lh2{font-size:10px;line-height:calc(1.5/1)}
+</style>
+<div class=w><div class="b tx" id=a><div class="b ty" id=b></div></div></div>
+<div class=w><div class="b tx leg" id=c></div></div>
+<div class=w><div class="b sx" id=d></div></div>
+<div class=w><div class="b s2" id=e></div></div>
+<div class=w><div class="b" style="rotate:90deg" id=f></div></div>
+<div class=w><div class="b" style="translate:10px;transform:translateX(5px)" id=g></div></div>
+<div class=w><div class="b" style="width:var(--in)" id=h></div></div>
+<div class=w><div class="b" style="width:var(--no,33px)" id=i></div></div>
+<div class=w><div class="b" style="translate:none;scale:none;rotate:none" id=j></div></div>
+<div class=lh id=k>Line</div><div class=lh2 id=l>Line</div>
+<script>
+T4=function(){var r=[];'abcdefghijkl'.split('').forEach(function(i){var e=document.getElementById(i),b=e.getBoundingClientRect(),p=e.parentElement.getBoundingClientRect();r.push(i+':'+[b.left,i<'k'?b.top-p.top:0,b.width,b.height].map(function(v){return Math.round(v*10)/10}))});console.log('T4 '+r.join(' '))}
+onload=T4;</script>

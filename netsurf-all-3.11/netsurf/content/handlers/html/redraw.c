@@ -2348,12 +2348,13 @@ static bool redraw_box_rotation(const html_content *html,
 		float scale, float *deg, int *ox, int *oy)
 {
 	css_fixed rv = 0, ov = 0;
-	css_unit ru = CSS_UNIT_PX, ou = CSS_UNIT_PX;
+	css_unit ou = CSS_UNIT_PX;
 	int oxp = bw / 2, oyp = bh / 2;
 
-	if (box->style == NULL || box->object == NULL ||
-	    css_computed_ns_rotate(box->style, &rv, &ru) !=
-			CSS_NS_TRANSLATE_SET || rv == 0)
+	if (box->style == NULL || box->object == NULL)
+		return false;
+	rv = layout_box_rotation(box);
+	if (rv == 0)
 		return false;
 	if (css_computed_ns_torigin_x(box->style, &ov, &ou) ==
 			CSS_NS_TRANSLATE_SET)
@@ -2389,7 +2390,7 @@ static bool redraw_box_layer(const html_content *html,
 	css_fixed v = 0;
 	css_unit u = CSS_UNIT_PX;
 	float rot = 0, sx = 1, sy = 1, k = 0, op = 1, c, sn, ox, oy;
-	float l00, l01, l10, l11;
+	float l00, l01, l10, l11, irot = 0, isx = 1, isy = 1;
 
 	*hidden = false;
 	if (box->style == NULL)
@@ -2408,10 +2409,21 @@ static bool redraw_box_layer(const html_content *html,
 	if (css_computed_ns_tskew(box->style, &v, &u) ==
 			CSS_NS_TRANSLATE_SET)
 		k = FIXTOFLT(v);
-	if (fabsf(rot) < 0.01f && fabsf(sx - 1) < 0.002f &&
+	/* the rotate and scale properties */
+	if (css_computed_ns_irotate(box->style, &v, &u) ==
+			CSS_NS_TRANSLATE_SET)
+		irot = FIXTOFLT(v);
+	if (css_computed_ns_iscale_x(box->style, &v, &u) ==
+			CSS_NS_TRANSLATE_SET)
+		isx = FIXTOFLT(v);
+	if (css_computed_ns_iscale_y(box->style, &v, &u) ==
+			CSS_NS_TRANSLATE_SET)
+		isy = FIXTOFLT(v);
+	if (fabsf(irot) < 0.01f && fabsf(isx - 1) < 0.002f &&
+	    fabsf(isy - 1) < 0.002f && fabsf(rot) < 0.01f && fabsf(sx - 1) < 0.002f &&
 	    fabsf(sy - 1) < 0.002f && fabsf(k) < 0.002f && op >= 0.995f)
 		return false;
-	if (fabsf(sx) < 0.002f || fabsf(sy) < 0.002f) {
+	if (fabsf(sx * isx) < 0.002f || fabsf(sy * isy) < 0.002f) {
 		*hidden = true;
 		return true;
 	}
@@ -2434,6 +2446,18 @@ static bool redraw_box_layer(const html_content *html,
 	l01 = c * k * sx - sn * sy;
 	l10 = sn * sx;
 	l11 = sn * k * sx + c * sy;
+	/* rotate(irot) * scale(isx, isy) * that */
+	l00 *= isx; l01 *= isx;
+	l10 *= isy; l11 *= isy;
+	if (irot != 0) {
+		float a = l00, b = l01;
+		c = cosf(irot * 0.017453293f);
+		sn = sinf(irot * 0.017453293f);
+		l00 = c * a - sn * l10;
+		l01 = c * b - sn * l11;
+		l10 = sn * a + c * l10;
+		l11 = sn * b + c * l11;
+	}
 	m[0] = l00; m[1] = l10; m[2] = l01; m[3] = l11;
 	m[4] = ox - (l00 * ox + l01 * oy);
 	m[5] = oy - (l10 * ox + l11 * oy);

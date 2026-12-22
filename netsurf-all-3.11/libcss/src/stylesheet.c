@@ -289,6 +289,7 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet)
 	}
 
 	/* var() values */
+	css__regprops_free(sheet);
 	for (index = 0; index < sheet->n_varblobs; index++) {
 		css_varblob *b = sheet->varblobs[index];
 		int32_t t;

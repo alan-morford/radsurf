@@ -42,3 +42,43 @@
 #define ABORT_ON_ASSERT_FAILURE 1
 
 #include "dlmalloc.inc"
+
+/*
+ * malloc_trim() only gives back memory from the top of the heap: after a big
+ * page is left, one small block up there kept tens of MB of free chunks
+ * below it resident.  This drops the whole pages inside the large free
+ * chunks; they stay part of the heap and read as zeroes when used again
+ * (the allocator keeps nothing in the inside of a free chunk).
+ * Returns the number of bytes dropped.
+ */
+size_t ns_malloc_release(void);
+size_t ns_malloc_release(void)
+{
+	const size_t page = 4096, least = 64 * 1024;
+	size_t dropped = 0;
+	msegmentptr s;
+
+	ensure_initialization();
+	if (!is_initialized(gm) || PREACTION(gm))
+		return 0;
+	for (s = &gm->seg; s != 0; s = s->next) {
+		mchunkptr q = align_as_chunk(s->base);
+		while (segment_holds(s, q) && q != gm->top &&
+		       q->head != FENCEPOST_HEAD) {
+			size_t sz = chunksize(q);
+			if (!is_inuse(q) && sz >= least) {
+				/* past the free chunk's own links, up to
+				 * the size kept in its last word */
+				size_t a = ((size_t) q + sizeof(tchunk) +
+						page - 1) & ~(page - 1);
+				size_t b = ((size_t) q + sz) & ~(page - 1);
+				if (b > a && madvise((void *) a, b - a,
+						MADV_DONTNEED) == 0)
+					dropped += b - a;
+			}
+			q = next_chunk(q);
+		}
+	}
+	POSTACTION(gm);
+	return dropped;
+}

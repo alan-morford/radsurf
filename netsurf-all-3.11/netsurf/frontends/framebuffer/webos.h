@@ -65,6 +65,9 @@ void webos_pdl_init(void);
 /** Text entry focus changed; show/hide the system keyboard. */
 void webos_keyboard_want(bool want);
 
+/* the caret is being put back after a new layout: not a user action */
+extern bool webos_caret_restoring;
+
 /** last SDL call/main loop stage (libnsfb), for hang diagnosis */
 extern const char * volatile nsfb_webos_stage;
 extern volatile unsigned nsfb_webos_present_gate_ms;
@@ -203,6 +206,8 @@ extern int webos_instance;
 void webos_download_cancel(int id);
 struct browser_window;
 bool webos_reader_open(struct browser_window *bw);
+/* is this address a reader view page */
+bool webos_reader_is_page(struct nsurl *url);
 
 #endif
 /**

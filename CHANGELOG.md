@@ -7,6 +7,16 @@
 - **Cookies and sites' stored data moved** from the USB drive, where any computer could read them, to RadSurf's own encrypted folder. You stay signed in.
 
 ### Fixes
+- **Reader View switches back:** tapping it again returns to the normal page; the menu says "Exit Reader View" there.
+- **The keyboard stays up** when a page redraws itself while you type (Amazon's sign-in). If you close it yourself, it stays closed until you tap a box.
+- **`href="#"` and `page?query#part` links** no longer reload the page, which undid what the tap had just done (menus on mazzinia.ddns.net).
+- **`pointer-events: none`:** taps go through invisible overlays, and disabled links stay dead.
+- **Amazon's browser check** before sign-in finishes: a page's own start-up script may run up to 40 seconds instead of 15.
+- **Memory is given back** to webOS after leaving a big page; it was kept, and webOS could then close RadSurf.
+- **`calc()`, `min()`, `max()` and `clamp()` that mix a percentage with a length** (`calc(100% - 40px)`) are exact in sizes, margins, padding, offsets and translations. They were worked out for a 1024-pixel-wide container, so narrow columns came out wrong.
+- **`translate`, `rotate` and `scale`** as properties of their own, and **`@property`** (its initial value and `inherits`). Sites made with Tailwind 4 rely on all of them.
+- **`aspect-ratio`** works on flex and grid boxes: photo cards had no height (nfl.com).
+- `line-height` and `font-size` with a percentage inside `calc()` use the font size.
 - **Forms made by scripts** (most sign-in pages of modern sites): the submit button and Enter did nothing. Fields a script added to a form were not sent.
 - **Borders using variables** (`border: 1px solid var(--color)`) were dropped entirely; they now draw.
 - **Modern colours:** `rgb(0 0 0 / 50%)`, `hsl()` with spaces, `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color()`, `color-mix()` and `light-dark()`.

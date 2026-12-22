@@ -871,7 +871,9 @@ table_calculate_column_types(const css_unit_ctx *unit_len_ctx, struct box *table
 
 				if (type == CSS_WIDTH_SET && unit == CSS_UNIT_PCT) {
 					col[i].type = COLUMN_WIDTH_PERCENT;
-					col[i].width = FIXTOINT(value);
+					col[i].width = (int) (css_calc_px(
+							cell->style, unit_len_ctx,
+							value, 1000) / 10);
 					if (col[i].width < 0)
 						col[i].width = 0;
 				} else if (type == CSS_WIDTH_AUTO) {
@@ -944,7 +946,9 @@ table_calculate_column_types(const css_unit_ctx *unit_len_ctx, struct box *table
 				if (type == CSS_WIDTH_SET && unit == CSS_UNIT_PCT &&
 				    percent_columns + unknown_columns ==
 				    cell->columns) {
-					int width = (FIXTOFLT(value) -
+					int width = (css_calc_px(cell->style,
+							unit_len_ctx, value,
+							1000) / 10 -
 						     percent_width) / unknown_columns;
 					if (width < 0)
 						width = 0;

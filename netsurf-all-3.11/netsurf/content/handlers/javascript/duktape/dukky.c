@@ -86,6 +86,8 @@ struct jsheap {
 	 * freeze the page for the whole limit, again and again) */
 	char *hot[8];
 	int n_hot;
+	char *page; /**< the page's own URL, as its inline scripts' name */
+	uint64_t own_checked;
 	uint64_t hot_checked;
 };
 
@@ -700,6 +702,7 @@ static void dukky_destroyheap(jsheap *heap)
 	duk_destroy_heap(heap->ctx);
 	while (heap->n_hot > 0)
 		free(heap->hot[--heap->n_hot]);
+	free(heap->page);
 	free(heap);
 }
 
@@ -943,6 +946,11 @@ static void dukky_destroythread(jsthread *thread)
 	/* a page's worth of memory was just freed: hand what we can back
 	 * to the system, which closes apps that hold too much */
 	malloc_trim(0);
+	{
+		/* once the rest of the page has gone too */
+		extern void webos_release_later(void);
+		webos_release_later();
+	}
 #endif
 
 	/* And if the heap should now go, blow it away */
@@ -1013,6 +1021,7 @@ unsigned int dukky_debug_budget_ms = 0;
 duk_bool_t dukky_check_timeout(void *udata)
 {
 #define JS_EXEC_TIMEOUT_MS 15000 /* framework hydration (MLB) runs ~9 s in one task here */
+#define JS_EXEC_OWN_TIMEOUT_MS 40000
 	jsheap *heap = (jsheap *) udata;
 	uint64_t now;
 
@@ -1052,6 +1061,30 @@ duk_bool_t dukky_check_timeout(void *udata)
 					return true;
 				}
 			}
+		}
+	}
+	/* a page's own inline script may take longer: that is where sites
+	 * have the "checking your browser" step before the page proper (17 s
+	 * here for Amazon's sign-in).  The user can still leave the page. */
+	if (heap->exec_start_time != 0 && heap->exec_budget == 0 &&
+	    heap->page != NULL &&
+	    now > heap->exec_start_time + JS_EXEC_TIMEOUT_MS &&
+	    now <= heap->exec_start_time + JS_EXEC_OWN_TIMEOUT_MS) {
+		char file[512];
+		int idx;
+		if (now - heap->own_checked < 100)
+			return false;
+		for (idx = 0; idx < 64 &&
+			     duk_qjs_stack_file(idx, file, sizeof file); idx++) {
+			if (strncmp(file, "http://", 7) != 0 &&
+			    strncmp(file, "https://", 8) != 0)
+				continue;
+			file[strcspn(file, "?#")] = '\0';
+			if (strcmp(file, heap->page) == 0) {
+				heap->own_checked = now;
+				return false;
+			}
+			break;
 		}
 	}
 	if (heap->exec_start_time != 0 && dukky_debug_budget_ms == 0 &&
@@ -1368,8 +1401,12 @@ js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name)
 	/* inline code (named \001 + its page's URL): not a script URL to
 	 * remember as slow */
 	bool inline_code = name != NULL && name[0] == '\001';
-	if (inline_code)
+	if (inline_code) {
+		jsheap *heap = dukky_heap_of(CTX);
 		name++;
+		free(heap->page);
+		heap->page = slow_script_key(name);
+	}
 	char *slow_key = inline_code ? NULL : slow_script_key(name);
 	bool known_slow = false;
 	nsu_getmonotonic_ms(&jt0);

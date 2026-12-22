@@ -975,7 +975,9 @@ static nserror nsurl__create_from_section(const char * const url_s,
 		break;
 
 	case URL_FRAGMENT:
-		if (length != 0) {
+		/* "page#" has a fragment, an empty one: a link to it stays
+		 * on the page */
+		if (length != 0 || url_s[pegs->fragment] == '#') {
 			if (lwc_intern_string(norm_start, length,
 					&url->fragment) != lwc_error_ok) {
 				return NSERROR_NOMEM;

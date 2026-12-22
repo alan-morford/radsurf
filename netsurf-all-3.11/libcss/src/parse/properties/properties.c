@@ -201,7 +201,11 @@ const css_prop_handler property_handlers[LAST_PROP + 1 - FIRST_PROP] =
 	css__parse_container_name,
 	css__parse_container_type,
 	css__parse_line_clamp,
-	css__parse_line_clamp
+	css__parse_line_clamp,
+	css__parse_pointer_events,
+	css__parse_translate,
+	css__parse_rotate,
+	css__parse_scale
 };
 
 /** Mapping from property bytecode index to bytecode unit class mask. */
@@ -363,6 +367,11 @@ const uint32_t property_unit_mask[CSS_N_PROPERTIES] = {
 	[CSS_PROP_NS_TSCALE_X] = UNIT_LENGTH,
 	[CSS_PROP_NS_TSCALE_Y] = UNIT_LENGTH,
 	[CSS_PROP_NS_TSKEW] = UNIT_LENGTH,
+	[CSS_PROP_NS_ITRANS_X] = UNIT_LENGTH | UNIT_PCT,
+	[CSS_PROP_NS_ITRANS_Y] = UNIT_LENGTH | UNIT_PCT,
+	[CSS_PROP_NS_IROTATE] = UNIT_LENGTH | UNIT_PCT,
+	[CSS_PROP_NS_ISCALE_X] = UNIT_LENGTH | UNIT_PCT,
+	[CSS_PROP_NS_ISCALE_Y] = UNIT_LENGTH | UNIT_PCT,
 	[CSS_PROP_JUSTIFY_CONTENT]       = UNIT_MASK_JUSTIFY_CONTENT,
 	[CSS_PROP_ORDER]                 = UNIT_MASK_ORDER,
 };

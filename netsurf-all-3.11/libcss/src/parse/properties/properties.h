@@ -217,6 +217,15 @@ css_error css__parse_place_self(css_language *c,
 css_error css__parse_transform(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		css_style *result);
+css_error css__parse_translate(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result);
+css_error css__parse_rotate(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result);
+css_error css__parse_scale(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result);
 css_error css__parse_transform_origin(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		css_style *result);
@@ -239,6 +248,10 @@ css_error css__parse_container_name(css_language *c,
 		css_style *result);
 
 css_error css__parse_container_type(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result);
+
+css_error css__parse_pointer_events(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		css_style *result);
 

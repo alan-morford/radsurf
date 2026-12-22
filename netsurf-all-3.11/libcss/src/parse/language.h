@@ -47,6 +47,7 @@ typedef struct css_language {
 	struct css_has *has_table[CSS_HAS_TABLE]; /**< The :has() lists seen,
 					 * a reference to each */
 	uint16_t layer;			/**< Cascade layer rules are in */
+	struct css_regprop *regprop;	/**< The @property rule being read */
 
 	/** Interned strings */
 	lwc_string **strings;

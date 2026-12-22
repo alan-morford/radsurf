@@ -1,3 +1,5 @@
+#include <stdlib.h>
+#include <string.h>
 #include <stdint.h>
 /*
  * This file is part of LibCSS
@@ -532,4 +534,114 @@ css_error css_unit_compute_absolute_font_size(
 	}
 
 	return CSS_OK;
+}
+
+/******************************************************************************
+ * percentages mixed with lengths                                             *
+ ******************************************************************************/
+
+#define CALC_MAX 16384
+#define CALC_HASH 256
+
+struct calc_ent {
+	uint32_t hash;
+	int32_t next;			/* same hash slot: index + 1, or 0 */
+	uint8_t kind, n;
+	float v[][CSS_CALC_TERMS];
+};
+static struct calc_ent **calc_ents;
+static int32_t calc_n;
+static int32_t calc_slots[CALC_HASH];
+
+/* Exported function, documented in libcss/unit.h. */
+css_fixed css_calc_intern(const css_calc *c)
+{
+	size_t len = c->n * sizeof(c->v[0]);
+	const uint8_t *p = (const uint8_t *) c->v;
+	uint32_t h = 2166136261u ^ c->kind;
+	struct calc_ent *e;
+	int32_t i;
+	size_t k;
+
+	for (k = 0; k < len; k++)
+		h = (h ^ p[k]) * 16777619u;
+	for (i = calc_slots[h % CALC_HASH]; i != 0; i = calc_ents[i - 1]->next) {
+		e = calc_ents[i - 1];
+		if (e->hash == h && e->kind == c->kind && e->n == c->n &&
+		    memcmp(e->v, c->v, len) == 0)
+			return CSS_CALC_BASE + ((i - 1) << CSS_RADIX_POINT);
+	}
+	if (calc_n == CALC_MAX)
+		return 0;
+	if ((calc_n & 63) == 0) {
+		struct calc_ent **n = realloc(calc_ents,
+				(calc_n + 64) * sizeof(*n));
+		if (n == NULL)
+			return 0;
+		calc_ents = n;
+	}
+	e = malloc(sizeof(*e) + len);
+	if (e == NULL)
+		return 0;
+	e->hash = h;
+	e->kind = c->kind;
+	e->n = c->n;
+	memcpy(e->v, c->v, len);
+	e->next = calc_slots[h % CALC_HASH];
+	calc_ents[calc_n++] = e;
+	calc_slots[h % CALC_HASH] = calc_n;
+	return CSS_CALC_BASE + ((calc_n - 1) << CSS_RADIX_POINT);
+}
+
+/* Exported function, documented in libcss/unit.h. */
+float css_calc_px(const css_computed_style *style, const css_unit_ctx *ctx,
+		css_fixed pct, float base)
+{
+	static const css_unit unit[CSS_CALC_TERMS] = { CSS_UNIT_PX,
+		CSS_UNIT_EM, CSS_UNIT_REM, CSS_UNIT_EX, CSS_UNIT_CH,
+		CSS_UNIT_PCT, CSS_UNIT_VW, CSS_UNIT_VH, CSS_UNIT_VMIN,
+		CSS_UNIT_VMAX, CSS_UNIT_PX };
+	static const float nominal[CSS_CALC_TERMS] = { 1, 16, 16, 8, 8, 0,
+		10.24, 7.68, 7.68, 10.24, 0 };
+	const struct calc_ent *e;
+	float r[3];
+	int32_t i = (pct - CSS_CALC_BASE) >> CSS_RADIX_POINT;
+	int a, k;
+
+	if (!css_calc_is(pct))
+		return FIXTOFLT(pct) * base / 100;
+	if (i >= calc_n)
+		return 0;
+	e = calc_ents[i];
+	for (a = 0; a < e->n; a++) {
+		r[a] = 0;
+		for (k = 0; k < CSS_CALC_TERMS; k++) {
+			float v = e->v[a][k];
+			if (v == 0)
+				continue;
+			if (unit[k] == CSS_UNIT_PCT)
+				r[a] += v * base / 100;
+			else if (style != NULL && ctx != NULL)
+				r[a] += FIXTOFLT(css_unit_len2device_px(style,
+						ctx, FLTTOFIX(v), unit[k]));
+			else
+				r[a] += v * nominal[k];
+		}
+	}
+	switch (e->kind) {
+	case CSS_CALC_CLAMP:
+		if (r[2] < r[1])
+			r[1] = r[2];
+		return r[0] > r[1] ? r[0] : r[1];
+	case CSS_CALC_MIN:
+	case CSS_CALC_MAX:
+		for (a = 1; a < e->n; a++)
+			if (e->kind == CSS_CALC_MIN ? r[a] < r[0] :
+					r[a] > r[0])
+				r[0] = r[a];
+		break;
+	default:
+		break;
+	}
+	return r[0];
 }

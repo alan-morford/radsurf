@@ -3352,6 +3352,35 @@ bool textarea_clear_selection(struct textarea *ta)
 
 
 /* exported interface, documented in textarea.h */
+void textarea_report_caret(struct textarea *ta)
+{
+	struct textarea_msg msg;
+	struct rect cr = {
+		.x0 = ta->border_width,
+		.y0 = ta->border_width,
+		.x1 = ta->vis_width - ta->border_width -
+				((ta->bar_y == NULL) ? 0 : SCROLLBAR_WIDTH),
+		.y1 = ta->vis_height - ta->border_width -
+				((ta->bar_x == NULL) ? 0 : SCROLLBAR_WIDTH)
+	};
+
+	if ((ta->flags & TEXTAREA_INTERNAL_CARET) ||
+	    ta->caret_pos.line < 0 || ta->caret_pos.byte_off < 0 ||
+	    ta->sel_start != -1)
+		return;
+
+	msg.ta = ta;
+	msg.type = TEXTAREA_MSG_CARET_UPDATE;
+	msg.data.caret.type = TEXTAREA_CARET_SET_POS;
+	msg.data.caret.pos.x = ta->caret_x - ta->scroll_x;
+	msg.data.caret.pos.y = ta->caret_y - ta->scroll_y;
+	msg.data.caret.pos.height = ta->line_height;
+	msg.data.caret.pos.clip = &cr;
+	ta->callback(ta->data, &msg);
+}
+
+
+/* exported interface, documented in textarea.h */
 char *textarea_get_selection(struct textarea *ta)
 {
 	char *ret;

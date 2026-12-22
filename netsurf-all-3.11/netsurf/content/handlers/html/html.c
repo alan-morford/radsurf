@@ -728,6 +728,24 @@ static bool html_webos_navigating_away(html_content *c)
 	return false;
 }
 
+/* show the caret of the focused text control again, after a new layout */
+void html_webos_caret_restore(struct content *cc);
+void html_webos_caret_restore(struct content *cc)
+{
+	html_content *c = (html_content *) cc;
+	struct box *b;
+
+	if (c->webos_closed || c->focus_type != HTML_FOCUS_TEXTAREA)
+		return;
+	b = c->focus_owner.textarea;
+	if (b != NULL && b->gadget != NULL &&
+	    (b->gadget->type == GADGET_TEXTBOX ||
+	     b->gadget->type == GADGET_PASSWORD ||
+	     b->gadget->type == GADGET_TEXTAREA) &&
+	    b->gadget->data.text.ta != NULL)
+		textarea_report_caret(b->gadget->data.text.ta);
+}
+
 static void html_webos_rebox(void *p)
 {
 	html_content *c = p;

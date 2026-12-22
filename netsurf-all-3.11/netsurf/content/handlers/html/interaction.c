@@ -747,6 +747,12 @@ get_mouse_action_node(html_content *html,
 		     CSS_VISIBILITY_HIDDEN)) {
 			goto next_box;
 		}
+		/* taps go through to what is behind */
+		if ((box->style != NULL) &&
+		    (css_computed_pointer_events(box->style) ==
+		     CSS_POINTER_EVENTS_NONE)) {
+			goto next_box;
+		}
 
 #ifdef __webos__
 		{

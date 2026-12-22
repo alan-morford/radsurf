@@ -383,17 +383,18 @@ static inline bool layout_flex__base_and_main_sizes(
 
 	if (item->basis == CSS_FLEX_BASIS_SET) {
 		if (item->basis_unit == CSS_UNIT_PCT && ctx->horizontal) {
-			item->base_size = FPCT_OF_INT_TOINT(
-					item->basis_length,
-					available_width);
+			item->base_size = lh__pct(ctx->unit_len_ctx,
+					b->style, item->basis_length,
+					available_width, true);
 		} else if (item->basis_unit == CSS_UNIT_PCT) {
 			/* a column's percentages are of its height; with
 			 * no definite height the basis is the content
 			 * (flex: 1, i.e. a basis of 0%, must not make a
 			 * column's items collapse) */
 			item->base_size = ctx->flex->height != AUTO ?
-					FPCT_OF_INT_TOINT(item->basis_length,
-						ctx->flex->height) : AUTO;
+					lh__pct(ctx->unit_len_ctx, b->style,
+						item->basis_length,
+						ctx->flex->height, true) : AUTO;
 		} else {
 			item->base_size = FIXTOINT(css_unit_len2device_px(
 					b->style, ctx->unit_len_ctx,
@@ -1370,7 +1371,8 @@ static void layout_flex__place_line_items_cross(struct flex_ctx *ctx,
 				css_computed_height(b->style, &v, &u) :
 				css_computed_width(b->style, &v, &u);
 			if (t == CSS_HEIGHT_SET && u == CSS_UNIT_PCT)
-				sz = FPCT_OF_INT_TOINT(v, line->cross_size + extra);
+				sz = lh__pct(ctx->unit_len_ctx, b->style, v,
+						line->cross_size + extra, true);
 			if (sz == AUTO || sz < 0)
 				sz = 0;
 			cross_free_space = line->cross_size + extra - sz -
@@ -1561,6 +1563,7 @@ bool layout_flex(struct box *flex, int available_width,
 	int max_height, min_height;
 	struct flex_ctx *ctx;
 	bool success = false;
+	bool ratio_height = false; /* the height comes from aspect-ratio */
 
 	ctx = layout_flex_ctx__create(content, flex);
 	if (ctx == NULL) {
@@ -1586,11 +1589,24 @@ bool layout_flex(struct box *flex, int available_width,
 	if (flex == layout_flex_forced_box) {
 		flex->height = layout_flex_forced_h;
 		layout_flex_forced_box = NULL;
+	} else if (flex->height == AUTO && flex->width >= 0) {
+		int h = layout_aspect_height(flex, flex->width);
+		if (h != AUTO) {
+			if (max_height >= 0 && h > max_height)
+				h = max_height;
+			if (min_height > 0 && h < min_height)
+				h = min_height;
+			flex->height = h;
+			/* unless it scrolls or clips, it still grows to
+			 * hold its content (css-sizing-4 5.2) */
+			ratio_height = css_computed_overflow_y(flex->style) ==
+					CSS_OVERFLOW_VISIBLE;
+		}
 	}
 
 	if (layout_box_is_grid(flex)) {
 		success = layout_grid(flex, available_width, content,
-				max_height, min_height);
+				max_height, min_height, ratio_height);
 		goto cleanup;
 	}
 
@@ -1650,6 +1666,12 @@ bool layout_flex(struct box *flex, int available_width,
 		flex->height = ctx->horizontal ?
 				ctx->cross_size :
 				ctx->main_size;
+	}
+
+	if (ratio_height) {
+		int h = ctx->horizontal ? ctx->cross_size : ctx->main_size;
+		if (h > flex->height)
+			flex->height = h;
 	}
 
 	if (flex->height != AUTO) {

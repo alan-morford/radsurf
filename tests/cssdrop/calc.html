@@ -1,0 +1,32 @@
+<!doctype html><meta charset=utf-8><style>
+body{margin:0;font:16px/20px Arial}
+.c{position:relative;width:300px;height:26px;margin-bottom:2px;background:#eee}
+.c>*{height:20px;background:#07c}
+.f{display:flex;gap:10px}.f>*{background:#c70}
+.i{position:absolute}
+</style>
+<div class=c><div style="width:calc(100% - 40px)"></div></div>
+<div class=c><div style="font-size:24px;width:calc(100% - 2em)"></div></div>
+<div class=c><div style="width:min(100%,600px)"></div></div>
+<div class=c><div style="width:min(50%,600px)"></div></div>
+<div class=c><div style="width:max(50%,200px)"></div></div>
+<div class=c><div style="width:clamp(100px,80%,220px)"></div></div>
+<div class=c><div style="max-width:calc(100% - 3rem)"></div></div>
+<div class=c><div style="min-width:calc(100% + 20px);width:10px"></div></div>
+<div class=c><div style="margin-left:calc(50% - 20px);width:40px"></div></div>
+<div class=c><div style="margin:0 calc(50% - 60px)"></div></div>
+<div class=c><div style="padding-left:calc(10% + 5px);width:50px"></div></div>
+<div class=c><div class=i style="left:calc(50% - 25px);top:calc(50% - 5px);width:50px;height:10px"></div></div>
+<div class=c><div class=i style="font-size:24px;right:calc(50% - .5em);bottom:calc(50% - .5em);width:1em;height:1em"></div></div>
+<div class=c><div class=i style="height:calc(100% - 6px);width:20px"></div></div>
+<div class=c><div style="width:40px;translate:calc(50% + 10px) 0"></div></div>
+<div class=c><div style="width:40px;transform:translateX(calc(100% + 10px))"></div></div>
+<div class="c f"><p style="margin:0;flex:0 0 calc(50% - 5px)"></p><p style="margin:0;flex:0 0 calc(50% - 5px)"></p></div>
+<div class="c f"><p style="margin:0;width:calc(33.333% - 10px)"></p><p style="margin:0;flex:1"></p></div>
+<div class=c><div style="width:calc(100% - 900px)"></div></div>
+<div class=c style="display:grid;grid-template-columns:100px 1fr"><p style="margin:0;width:calc(100% - 10px)"></p><p style="margin:0;width:calc(100% - 10px)"></p></div>
+<div class=c><div style="width:calc((100% - 30px)/3)"></div></div>
+<div class=c style="display:table"><div style="display:table-cell;width:calc(50% - 10px)">a</div><div style="display:table-cell">b</div></div>
+<script>
+T5=function(){var r=[];[].forEach.call(document.querySelectorAll('.c'),function(c,i){var p=c.getBoundingClientRect();r.push(i+':'+[].map.call(c.children,function(e){var b=e.getBoundingClientRect();return [b.left-p.left,b.top-p.top,b.width,b.height].map(Math.round)}).join('/'))});console.log('T5 '+r.join(' '))};onload=T5
+</script>

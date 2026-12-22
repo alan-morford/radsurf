@@ -202,6 +202,8 @@ typedef struct vctx {
 	int32_t budget;
 	uint32_t *ht;		/* name -> index + 1 into d, open addressed */
 	uint32_t hmask;
+	const struct css_var_map *own;	/* base's level with the node's
+					 * own definitions, if any */
 } vctx;
 
 static inline uint32_t vdef_slot(const vctx *x, const lwc_string *name)
@@ -253,6 +255,59 @@ static bool tbuf_push(tbuf *b, const css_vtok *t)
 static bool subst(vctx *x, const css_vtok *t, int32_t n, tbuf *out,
 		int depth);
 
+/* @property: every sheet's registrations, by name */
+#define REGPROP_HASH 128
+static struct css_regprop *regprops[REGPROP_HASH];
+
+static inline unsigned regprop_slot(const lwc_string *name)
+{
+	return ((uint32_t) ((uintptr_t) name >> 3) * 2654435761u >> 9) %
+			REGPROP_HASH;
+}
+
+struct css_regprop *css__regprop_add(css_stylesheet *sheet, lwc_string *name)
+{
+	unsigned s = regprop_slot(name);
+	struct css_regprop *r = calloc(1, sizeof(*r));
+	if (r == NULL)
+		return NULL;
+	r->name = lwc_string_ref(name);
+	r->snext = sheet->regprops;
+	sheet->regprops = r;
+	r->hnext = regprops[s];
+	regprops[s] = r;
+	return r;
+}
+
+void css__regprops_free(css_stylesheet *sheet)
+{
+	struct css_regprop *r, *n, **pp;
+	int32_t i;
+	for (r = sheet->regprops; r != NULL; r = n) {
+		n = r->snext;
+		pp = &regprops[regprop_slot(r->name)];
+		while (*pp != NULL && *pp != r)
+			pp = &(*pp)->hnext;
+		if (*pp == r)
+			*pp = r->hnext;
+		for (i = 0; i < r->ntoks; i++)
+			if (r->toks[i].idata != NULL)
+				lwc_string_unref(r->toks[i].idata);
+		free(r->toks);
+		lwc_string_unref(r->name);
+		free(r);
+	}
+	sheet->regprops = NULL;
+}
+
+const struct css_regprop *css__regprop_find(const lwc_string *name)
+{
+	const struct css_regprop *r = regprops[regprop_slot(name)];
+	while (r != NULL && r->name != name)
+		r = r->hnext;
+	return r;
+}
+
 /* the value of custom property name: tokens (no var() left), or false if
  * it is not defined or invalid */
 static bool lookup(vctx *x, const lwc_string *name, const css_vtok **toks,
@@ -260,6 +315,7 @@ static bool lookup(vctx *x, const lwc_string *name, const css_vtok **toks,
 {
 	int32_t i;
 	const css_var_ent *e;
+	const struct css_regprop *reg;
 
 	if (x->nd > 0 && (i = vdef_find(x, name)) >= 0) {
 		vdef *d = &x->d[i];
@@ -285,15 +341,33 @@ static bool lookup(vctx *x, const lwc_string *name, const css_vtok **toks,
 		case VD_INHERIT:
 			goto base;
 		default:	/* invalid, or a reference cycle */
-			return false;
+			reg = css__regprop_find(name);
+			goto initial;
 		}
+	}
+	reg = css__regprop_find(name);
+	if (reg != NULL && !reg->inherits) {
+		e = x->own != NULL ? vmap_find_one(x->own, name) : NULL;
+		if (e == NULL || e->ntoks < 0)
+			goto initial;
+		*toks = e->toks;
+		*ntoks = e->ntoks;
+		return true;
 	}
 base:
 	e = vmap_find(x->base, name);
-	if (e == NULL || e->ntoks < 0)
-		return false;
+	if (e == NULL || e->ntoks < 0) {
+		reg = css__regprop_find(name);
+		goto initial;
+	}
 	*toks = e->toks;
 	*ntoks = e->ntoks;
+	return true;
+initial:
+	if (reg == NULL || reg->toks == NULL)
+		return false;
+	*toks = reg->toks;
+	*ntoks = reg->ntoks;
 	return true;
 }
 
@@ -376,6 +450,7 @@ static struct css_var_map *make_map(vctx *x)
 		const css_vtok *vt;
 		int32_t nv;
 		const css_var_ent *pe;
+		const struct css_regprop *reg = NULL;
 		vdef *d = &x->d[i];
 		/* resolve everything (lookup fills in d[i]) */
 		(void) lookup(x, d->name, &vt, &nv, 0);
@@ -389,6 +464,8 @@ static struct css_var_map *make_map(vctx *x)
 				    pe->toks[k].idata != d->val[k].idata)
 					break;
 			if (k == d->nval)
+				reg = css__regprop_find(d->name);
+			if (k == d->nval && (reg == NULL || reg->inherits))
 				d->st = VD_INHERIT;
 		} else if (d->st == VD_INVALID &&
 				(pe == NULL || pe->ntoks < 0)) {
@@ -574,11 +651,11 @@ static css_style *resolved_style(css_varblob *b, const tbuf *out,
 
 /* apply the pending var() declarations of one (pseudo) element */
 static css_error apply_pending(css_select_state *state, uint8_t pseudo,
-		const struct css_var_map *map)
+		const struct css_var_map *map, const struct css_var_map *own)
 {
 	uint16_t k, k2;
 	css_error error = CSS_OK;
-	vctx x = { map, NULL, 0, VAR_MAX_TOKENS, NULL, 0 };
+	vctx x = { map, NULL, 0, VAR_MAX_TOKENS, NULL, 0, own };
 	tbuf out = { NULL, 0, 0 };
 
 	for (k = 0; k < state->n_pend; k++) {
@@ -673,6 +750,7 @@ css_error css__vars_apply(css_select_state *state,
 		x.budget = VAR_MAX_TOKENS;
 		x.ht = ht;
 		x.hmask = hsize - 1;
+		x.own = NULL;
 		for (k = 0; k < state->n_cust; k++) {
 			const css_varblob *b = state->cust[k].blob;
 			int32_t f;
@@ -718,7 +796,8 @@ css_error css__vars_apply(css_select_state *state,
 		}
 
 		if (state->n_pend > 0 && error == CSS_OK)
-			error = apply_pending(state, p, map);
+			error = apply_pending(state, p, map,
+					map != x.base ? map : NULL);
 
 		if (cs->i.vars != NULL)
 			css__var_map_unref(cs->i.vars);

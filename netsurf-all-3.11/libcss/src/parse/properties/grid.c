@@ -747,3 +747,43 @@ css_error css__parse_line_clamp(css_language *c,
 		*ctx = orig;
 	return error;
 }
+
+/* pointer-events: auto | none | visiblePainted | visibleFill |
+ * visibleStroke | visible | painted | fill | stroke | all | bounding-box */
+css_error css__parse_pointer_events(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result)
+{
+	static const opcode_t props[1] = { CSS_PROP_POINTER_EVENTS };
+	static const char *const autos[] = { "auto", "visiblepainted",
+		"visiblefill", "visiblestroke", "visible", "painted", "fill",
+		"stroke", "all", "bounding-box" };
+	int32_t orig = *ctx;
+	const css_token *token;
+	uint16_t value = CSS_POINTER_EVENTS_INHERIT;
+	size_t i;
+	css_error error;
+
+	if (grid_flag(c, vector, ctx, result, props, 1, &error))
+		return error;
+	token = parserutils_vector_iterate(vector, ctx);
+	if (token != NULL && token->type == CSS_TOKEN_IDENT) {
+		const char *s = lwc_string_data(token->idata);
+		size_t len = lwc_string_length(token->idata);
+		if (len == 4 && strncasecmp(s, "none", 4) == 0)
+			value = CSS_POINTER_EVENTS_NONE;
+		for (i = 0; i < sizeof(autos) / sizeof(autos[0]); i++)
+			if (len == strlen(autos[i]) &&
+			    strncasecmp(s, autos[i], len) == 0)
+				value = CSS_POINTER_EVENTS_AUTO;
+	}
+	if (value == CSS_POINTER_EVENTS_INHERIT) {
+		*ctx = orig;
+		return CSS_INVALID;
+	}
+	error = css__stylesheet_style_appendOPV(result,
+			CSS_PROP_POINTER_EVENTS, 0, value);
+	if (error != CSS_OK)
+		*ctx = orig;
+	return error;
+}

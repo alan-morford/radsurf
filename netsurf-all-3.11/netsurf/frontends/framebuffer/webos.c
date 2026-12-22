@@ -59,6 +59,7 @@ static int screen_height = 768;
 static char *launch_url = NULL;
 static bool kbd_wanted = false;
 static bool kbd_shown = false;
+static bool kbd_dismissed = false;	/* put away while it was wanted */
 static bool kbd_pending = false;
 static bool kbd_manual = false;
 static void webos_fbstate(void);
@@ -391,8 +392,17 @@ static void webos_keyboard_apply(void *p)
 }
 
 /* exported interface documented in webos.h */
+bool webos_caret_restoring;
+
 void webos_keyboard_want(bool want)
 {
+	if (want) {
+		/* the user put the keyboard away: a new page layout does
+		 * not bring it back, only going to a text field does */
+		if (webos_caret_restoring && kbd_dismissed)
+			return;
+		kbd_dismissed = false;
+	}
 	kbd_wanted = want;
 	if (!want)
 		kbd_manual = false;
@@ -411,6 +421,8 @@ void webos_keyboard_state(bool shown)
 	/* the user closed (or opened) the keyboard themselves */
 	kbd_shown = shown;
 	if (!shown) {
+		if (kbd_wanted)
+			kbd_dismissed = true;
 		kbd_manual = false;
 	}
 }
@@ -1636,6 +1648,30 @@ void webos_js_init(void)
 		framebuffer_schedule(UPDATE_DELAY_MS, update_check, NULL);
 }
 
+/* free memory inside the heap goes back to the system (nsmalloc.c) */
+size_t ns_malloc_release(void);
+static void webos_release(void *p)
+{
+	uint64_t t0 = 0, t1 = 0;
+	size_t n;
+
+	(void) p;
+	nsu_getmonotonic_ms(&t0);
+	malloc_trim(0);
+	n = ns_malloc_release();
+	nsu_getmonotonic_ms(&t1);
+	if (n > 1024 * 1024)
+		fprintf(stderr, "released %u kB in %d ms\n",
+			(unsigned int) (n / 1024), (int) (t1 - t0));
+}
+
+/* a page was left: give its memory back when the next one has settled */
+void webos_release_later(void);
+void webos_release_later(void)
+{
+	framebuffer_schedule(2500, webos_release, NULL);
+}
+
 /* The card has been out of sight a while: give memory back.  webOS
  * holds a background native process to 64 MB and, when the system runs
  * short, kills the ones over it; what a hidden card keeps also counts
@@ -1658,6 +1694,7 @@ static void webos_bg_trim(void *p)
 	duk_qjs_gc_all();
 	framebuffer_layer_release();
 	malloc_trim(0);
+	ns_malloc_release();
 	m1 = mallinfo();
 	fprintf(stderr, "bg trim: heap %d -> %d kB\n",
 	      (int)(m0.arena + m0.hblkhd) / 1024,
@@ -1698,6 +1735,7 @@ static void webos_mem_watch(void *p)
 		duk_qjs_gc_all();
 		framebuffer_layer_release();
 		malloc_trim(0);
+		ns_malloc_release();
 	}
 	last = level;
 	framebuffer_schedule(level > 0 ? 5000 : 10000, webos_mem_watch, NULL);

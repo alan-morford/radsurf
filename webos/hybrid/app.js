@@ -109,7 +109,7 @@ enyo.kind({
 			]}
 		]},
 		{kind: "AppMenu", name: "appMenu", onBeforeOpen: "appMenuOpening", components: [
-			{caption: $L("Reader View"), onclick: "openReader"},
+			{name: "readerItem", caption: $L("Reader View"), onclick: "openReader"},
 			{name: "siteJs", caption: $L("Disable JavaScript on This Site"), onclick: "toggleSiteJs", showing: false},
 			{caption: $L("Preferences"), onclick: "openPrefs"},
 			{caption: $L("Report"), onclick: "reportIssue"},
@@ -1204,6 +1204,9 @@ enyo.kind({
 	/* the menu's items are made the first time it opens */
 	appMenuOpening: function() {
 		var st = this.site, item = this.$.siteJs;
+		if (this.$.readerItem)
+			this.$.readerItem.setCaption(st && st.reader ?
+				$L("Exit Reader View") : $L("Reader View"));
 		if (!item)
 			return;
 		if (!st || !st.site) {

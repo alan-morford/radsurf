@@ -366,6 +366,13 @@ void textarea_set_layout(
 
 
 /**
+ * Tell the client again where the caret is, if it is showing, e.g. after
+ * the client hid it for a new layout.
+ */
+void textarea_report_caret(struct textarea *ta);
+
+
+/**
  * Scroll a textarea by an amount.
  *
  * Only does anything if multi-line textarea has scrollbars.  If it

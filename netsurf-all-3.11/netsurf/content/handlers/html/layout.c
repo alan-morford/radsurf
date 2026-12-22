@@ -648,7 +648,7 @@ static int layout_style_height(const css_unit_ctx *ctx,
 	if (height == AUTO)
 		return AUTO;
 	return layout_content_height(ctx, block->style,
-			FPCT_OF_INT_TOINT(value, height));
+			lh__pct(ctx, block->style, value, height, true));
 }
 
 /**
@@ -669,7 +669,7 @@ static int layout_replaced_minmax_height(const css_unit_ctx *ctx,
 		height = layout_style_height(ctx, block, 0);
 		if (height == AUTO)
 			return AUTO;
-		height = FPCT_OF_INT_TOINT(value, height);
+		height = lh__pct(ctx, b->style, value, height, true);
 	} else {
 		height = FIXTOINT(css_unit_len2device_px(b->style, ctx,
 				value, unit));
@@ -1547,7 +1547,8 @@ static bool layout_box_has_own_height(const struct box *box)
 	css_fixed v = 0;
 	css_unit u = CSS_UNIT_PX;
 
-	if (box->style == NULL || box->type != BOX_BLOCK ||
+	if (box->style == NULL ||
+	    (box->type != BOX_BLOCK && box->type != BOX_FLEX) ||
 	    css_computed_position(box->style) == CSS_POSITION_ABSOLUTE ||
 	    css_computed_position(box->style) == CSS_POSITION_FIXED)
 		return false;
@@ -2192,7 +2193,8 @@ bool layout_table(
 	wtype = css_computed_width(style, &value, &unit);
 	if (wtype == CSS_WIDTH_SET) {
 		if (unit == CSS_UNIT_PCT) {
-			table_width = FPCT_OF_INT_TOINT(value, available_width);
+			table_width = lh__pct(&content->unit_len_ctx, style,
+					value, available_width, true);
 		} else {
 			table_width =
 				FIXTOINT(css_unit_len2device_px(
@@ -2269,8 +2271,9 @@ bool layout_table(
 				/* Table is absolutely positioned or its
 				 * containing block has a valid specified
 				 * height. (CSS 2.1 Section 10.5) */
-				min_height = FPCT_OF_INT_TOINT(value,
-						containing_block->height);
+				min_height = lh__pct(&content->unit_len_ctx,
+						style, value,
+						containing_block->height, true);
 			}
 		} else {
 			/* This is the minimum height for the table
@@ -2740,8 +2743,8 @@ static bool layout_apply_minmax_height(
 					 * containing block has a valid
 					 * specified height. (CSS 2.1
 					 * Section 10.5) */
-					h = FPCT_OF_INT_TOINT(value,
-						containing_block->height) -
+					h = lh__pct(unit_len_ctx, box->style, value,
+						containing_block->height, true) -
 						not_content;
 					if (h < 0)
 					h = 0;
@@ -2778,8 +2781,8 @@ static bool layout_apply_minmax_height(
 					 * containing block has a valid
 					 * specified height. (CSS 2.1
 					 * Section 10.5) */
-					h = FPCT_OF_INT_TOINT(value,
-						containing_block->height) -
+					h = lh__pct(unit_len_ctx, box->style, value,
+						containing_block->height, true) -
 						not_content;
 					if (h > box->height) {
 						box->height = h;
@@ -5502,8 +5505,8 @@ layout_compute_offsets(const css_unit_ctx *unit_len_ctx,
 	type = css_computed_left(box->style, &value, &unit);
 	if (type == CSS_LEFT_SET) {
 		if (unit == CSS_UNIT_PCT) {
-			*left = FPCT_OF_INT_TOINT(value,
-					containing_block->width);
+			*left = lh__pct(unit_len_ctx, box->style, value,
+					containing_block->width, false);
 		} else {
 			*left = FIXTOINT(css_unit_len2device_px(
 					box->style, unit_len_ctx,
@@ -5517,8 +5520,8 @@ layout_compute_offsets(const css_unit_ctx *unit_len_ctx,
 	type = css_computed_right(box->style, &value, &unit);
 	if (type == CSS_RIGHT_SET) {
 		if (unit == CSS_UNIT_PCT) {
-			*right = FPCT_OF_INT_TOINT(value,
-					containing_block->width);
+			*right = lh__pct(unit_len_ctx, box->style, value,
+					containing_block->width, false);
 		} else {
 			*right = FIXTOINT(css_unit_len2device_px(
 					box->style, unit_len_ctx,
@@ -5532,8 +5535,8 @@ layout_compute_offsets(const css_unit_ctx *unit_len_ctx,
 	type = css_computed_top(box->style, &value, &unit);
 	if (type == CSS_TOP_SET) {
 		if (unit == CSS_UNIT_PCT) {
-			*top = FPCT_OF_INT_TOINT(value,
-					containing_block->height);
+			*top = lh__pct(unit_len_ctx, box->style, value,
+					containing_block->height, false);
 		} else {
 			*top = FIXTOINT(css_unit_len2device_px(
 					box->style, unit_len_ctx,
@@ -5547,8 +5550,8 @@ layout_compute_offsets(const css_unit_ctx *unit_len_ctx,
 	type = css_computed_bottom(box->style, &value, &unit);
 	if (type == CSS_BOTTOM_SET) {
 		if (unit == CSS_UNIT_PCT) {
-			*bottom = FPCT_OF_INT_TOINT(value,
-					containing_block->height);
+			*bottom = lh__pct(unit_len_ctx, box->style, value,
+					containing_block->height, false);
 		} else {
 			*bottom = FIXTOINT(css_unit_len2device_px(
 					box->style, unit_len_ctx,
@@ -6101,46 +6104,63 @@ static void layout_compute_relative_offset(
 }
 
 
+/* exported function documented in html/layout_internal.h */
+css_fixed layout_box_rotation(const struct box *box)
+{
+	css_fixed r = 0, v = 0;
+	css_unit u = CSS_UNIT_PX;
+	if (css_computed_ns_rotate(box->style, &v, &u) ==
+			CSS_NS_TRANSLATE_SET)
+		r = v;
+	if (css_computed_ns_irotate(box->style, &v, &u) ==
+			CSS_NS_TRANSLATE_SET)
+		r += v;
+	return r >= INTTOFIX(360) ? r - INTTOFIX(360) : r;
+}
+
+/* a translation in px: percentages are of size */
+static int layout_translate_px(const css_unit_ctx *unit_len_ctx,
+		const struct box *box, uint8_t type, css_fixed l, css_unit u,
+		int size)
+{
+	if (type != CSS_NS_TRANSLATE_SET || l == 0)
+		return 0;
+	if (u == CSS_UNIT_PCT)
+		return css_calc_is(l) ?
+			lh__pct(unit_len_ctx, box->style, l, size, false) :
+			FIXTOINT(FDIV(FMUL(l, INTTOFIX(size)), F_100));
+	return FIXTOINT(css_unit_len2device_px(box->style, unit_len_ctx,
+			l, u));
+}
+
 /**
- * A box's transform translation, in px: percentages are of its own
- * border box.  Not for inline boxes (transforms do not apply to them).
+ * A box's translation (transform and translate), in px: percentages are of
+ * its own border box.  Not for inline boxes (transforms do not apply to them).
  */
 static void layout_translate_offset(const css_unit_ctx *unit_len_ctx,
 		const struct box *box, int *x, int *y)
 {
 	css_fixed l = 0;
 	css_unit u = CSS_UNIT_PX;
+	uint8_t t;
+	int w, h;
 
 	if (box->style == NULL || box->type == BOX_INLINE ||
 			box->type == BOX_INLINE_END || box->type == BOX_TEXT ||
 			box->type == BOX_BR)
 		return;
-	if (css_computed_ns_translate_x(box->style, &l, &u) ==
-			CSS_NS_TRANSLATE_SET && l != 0) {
-		if (u == CSS_UNIT_PCT) {
-			int w = box->border[LEFT].width + box->padding[LEFT] +
-				box->width + box->padding[RIGHT] +
-				box->border[RIGHT].width;
-			*x += FIXTOINT(FDIV(FMUL(l, INTTOFIX(w)), F_100));
-		} else {
-			*x += FIXTOINT(css_unit_len2device_px(box->style,
-					unit_len_ctx, l, u));
-		}
-	}
-	l = 0;
-	u = CSS_UNIT_PX;
-	if (css_computed_ns_translate_y(box->style, &l, &u) ==
-			CSS_NS_TRANSLATE_SET && l != 0) {
-		if (u == CSS_UNIT_PCT) {
-			int h = box->border[TOP].width + box->padding[TOP] +
-				box->height + box->padding[BOTTOM] +
-				box->border[BOTTOM].width;
-			*y += FIXTOINT(FDIV(FMUL(l, INTTOFIX(h)), F_100));
-		} else {
-			*y += FIXTOINT(css_unit_len2device_px(box->style,
-					unit_len_ctx, l, u));
-		}
-	}
+	w = box->border[LEFT].width + box->padding[LEFT] + box->width +
+			box->padding[RIGHT] + box->border[RIGHT].width;
+	h = box->border[TOP].width + box->padding[TOP] + box->height +
+			box->padding[BOTTOM] + box->border[BOTTOM].width;
+	t = css_computed_ns_translate_x(box->style, &l, &u);
+	*x += layout_translate_px(unit_len_ctx, box, t, l, u, w);
+	t = css_computed_ns_itrans_x(box->style, &l, &u);
+	*x += layout_translate_px(unit_len_ctx, box, t, l, u, w);
+	t = css_computed_ns_translate_y(box->style, &l, &u);
+	*y += layout_translate_px(unit_len_ctx, box, t, l, u, h);
+	t = css_computed_ns_itrans_y(box->style, &l, &u);
+	*y += layout_translate_px(unit_len_ctx, box, t, l, u, h);
 }
 
 
@@ -6399,10 +6419,9 @@ static void layout_calculate_descendant_bboxes(
 	/* and to cover its rotated box when rotated (transform: rotate()
 	 * is drawn for replaced content, see redraw.c) */
 	if (box->object && box->style != NULL) {
-		css_fixed rv = 0, ov = 0;
-		css_unit ru = CSS_UNIT_PX, ou = CSS_UNIT_PX;
-		if (css_computed_ns_rotate(box->style, &rv, &ru) ==
-				CSS_NS_TRANSLATE_SET && rv != 0) {
+		css_fixed rv = layout_box_rotation(box), ov = 0;
+		css_unit ou = CSS_UNIT_PX;
+		if (rv != 0) {
 			int bx = -box->border[LEFT].width;
 			int by = -box->border[TOP].width;
 			int bw = box->border[LEFT].width + box->padding[LEFT] +
