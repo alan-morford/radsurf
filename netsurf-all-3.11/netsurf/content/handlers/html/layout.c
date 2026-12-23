@@ -1480,7 +1480,8 @@ static void layout_minmax_block(
 			block->gadget->type == GADGET_TEXTAREA) &&
 			block->style && (wtype == CSS_WIDTH_AUTO ||
 			 wunit == CSS_UNIT_PCT)) {
-		css_fixed size = INTTOFIX(10);
+		css_fixed size = INTTOFIX(block->gadget->type ==
+				GADGET_FILE ? 17 : 10);
 		css_unit unit = CSS_UNIT_EM;
 
 		min = max = FIXTOINT(css_unit_len2device_px(block->style,
@@ -3364,7 +3365,8 @@ layout_float_find_dimensions(
 				box->gadget->type == GADGET_PASSWORD ||
 				box->gadget->type == GADGET_FILE) {
 			if (width == AUTO) {
-				size = INTTOFIX(10);
+				size = INTTOFIX(box->gadget->type ==
+						GADGET_FILE ? 17 : 10);
 				width = FIXTOINT(css_unit_len2device_px(
 						box->style, unit_len_ctx,
 						size, unit));

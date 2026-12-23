@@ -185,6 +185,31 @@ void webos_gui_reload(void);
 void webos_gui_toggle_site_js(void);
 void webos_gui_site_refresh(void);
 void webos_gui_reader(void);
+
+/** Find in Page.  text: what to find ("" ends it); how: "new" (from what is
+ * on screen on), "next" or "prev" */
+void webos_gui_find(const char *text, const char *how);
+
+/** a private card: what it does is not kept.  It starts without cookies,
+ * history or stored site data, and writes none to disk, nor any other
+ * record of the pages: caches, icons, site lists, logs. */
+extern bool webos_private;
+
+/** what a new card shows: the Home page, or a private card's own */
+const char *webos_start_url(void);
+
+/** remove the page files a private card made (at start and exit) */
+void webos_private_sweep(void);
+
+/** the page the Home button opens, or "" for RadSurf's own Home page */
+const char *webos_home_page(void);
+
+struct dom_node;
+/** ask the user for files for a file input (the card shows webOS's picker) */
+void webos_pick_files(struct dom_node *input);
+
+/** whether the on screen keyboard is showing */
+bool webos_keyboard_up(void);
 void webos_gui_report(void);
 
 /** save the image the hold menu was opened on into dir ("saveImage") */

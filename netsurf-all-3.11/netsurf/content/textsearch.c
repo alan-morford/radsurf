@@ -109,6 +109,9 @@ struct textsearch_context {
 	char *string;
 	bool prev_case_sens;
 	bool newsearch;
+
+	/** highlight all matches, not just the current one */
+	bool showall;
 };
 
 
@@ -168,6 +171,14 @@ static void search_show_all(bool all, struct textsearch_context *context)
 {
 	struct list_entry *a;
 
+	context->showall = all;
+#ifdef __webos__
+	/* html content draws its matches from the list itself (see
+	 * content_textsearch_match_in): a selection for each would label the
+	 * whole page again for every match */
+	if (context->c->handler->type() == CONTENT_HTML)
+		return;
+#endif
 	for (a = context->found->next; a; a = a->next) {
 		bool add = true;
 		if (!all && a != context->current) {
@@ -267,9 +278,17 @@ search_text(struct textsearch_context *context,
 		if (forwards) {
 			if (context->current->next)
 				context->current = context->current->next;
+#ifdef __webos__
+			else	/* round to the first */
+				context->current = context->found->next;
+#endif
 		} else {
 			if (context->current->prev)
 				context->current = context->current->prev;
+#ifdef __webos__
+			else	/* round to the last */
+				context->current = context->found->prev;
+#endif
 		}
 	}
 
@@ -463,6 +482,7 @@ content_textsearch_create(struct content *c,
 	context->newsearch = true;
 	context->c = c;
 	context->gui_p = gui_data;
+	context->showall = false;
 
 	*textsearch_out = context;
 
@@ -738,3 +758,111 @@ nserror content_textsearch_clear(struct hlcache_handle *h)
 
 	return(content_textsearch__clear(c));
 }
+
+
+#ifdef __webos__
+/** the bounds of a match on the page */
+static bool
+textsearch_match_rect(struct textsearch_context *context,
+		      const struct list_entry *m,
+		      struct rect *r)
+{
+	return context->c->handler->textsearch_bounds(context->c,
+			m->start_idx, m->end_idx,
+			m->start_box, m->end_box, r) == NSERROR_OK;
+}
+
+
+/* exported interface, documented in content/textsearch.h */
+bool
+content_textsearch_state(struct content *c, int *n, int *count,
+			 struct rect *bounds)
+{
+	struct textsearch_context *context = c->textsearch.context;
+	struct list_entry *m;
+	int i = 0;
+
+	*n = 0;
+	*count = 0;
+	if (context == NULL)
+		return false;
+	for (m = context->found->next; m != NULL; m = m->next) {
+		i++;
+		if (m == context->current)
+			*n = i;
+	}
+	*count = i;
+	return *n > 0 && textsearch_match_rect(context, context->current,
+			bounds);
+}
+
+
+/* exported interface, documented in content/textsearch.h */
+void content_textsearch_select_from(struct content *c, int y)
+{
+	struct textsearch_context *context = c->textsearch.context;
+	struct list_entry *m;
+	struct rect r;
+
+	if (context == NULL)
+		return;
+	for (m = context->found->next; m != NULL; m = m->next) {
+		if (textsearch_match_rect(context, m, &r) && r.y0 >= y) {
+			context->current = m;
+			return;
+		}
+	}
+}
+
+
+/* exported interface, documented in content/textsearch.h */
+void content_textsearch_refresh(struct content *c)
+{
+	struct textsearch_context *context = c->textsearch.context;
+	struct list_entry *m;
+	int at = 0;
+
+	if (context == NULL || context->string == NULL)
+		return;
+	for (m = context->current; m != NULL; m = m->prev)
+		at++;
+	context->current = NULL;
+	free_matches(context);
+	if (c->handler->textsearch_find(c, context, context->string,
+			strlen(context->string),
+			context->prev_case_sens) != NSERROR_OK) {
+		free_matches(context);
+		return;
+	}
+	/* the same match as before, by its place in the list */
+	context->current = context->found->next;
+	for (; at > 1 && context->current != NULL &&
+			context->current->next != NULL; at--)
+		context->current = context->current->next;
+}
+
+
+/* exported interface, documented in content/textsearch.h */
+bool
+content_textsearch_match_in(struct textsearch_context *context,
+			    unsigned start, unsigned end, unsigned *from,
+			    unsigned *start_idx, unsigned *end_idx,
+			    bool *current)
+{
+	struct list_entry *m;
+
+	for (m = context->found->next; m != NULL; m = m->next) {
+		if (m->end_idx <= *from || m->end_idx <= start ||
+		    (!context->showall && m != context->current))
+			continue;
+		if (m->start_idx >= end)
+			return false;	/* they are in page order */
+		*start_idx = m->start_idx > start ? m->start_idx - start : 0;
+		*end_idx = min(end, m->end_idx) - start;
+		*current = m == context->current;
+		*from = m->end_idx;
+		return true;
+	}
+	return false;
+}
+#endif

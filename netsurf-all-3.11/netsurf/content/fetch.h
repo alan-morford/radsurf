@@ -114,6 +114,11 @@ struct fetch_multipart_data {
 
 	char *rawfile; /**< Raw filename if file is true */
 	bool file; /**< Item is a file */
+
+	char *mime; /**< Type of a file item, or NULL to go by its name */
+	uint8_t *bytes; /**< Content of a file item held in memory, or NULL */
+	size_t bytes_len; /**< Length of it */
+	bool whole; /**< bytes is the whole request body, not a part */
 };
 
 /**

@@ -98,4 +98,33 @@ const char *content_textsearch_find_pattern(const char *string, int s_len, const
  */
 nserror content_textsearch_add_match(struct textsearch_context *context, unsigned start_idx, unsigned end_idx, struct box *start_ptr, struct box *end_ptr);
 
+struct rect;
+
+/**
+ * Where a search is: which match is the current one (from 1), of how many,
+ * and its place on the page.
+ *
+ * \return true if there is a current match
+ */
+bool content_textsearch_state(struct content *c, int *n, int *count, struct rect *bounds);
+
+/** Make the first match at or below y the current one, if there is one. */
+void content_textsearch_select_from(struct content *c, int y);
+
+/** Search again after a content was laid out anew: matches refer to boxes. */
+void content_textsearch_refresh(struct content *c);
+
+/**
+ * The next match to highlight in a piece of text.
+ *
+ * \param start offset of the text, within the content's text
+ * \param end offset of its end
+ * \param from where to go on; 0 the first time, then as it was left
+ * \param start_idx updated to the match's start within the piece
+ * \param end_idx updated to its end
+ * \param current updated to whether it is the current match
+ * \return false if there are no more
+ */
+bool content_textsearch_match_in(struct textsearch_context *context, unsigned start, unsigned end, unsigned *from, unsigned *start_idx, unsigned *end_idx, bool *current);
+
 #endif

@@ -64,6 +64,7 @@
 #include "html/box_manipulate.h"
 #include "html/font.h"
 #include "html/form_internal.h"
+#include "html/html.h"
 #include "html/private.h"
 #include "html/layout.h"
 #include "html/layout_internal.h"
@@ -370,6 +371,51 @@ text_redraw(const char *utf8_text,
 			return false;
 		}
 	}
+#ifdef __webos__
+	/* what "Find in Page" found: black on yellow, the current match on
+	 * orange, whatever the page's own colours */
+	if (!excluded && ctx->interactive && c->textsearch.context != NULL) {
+		unsigned from = 0, m0, m1;
+		bool current;
+
+		while (content_textsearch_match_in(c->textsearch.context,
+				offset, offset + utf8_len + (space ? 1 : 0),
+				&from, &m0, &m1, &current)) {
+			plot_style_t fill = *plot_style_fill_white;
+			plot_font_style_t fs = plot_fstyle;
+			struct rect r, k;
+			int x0 = 0, x1 = 0;
+
+			guit->layout->width(fstyle, utf8_text,
+					min(m0, utf8_len), &x0);
+			guit->layout->width(fstyle, utf8_text,
+					min(m1, utf8_len), &x1);
+			if (m1 > utf8_len)
+				x1 += space;
+			fill.fill_colour = current ? 0x00329AFF : 0x0066FEFE;
+			r.x0 = x + (int)(x0 * scale);
+			r.x1 = x + (int)(x1 * scale);
+			r.y0 = y;
+			r.y1 = y + (int)(height * scale);
+			k.x0 = max(r.x0, clip->x0);
+			k.x1 = min(r.x1, clip->x1);
+			k.y0 = max(r.y0, clip->y0);
+			k.y1 = min(r.y1, clip->y1);
+			if (k.x0 >= k.x1 || k.y0 >= k.y1)
+				continue;
+			fs.background = fill.fill_colour;
+			fs.foreground = 0;
+			if (ctx->plot->clip(ctx, &k) != NSERROR_OK ||
+			    ctx->plot->rectangle(ctx, &fill, &r) !=
+					NSERROR_OK ||
+			    ctx->plot->text(ctx, &fs, x,
+					y + (int)(base * scale),
+					utf8_text, utf8_len) != NSERROR_OK ||
+			    ctx->plot->clip(ctx, clip) != NSERROR_OK)
+				return false;
+		}
+	}
+#endif
 	return true;
 }
 
@@ -566,28 +612,72 @@ static bool html_redraw_file(int x, int y, int width, int height,
 	plot_font_style_t fstyle;
 	nserror res;
 
+	const char *paths = html_file_input_paths(box->gadget->node);
+	const char *label = "Choose File";
+	char many[32];	/* (plotted later: kept in the control) */
+	plot_style_t button = *plot_style_fill_white;
+	struct rect r;
+	size_t fit;
+	int room;
+
 	font_plot_style_from_css(unit_len_ctx, box->style, &fstyle);
 	fstyle.background = background_colour;
 
-	if (box->gadget->value) {
-		text = box->gadget->value;
+	/* the button */
+	res = guit->layout->width(&fstyle, label, strlen(label), &text_width);
+	if (res != NSERROR_OK)
+		return false;
+	r.x0 = x;
+	r.y0 = y;
+	r.x1 = x + (int)((text_width + 16) * scale);
+	r.y1 = y + height;
+	button.fill_colour = 0x00e6e6e6;
+	button.stroke_type = PLOT_OP_TYPE_SOLID;
+	button.stroke_width = plot_style_int_to_fixed(1);
+	button.stroke_colour = 0x00808080;
+	if (ctx->plot->rectangle(ctx, &button, &r) != NSERROR_OK)
+		return false;
+	{
+		plot_font_style_t bs = fstyle;
+		bs.background = button.fill_colour;
+		bs.foreground = 0;
+		if (ctx->plot->text(ctx, &bs, x + (int)(8 * scale),
+				y + height * 0.72, label, strlen(label)) !=
+				NSERROR_OK)
+			return false;
+	}
+
+	/* the file's name, or how many there are */
+	if (paths == NULL) {
+		text = "No file chosen";
+	} else if (strchr(paths, '\n') != NULL) {
+		int n = 1;
+		for (text = paths; *text != 0; text++)
+			n += *text == '\n';
+		snprintf(many, sizeof many, "%d files", n);
+		if (box->gadget->value == NULL ||
+		    strcmp(box->gadget->value, many) != 0) {
+			free(box->gadget->value);
+			box->gadget->value = strdup(many);
+		}
+		text = box->gadget->value != NULL ? box->gadget->value : "";
 	} else {
-		text = messages_get("Form_Drop");
+		text = strrchr(paths, '/');
+		text = text != NULL ? text + 1 : paths;
 	}
 	length = strlen(text);
-
+	x = r.x1 + (int)(8 * scale);
+	room = (width - (r.x1 - r.x0)) / scale - 8;
 	res = guit->layout->width(&fstyle, text, length, &text_width);
-	if (res != NSERROR_OK) {
+	if (res != NSERROR_OK)
 		return false;
+	if (text_width > room) {
+		if (room <= 0 || guit->layout->position(&fstyle, text, length,
+				room, &fit, &text_width) != NSERROR_OK)
+			return true;
+		length = min(length, fit);
 	}
-	text_width *= scale;
-	if (width < text_width + 8) {
-		x = x + width - text_width - 4;
-	} else {
-		x = x + 4;
-	}
-
-	res = ctx->plot->text(ctx, &fstyle, x, y + height * 0.75, text, length);
+	res = ctx->plot->text(ctx, &fstyle, x, y + height * 0.72, text, length);
 	if (res != NSERROR_OK) {
 		return false;
 	}

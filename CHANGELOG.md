@@ -4,10 +4,17 @@
 
 ### New
 - **Saved passwords:** after a login RadSurf offers to save the password; tapping the login box later offers to fill it in. webOS's Key Manager keeps them encrypted, for RadSurf only. They are offered only on the exact same site, over https, never inside frames, and only when you tap. Preferences has a list to look at and delete them, and a switch to stop the offers. The saved user name is also offered on sites that ask for it on a page of its own (Amazon).
+- **Find in Page** (app menu): marks every match on the page and steps through them, also where a word is partly bold or linked.
+- **Upload photos and files:** "Choose File" on websites opens the webOS picker, for one or several files. Works with plain forms and with sites that upload by script, including previews of the picture.
+- **New Private Card** (app menu): keeps no history, cookies, site data, cache or passwords. Its toolbar is purple, and links opened from it stay private.
+- **Home page:** Preferences has a choice between your recent sites and a page of your own.
 - **Cookies and sites' stored data moved** from the USB drive, where any computer could read them, to RadSurf's own encrypted folder. You stay signed in.
 - **Real shadow DOM:** sites built from web components (Reddit, principal.com) now keep their formatting. Shadow trees, slots, `:host`, `::slotted()`, `::part()`, `adoptedStyleSheets`, `<template shadowrootmode>` and `slotchange` work; `exportparts` and `:host-context()` are only partly supported.
 
 ### Fixes
+- **Tapping a label works:** the text beside a check box, radio button or text box did nothing.
+- **Check boxes and radio buttons tell the page** when you tap them (`input` and `change` events), and a page can refuse the change.
+- **Taps on a word inside a line** go to the link, label or `<span>` it is in; scripts were told it was the whole paragraph.
 - **`-`, `=` and `0` can be typed into web pages.** They only worked as zoom shortcuts, so passwords and addresses with them came out wrong. `%`, `^` and Shift with a number key are right too.
 - **Typing shows at once** while a page's scripts are busy (2-3 seconds late on Amazon's sign-in), and capitals typed then stay capitals.
 - **A crash when leaving a page** built with `async` functions, as most big sites are now (seen on Reddit). The JavaScript engine freed values that were still in use.
@@ -21,7 +28,7 @@
 - Tabs in preformatted text line up after coloured words (code listings). `aspect-ratio` counts the padding of a picture sized by its border box.
 - Flex items with a width in percent may shrink to it: `width: 100%` boxes with wide content pushed pages off the screen (cnn.com).
 - Invisible characters (direction marks, zero-width joiners) no longer show as squares.
-- **For scripts:** `focus()` on any element, element ids as global names, `nonce`, `isSameNode()`, `data:` module scripts, templates made with Lit, `ToggleEvent`, `SubmitEvent`, `ClipboardEvent`.
+- **For scripts:** `focus()` on any element, element ids as global names, `nonce`, `isSameNode()`, `data:` module scripts, `URL.createObjectURL()` pictures, `XMLHttpRequest.upload`, files and binary data in `FormData`, `fetch()` and `FileReader`, templates made with Lit, `ToggleEvent`, `SubmitEvent`, `ClipboardEvent`.
 - **Reader View switches back:** tapping it again returns to the normal page; the menu says "Exit Reader View" there.
 - **The keyboard stays up** when a page redraws itself while you type (Amazon's sign-in). If you close it yourself, it stays closed until you tap a box.
 - **`href="#"` and `page?query#part` links** no longer reload the page, which undid what the tap had just done (menus on mazzinia.ddns.net).

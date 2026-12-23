@@ -204,6 +204,25 @@ const char *html_get_base_target(struct hlcache_handle *h);
  *
  * used by core browser
  */
+/**
+ * The files the user picked for a file input, as paths separated by
+ * newlines; NULL if none.  Only what the user picked gets here.
+ */
+const char *html_file_input_paths(struct dom_node *node);
+
+/**
+ * Set or (paths NULL or "") clear the files of a file input.
+ *
+ * \param events fire input and change events, as for the user's choice
+ */
+void html_file_input_set(struct dom_node *node, const char *paths, bool events);
+
+/** Whether the page of a file input is still there. */
+bool html_file_input_alive(struct dom_node *node);
+
+/** The type of a file to upload, by its name. */
+const char *html_file_type(const char *path);
+
 void html_set_file_gadget_filename(struct hlcache_handle *hl,
 	struct form_control *gadget, const char *fn);
 

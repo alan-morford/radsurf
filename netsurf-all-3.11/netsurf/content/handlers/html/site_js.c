@@ -78,6 +78,9 @@ static void site_js_load(void)
 	fclose(f);
 }
 
+#ifdef __webos__
+extern bool webos_private;	/* see webos.h */
+#endif
 static void site_js_save(void)
 {
 	char tmp[300];
@@ -85,6 +88,10 @@ static void site_js_save(void)
 	FILE *f;
 	if (SITE_JS_FILE == NULL)
 		return;
+#ifdef __webos__
+	if (webos_private)
+		return;
+#endif
 	snprintf(tmp, sizeof tmp, "%s.tmp", SITE_JS_FILE);
 	if ((f = fopen(tmp, "w")) == NULL)
 		return;

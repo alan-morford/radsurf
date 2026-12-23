@@ -87,3 +87,8 @@ bool js_exec_module(jsthread *thread, const uint8_t *txt, size_t txtlen, const c
 {
 	return false;
 }
+
+bool js_label_click(jsthread *thread, struct dom_node *control)
+{
+	return false;
+}

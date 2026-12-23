@@ -36,6 +36,7 @@
 #include "utils/nsurl.h"
 #include "content/llcache.h"
 #include "content/fetch.h"
+#include "content/fetchers/data.h"
 #include "content/hlcache.h"
 #include "content/content.h"
 #include "netsurf/content.h"
@@ -88,6 +89,7 @@ struct nsweb_dreq {
 	nsurl *url;
 	char *method;
 	char *body;		/* NULL: no request body */
+	struct fetch_multipart_data *mp;	/* or parts, or any bytes */
 	char **hdrs;		/* NULL terminated, for fetch_start */
 	uint8_t *data;
 	size_t len, cap;
@@ -119,6 +121,7 @@ static void nsweb_dreq_free(void *p)
 	free(r->hdrs);
 	free(r->method);
 	free(r->body);
+	fetch_multipart_data_destroy(r->mp);
 	free(r->data);
 	free(r->rh);
 	free(r);
@@ -252,7 +255,7 @@ static void nsweb_dreq_cb(const fetch_msg *msg, void *p);
 
 static bool nsweb_dreq_start(struct nsweb_dreq *r)
 {
-	bool body = r->body != NULL &&
+	bool body = (r->body != NULL || r->mp != NULL) &&
 		strcmp(r->method, "GET") != 0 && strcmp(r->method, "HEAD") != 0;
 	r->len = 0;
 	r->rhlen = 0;
@@ -261,7 +264,8 @@ static bool nsweb_dreq_start(struct nsweb_dreq *r)
 	if (fetch_host_blocked(r->url))
 		return false;	/* ad/tracker host: a network error */
 	return fetch_start(r->url, NULL, nsweb_dreq_cb, r, false,
-			   body ? r->body : NULL, NULL, true, false,
+			   body ? r->body : NULL, body ? r->mp : NULL,
+			   true, false,
 			   (const char **)r->hdrs, &r->f) == NSERROR_OK;
 }
 
@@ -327,6 +331,8 @@ static void nsweb_dreq_cb(const fetch_msg *msg, void *p)
 			r->method = strdup("GET");
 			free(r->body);
 			r->body = NULL;
+			fetch_multipart_data_destroy(r->mp);
+			r->mp = NULL;
 			/* drop the method pseudo header */
 			for (i = j = 0; r->hdrs[i] != NULL; i++) {
 				if (strncasecmp(r->hdrs[i], "X-NetSurf-Method:", 17) == 0)
@@ -353,6 +359,283 @@ static void nsweb_dreq_cb(const fetch_msg *msg, void *p)
 	default:
 		break;
 	}
+}
+
+static dom_node *nsweb_node_arg(duk_context *ctx, duk_idx_t idx);
+static html_content *nsweb_node_html(dom_node *n);
+
+/*
+ * Files the user picked for a page's file inputs.  Script knows them by
+ * number: a number is good only in the page (context) it was made for,
+ * and only html_file_input_paths(), the user's own choices, makes them.
+ */
+#define NSWEB_FILE_READ_MAX (48 * 1024 * 1024)
+struct nsweb_file {
+	struct nsweb_file *next;
+	duk_context *ctx;
+	int id;
+	char *path;
+};
+static struct nsweb_file *nsweb_files;
+
+static const char *nsweb_file_path(duk_context *ctx, int id)
+{
+	struct nsweb_file *f;
+	for (f = nsweb_files; f != NULL; f = f->next)
+		if (f->id == id && f->ctx == ctx)
+			return f->path;
+	return NULL;
+}
+
+static int nsweb_file_id(duk_context *ctx, const char *path, size_t len)
+{
+	static int last;
+	struct nsweb_file *f;
+	for (f = nsweb_files; f != NULL; f = f->next)
+		if (f->ctx == ctx && strlen(f->path) == len &&
+		    memcmp(f->path, path, len) == 0)
+			return f->id;
+	f = calloc(1, sizeof *f);
+	if (f == NULL || (f->path = strndup(path, len)) == NULL) {
+		free(f);
+		return 0;
+	}
+	f->ctx = ctx;
+	f->id = ++last;
+	f->next = nsweb_files;
+	nsweb_files = f;
+	return f->id;
+}
+
+/* the element argument if it is a file input */
+static dom_node *nsweb_file_input(duk_context *ctx, duk_idx_t idx)
+{
+	dom_node *n = nsweb_node_arg(ctx, idx);
+	dom_html_element_type t;
+	dom_string *type = NULL;
+	bool file;
+
+	if (n == NULL || dom_html_element_get_tag_type(n, &t) != DOM_NO_ERR ||
+	    t != DOM_HTML_ELEMENT_TYPE_INPUT ||
+	    dom_element_get_attribute(n, corestring_dom_type, &type) !=
+			DOM_NO_ERR || type == NULL)
+		return NULL;
+	file = dom_string_caseless_lwc_isequal(type, corestring_lwc_file);
+	dom_string_unref(type);
+	return file ? n : NULL;
+}
+
+/* __nsfiles(input): [[number, name, size, time, type], ...] */
+static duk_ret_t nsweb_input_files(duk_context *ctx)
+{
+	dom_node *n = nsweb_file_input(ctx, 0);
+	const char *p = n != NULL ? html_file_input_paths(n) : NULL, *e;
+	duk_uarridx_t i = 0;
+
+	duk_push_array(ctx);
+	for (; p != NULL && *p != 0; p = *e != 0 ? e + 1 : e) {
+		struct stat st;
+		const char *path, *leaf;
+		int id;
+
+		e = strchrnul(p, '\n');
+		id = nsweb_file_id(ctx, p, e - p);
+		path = nsweb_file_path(ctx, id);
+		if (path == NULL || stat(path, &st) != 0 ||
+		    !S_ISREG(st.st_mode))
+			continue;
+		leaf = strrchr(path, '/');
+		duk_push_array(ctx);
+		duk_push_int(ctx, id);
+		duk_put_prop_index(ctx, -2, 0);
+		duk_push_string(ctx, leaf != NULL ? leaf + 1 : path);
+		duk_put_prop_index(ctx, -2, 1);
+		duk_push_number(ctx, (double) st.st_size);
+		duk_put_prop_index(ctx, -2, 2);
+		duk_push_number(ctx, (double) st.st_mtime * 1000);
+		duk_put_prop_index(ctx, -2, 3);
+		duk_push_string(ctx, html_file_type(path));
+		duk_put_prop_index(ctx, -2, 4);
+		duk_put_prop_index(ctx, -2, i++);
+	}
+	return 1;
+}
+
+/* __nssetfiles(input, [number, ...]): files of this page, or none */
+static duk_ret_t nsweb_set_files(duk_context *ctx)
+{
+	dom_node *n = nsweb_file_input(ctx, 0);
+	char *all = NULL;
+	size_t len = 0;
+	duk_size_t i, c = duk_is_object(ctx, 1) ? duk_get_length(ctx, 1) : 0;
+
+	for (i = 0; n != NULL && i < c; i++) {
+		const char *path;
+		char *t;
+		duk_get_prop_index(ctx, 1, i);
+		path = nsweb_file_path(ctx, duk_to_int(ctx, -1));
+		duk_pop(ctx);
+		if (path == NULL ||
+		    (t = realloc(all, len + strlen(path) + 2)) == NULL)
+			continue;
+		all = t;
+		len += sprintf(all + len, "%s%s", len ? "\n" : "", path);
+	}
+	if (n != NULL)
+		html_file_input_set(n, all, false);
+	free(all);
+	return 0;
+}
+
+/* __nsfileread(number, start, end): its bytes, or null */
+static duk_ret_t nsweb_file_read(duk_context *ctx)
+{
+	const char *path = nsweb_file_path(ctx, duk_to_int(ctx, 0));
+	double a = duk_to_number(ctx, 1), e = duk_to_number(ctx, 2);
+	FILE *f = path != NULL ? fopen(path, "rb") : NULL;
+	uint8_t *b = NULL;
+	size_t got = 0;
+
+	if (f != NULL && a >= 0 && e >= a && e - a <= NSWEB_FILE_READ_MAX &&
+	    (b = malloc((size_t)(e - a) + 1)) != NULL &&
+	    fseeko(f, (off_t) a, SEEK_SET) == 0)
+		got = fread(b, 1, (size_t)(e - a), f);
+	if (f != NULL)
+		fclose(f);
+	if (b != NULL && got == (size_t)(e - a))
+		duk_qjs_push_bytes(ctx, b, got);
+	else
+		duk_push_null(ctx);
+	free(b);
+	return 1;
+}
+
+/* __nsbloburl(url, type, bytes): a blob: URL that images can use;
+ * (url, type, file number, start, end): of a file; (url): revoked */
+static duk_ret_t nsweb_blob_url(duk_context *ctx)
+{
+	const char *url = duk_safe_to_string(ctx, 0), *mime, *path = NULL;
+	const uint8_t *b = NULL;
+	size_t len = 0, start = 0;
+
+	if (!duk_is_string(ctx, 1)) {
+		fetch_blob_remove(ctx, url);
+		return 0;
+	}
+	mime = duk_get_string(ctx, 1);
+	if (duk_is_number(ctx, 2)) {
+		double a = duk_to_number(ctx, 3), e = duk_to_number(ctx, 4);
+		path = nsweb_file_path(ctx, duk_to_int(ctx, 2));
+		if (path == NULL || a < 0 || e < a ||
+		    e - a > NSWEB_FILE_READ_MAX)
+			return 0;
+		start = (size_t) a;
+		len = (size_t) (e - a);
+	} else {
+		b = duk_qjs_get_bytes(ctx, 2, &len);
+		if (b == NULL)
+			return 0;
+	}
+	fetch_blob_add(ctx, url, mime, b, path, start, len);
+	return 0;
+}
+
+/* __nspickfiles(input): show the file picker, soon after a tap or key */
+static duk_ret_t nsweb_pick_files(duk_context *ctx)
+{
+#ifdef __webos__
+	extern void webos_pick_files(struct dom_node *input);
+	dom_node *n = nsweb_file_input(ctx, 0);
+	html_content *c = n != NULL ? nsweb_node_html(n) : NULL;
+	uint64_t now;
+
+	nsu_getmonotonic_ms(&now);
+	if (c != NULL && !c->webos_closed &&
+	    ((c->webos_tap_ms != 0 && now - c->webos_tap_ms < 5000) ||
+	     (c->webos_key_ms != 0 && now - c->webos_key_ms < 5000)))
+		webos_pick_files(n);
+#endif
+	return 0;
+}
+
+/* A request body from script: bytes, or an array of form fields
+ * [name, value, file name, type], the value being text, a file's number or
+ * bytes.  NULL if it is neither or on failure. */
+static struct fetch_multipart_data *nsweb_items(duk_context *ctx, duk_idx_t idx)
+{
+	struct fetch_multipart_data *list = NULL, **tail = &list, *d;
+	const uint8_t *b;
+	size_t bl;
+	duk_size_t i, n;
+
+	b = duk_qjs_get_bytes(ctx, idx, &bl);
+	if (b != NULL) {
+		d = calloc(1, sizeof *d);
+		if (d == NULL)
+			return NULL;
+		d->whole = true;
+		d->name = strdup("");
+		d->value = strdup("");
+		d->bytes = malloc(bl + 1);
+		if (d->name == NULL || d->value == NULL || d->bytes == NULL) {
+			fetch_multipart_data_destroy(d);
+			return NULL;
+		}
+		if (bl > 0)
+			memcpy(d->bytes, b, bl);
+		d->bytes_len = bl;
+		return d;
+	}
+	n = duk_get_length(ctx, idx);
+	for (i = 0; i < n; i++) {
+		bool ok = false;
+
+		d = calloc(1, sizeof *d);
+		if (d == NULL)
+			break;
+		duk_get_prop_index(ctx, idx, i);
+		duk_get_prop_index(ctx, -1, 0);
+		duk_get_prop_index(ctx, -2, 1);
+		duk_get_prop_index(ctx, -3, 2);
+		duk_get_prop_index(ctx, -4, 3);
+		/* the field, its name, value, file name and type */
+		d->name = strdup(duk_safe_to_string(ctx, -4));
+		if (duk_is_string(ctx, -3)) {
+			d->value = strdup(duk_get_string(ctx, -3));
+			ok = true;
+		} else {
+			d->value = strdup(duk_safe_to_string(ctx, -2));
+			d->mime = strdup(duk_safe_to_string(ctx, -1));
+			d->file = true;
+			if (duk_is_number(ctx, -3)) {
+				const char *p = nsweb_file_path(ctx,
+						duk_to_int(ctx, -3));
+				if (p != NULL) {
+					d->rawfile = strdup(p);
+					ok = d->rawfile != NULL;
+				}
+			} else {
+				bl = 0;
+				b = duk_qjs_get_bytes(ctx, -3, &bl);
+				d->rawfile = strdup("");
+				d->bytes = malloc(bl + 1);
+				ok = d->bytes != NULL && d->rawfile != NULL &&
+						(b != NULL || bl == 0);
+				if (ok && bl > 0)
+					memcpy(d->bytes, b, bl);
+				d->bytes_len = bl;
+			}
+		}
+		duk_pop_n(ctx, 5);
+		if (!ok || d->name == NULL || d->value == NULL) {
+			fetch_multipart_data_destroy(d);
+			fetch_multipart_data_destroy(list);
+			return NULL;
+		}
+		*tail = d;
+		tail = &d->next;
+	}
+	return list;
 }
 
 /* __nsfetch(id, method, url, body, headers): headers "Name: value" lines */
@@ -395,6 +678,9 @@ static duk_ret_t nsweb_fetch(duk_context *ctx)
 			memcpy(r->body, b, bl);
 			r->body[bl] = 0;
 		}
+	} else if (duk_is_object(ctx, 3) &&
+		   (r->mp = nsweb_items(ctx, 3)) != NULL) {
+		/* parts, or bytes */
 	} else if (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0 ||
 		   strcmp(method, "PATCH") == 0) {
 		r->body = strdup("");
@@ -1593,6 +1879,63 @@ static duk_ret_t nsweb_localtz(duk_context *ctx)
 	return 1;
 }
 
+#ifdef __webos__
+/* a private card keeps sites' stored data in memory, by file name */
+extern bool webos_private;	/* see webos.h */
+#define MEM_STORE_MAX (16 * 1024 * 1024)
+struct mem_store {
+	struct mem_store *next;
+	char *path, *data;
+	size_t len;
+};
+static struct mem_store *mem_store;
+static size_t mem_store_total;
+
+static struct mem_store **mem_store_find(const char *path)
+{
+	struct mem_store **m;
+	for (m = &mem_store; *m != NULL; m = &(*m)->next)
+		if (strcmp((*m)->path, path) == 0)
+			break;
+	return m;
+}
+
+/* data NULL: remove */
+static bool mem_store_write(const char *path, const char *data, size_t len)
+{
+	struct mem_store **m = mem_store_find(path), *o = *m, *n = NULL;
+
+	if (data != NULL) {
+		if (mem_store_total - (o ? o->len : 0) + len > MEM_STORE_MAX ||
+		    (n = calloc(1, sizeof *n)) == NULL)
+			return false;
+		n->path = strdup(path);
+		n->data = malloc(len + 1);
+		if (n->path == NULL || n->data == NULL) {
+			free(n->path);
+			free(n->data);
+			free(n);
+			return false;
+		}
+		memcpy(n->data, data, len);
+		n->len = len;
+		mem_store_total += len;
+	}
+	if (o != NULL) {
+		mem_store_total -= o->len;
+		*m = o->next;
+		free(o->path);
+		free(o->data);
+		free(o);
+	}
+	if (n != NULL) {
+		n->next = mem_store;
+		mem_store = n;
+	}
+	return true;
+}
+#endif
+
 /* __nsstore_read(key): stored string or null */
 static duk_ret_t nsweb_store_read(duk_context *ctx)
 {
@@ -1601,6 +1944,16 @@ static duk_ret_t nsweb_store_read(duk_context *ctx)
 	long n;
 	char *buf;
 	nsweb_store_path(duk_safe_to_string(ctx, 0), path, sizeof path);
+#ifdef __webos__
+	if (webos_private) {
+		struct mem_store *m = *mem_store_find(path);
+		if (m != NULL)
+			duk_push_lstring(ctx, m->data, m->len);
+		else
+			duk_push_null(ctx);
+		return 1;
+	}
+#endif
 	f = fopen(path, "rb");
 	if (f == NULL) {
 		duk_push_null(ctx);
@@ -1635,6 +1988,15 @@ static duk_ret_t nsweb_store_write(duk_context *ctx)
 	FILE *f;
 	bool ok;
 	nsweb_store_path(duk_safe_to_string(ctx, 0), path, sizeof path);
+#ifdef __webos__
+	if (webos_private) {
+		data = duk_is_null(ctx, 1) || duk_is_undefined(ctx, 1) ? NULL :
+				duk_safe_to_lstring(ctx, 1, &len);
+		duk_push_boolean(ctx, len <= NSWEB_STORE_MAX &&
+				mem_store_write(path, data, len));
+		return 1;
+	}
+#endif
 	if (duk_is_null(ctx, 1) || duk_is_undefined(ctx, 1)) {
 		remove(path);
 		duk_push_true(ctx);
@@ -4139,7 +4501,7 @@ static duk_ret_t nsweb_formnav(duk_context *ctx)
 	bool post = duk_to_boolean(ctx, 1);
 	char *body = NULL;
 	static char empty[] = "";
-	struct fetch_multipart_data *mp = NULL, **tail = &mp;
+	struct fetch_multipart_data *mp = NULL;
 
 	if (bw == NULL ||
 	    nsurl_create(duk_safe_to_string(ctx, 0), &url) != NSERROR_OK) {
@@ -4147,29 +4509,7 @@ static duk_ret_t nsweb_formnav(duk_context *ctx)
 		return 1;
 	}
 	if (post && duk_is_object(ctx, 2)) {
-		duk_size_t i, n = duk_get_length(ctx, 2);
-		for (i = 0; i < n; i++) {
-			struct fetch_multipart_data *d;
-			duk_get_prop_index(ctx, 2, i);
-			d = calloc(1, sizeof(*d));
-			if (d != NULL) {
-				duk_get_prop_index(ctx, -1, 0);
-				d->name = strdup(duk_safe_to_string(ctx, -1));
-				duk_pop(ctx);
-				duk_get_prop_index(ctx, -1, 1);
-				d->value = strdup(duk_safe_to_string(ctx, -1));
-				duk_pop(ctx);
-				if (d->name == NULL || d->value == NULL) {
-					free(d->name);
-					free(d->value);
-					free(d);
-				} else {
-					*tail = d;
-					tail = &d->next;
-				}
-			}
-			duk_pop(ctx);
-		}
+		mp = nsweb_items(ctx, 2);
 	} else if (post) {
 		body = strdup(duk_safe_to_string(ctx, 2));
 	}
@@ -4285,6 +4625,26 @@ void nsweb_install(duk_context *ctx)
 {
 	duk_push_string(ctx, "__nsformnav");
 	duk_push_c_function(ctx, nsweb_formnav, 3);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsfiles");
+	duk_push_c_function(ctx, nsweb_input_files, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nssetfiles");
+	duk_push_c_function(ctx, nsweb_set_files, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsfileread");
+	duk_push_c_function(ctx, nsweb_file_read, 3);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsbloburl");
+	duk_push_c_function(ctx, nsweb_blob_url, 5);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nspickfiles");
+	duk_push_c_function(ctx, nsweb_pick_files, 1);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 #ifdef __webos__
@@ -4593,6 +4953,18 @@ void nsweb_thread_gone(duk_context *ctx)
 			free(r);
 		} else {
 			ip = &r->next;
+		}
+	}
+	fetch_blob_remove(ctx, NULL);
+	struct nsweb_file **fp = &nsweb_files;
+	while (*fp != NULL) {
+		struct nsweb_file *f = *fp;
+		if (f->ctx == ctx) {
+			*fp = f->next;
+			free(f->path);
+			free(f);
+		} else {
+			fp = &f->next;
 		}
 	}
 	struct nsweb_dreq **dp = &nsweb_dreqs;

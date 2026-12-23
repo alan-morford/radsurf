@@ -37,6 +37,8 @@ enyo.kind({
 			components: [{name: "editItems", kind: "HFlexBox"}]},
 		/* save or fill in a login */
 		{name: "loginBar", kind: "NetSurfLoginBar", onPick: "loginPick"},
+		{name: "findBar", kind: "NetSurfFindBar", onFind: "findText", onClose: "findClose"},
+		{name: "filePicker", kind: "FilePicker", onPickFile: "filePicked"},
 		{name: "importWallpaperService", kind: "PalmService", service: "palm://com.palm.systemservice/",
 			method: "wallpaper/importWallpaper", onSuccess: "wallpaperImported", onFailure: "wallpaperError"},
 		{name: "setWallpaperService", kind: "PalmService", service: "palm://com.palm.systemservice/",
@@ -110,6 +112,8 @@ enyo.kind({
 		]},
 		{kind: "AppMenu", name: "appMenu", onBeforeOpen: "appMenuOpening", components: [
 			{name: "readerItem", caption: $L("Reader View"), onclick: "openReader"},
+			{name: "privateItem", caption: $L("New Private Card"), onclick: "openPrivate"},
+			{caption: $L("Find in Page"), onclick: "openFind"},
 			{name: "siteJs", caption: $L("Disable JavaScript on This Site"), onclick: "toggleSiteJs", showing: false},
 			{caption: $L("Preferences"), onclick: "openPrefs"},
 			{caption: $L("Report"), onclick: "reportIssue"},
@@ -123,6 +127,9 @@ enyo.kind({
 			this.closing = true;
 			enyo.job.stop("netsurf-restart");
 		}), false);
+		/* a private card keeps nothing: no history, cookies, stored
+		 * data, download list or offers to save passwords */
+		this.isPrivate = p["private"] == "1";
 		this.restarts = [];
 		this.downloadList = NetSurfStore.downloads();
 		this.createPlugin(p.target || p.url || "");
@@ -136,7 +143,7 @@ enyo.kind({
 			executable: "netsurf", width: w, height: h,
 			passTouchEvents: true, allowKeyboardFocus: true,
 			cachePlugin: true, bgcolor: "141416",
-			params: [JSON.stringify({target: inTarget || ""}),
+			params: [JSON.stringify({target: inTarget || "", "private": this.isPrivate ? "1" : ""}),
 				"-w", String(w), "-h", String(h)],
 			onPluginReady: "pluginReady",
 			onPluginDisconnected: "pluginGone"}, {owner: this});
@@ -161,6 +168,8 @@ enyo.kind({
 		this.$.plugin.addCallback("selectionCopied", enyo.bind(this, "selectionCopied"), true);
 		this.$.plugin.addCallback("closeMenus", enyo.bind(this, "closeMenus"), true);
 		this.$.plugin.addCallback("editMenu", enyo.bind(this, "editMenu"), true);
+		this.$.plugin.addCallback("pickFile", enyo.bind(this, "pickFile"), true);
+		this.$.plugin.addCallback("findResult", enyo.bind(this, "findResult"), true);
 		this.$.plugin.addCallback("urlSuggest", enyo.bind(this, "urlSuggest"), true);
 		/* DEBUG-BEGIN (removed from release packages) */
 		this.$.plugin.addCallback("debugEval", enyo.bind(this, function(s) {
@@ -302,7 +311,9 @@ enyo.kind({
 						$L("There was a problem downloading ") + d.name,
 						enyo.json.stringify({toasterOpen: "downloads"}));
 				}
-				NetSurfStore.saveDownloads(this.downloadList);
+				if (!this.isPrivate) {
+					NetSurfStore.saveDownloads(this.downloadList);
+				}
 			}
 		}
 		if (this.downloadsShowing()) {
@@ -346,6 +357,9 @@ enyo.kind({
 	 * latest page there) and marks the bookmarked ones: the plugin keeps
 	 * a copy for it.  History changes on every page, so that is batched. */
 	sendStartBookmarks: function(inKey) {
+		if (this.isPrivate) {
+			return;
+		}
 		if (inKey == "history") {
 			enyo.job("radsurf-startbm", enyo.bind(this, "sendStartBookmarks"), 2000);
 			return;
@@ -586,7 +600,7 @@ enyo.kind({
 			return;
 		}
 		this.loginClose();
-		if (!NetSurfLogins.offering()) {
+		if (this.isPrivate || !NetSurfLogins.offering()) {
 			return;
 		}
 		NetSurfLogins.read(enyo.bind(this, function(l) {
@@ -678,7 +692,9 @@ enyo.kind({
 			return;
 		}
 		this.page = p;
-		NetSurfStore.addHistory(p.title, p.url);
+		if (!this.isPrivate) {
+			NetSurfStore.addHistory(p.title, p.url);
+		}
 	},
 	/* the share, new card and bookmarks buttons in NetSurf's action bar */
 	chromeButton: function(inJson) {
@@ -692,7 +708,7 @@ enyo.kind({
 		if (b.button == "share") {
 			this.showSharePopup(b.x);
 		} else if (b.button == "newcard") {
-			enyo.windows.openWindow("index.html", null, {});
+			this.newCard("", this.isPrivate);
 		} else if (b.button == "bookmarks") {
 			this.openToaster(this.$.drawerPane.getViewName() || "bookmarks");
 		}
@@ -836,7 +852,7 @@ enyo.kind({
 			return;
 		}
 		if (v == "newCard") {
-			enyo.windows.openWindow("index.html", null, {url: t.link});
+			this.newCard(t.link, this.isPrivate);
 		} else if (v == "shareLink") {
 			this.shareUrl(t.link, t.link);
 		} else if (v == "copyLink") {
@@ -1105,6 +1121,12 @@ enyo.kind({
 	relaunch: function() {
 		var p = enyo.windowParams || {};
 		var url = p.target || p.url;
+		var priv = p["private"] == "1";
+		/* never a private address in a normal card, nor the reverse */
+		if (priv != this.isPrivate && (priv || url)) {
+			this.newCard(url, priv);
+			return true;
+		}
 		if (this.dead) {
 			enyo.job.stop("netsurf-restart");
 			this.restarts = [];
@@ -1133,6 +1155,7 @@ enyo.kind({
 			}
 		}
 		enyo.keyboard.hide();
+		this.$.prefs.pageUrl = this.page && /^https?:/i.test(this.page.url) ? this.page.url : "";
 		this.$.prefs.setup(prefs);
 		this.$.plugin.hide();
 		this.$.prefs.show();
@@ -1227,6 +1250,111 @@ enyo.kind({
 		this.closePrefs();
 		this.command("reader");
 	},
+	/* a card opened from a private one is private too */
+	newCard: function(inUrl, inPrivate) {
+		var p = inUrl ? {url: inUrl} : {};
+		if (inPrivate) {
+			p["private"] = "1";
+		}
+		enyo.windows.openWindow("index.html", null, p);
+	},
+	openPrivate: function() {
+		this.$.appMenu.close();
+		this.newCard("", true);
+	},
+	/* ---- a page's file input: webOS's file picker ---- */
+	/* {id, many, accept}: accept is as in HTML, "image/*,.pdf" */
+	pickFile: function(inJson) {
+		var r, types = [], exts = [], other = false;
+		try {
+			r = enyo.json.parse(inJson);
+		} catch (e) {
+			return;
+		}
+		String(r.accept || "").toLowerCase().split(",").forEach(function(a) {
+			var m;
+			a = a.replace(/\s+/g, "");
+			if (!a) {
+				return;
+			}
+			m = /^(image|audio|video)\//.exec(a) || (/^\.(jpe?g|png|gif|bmp|webp|heic)$/.test(a) && [0, "image"]) ||
+				(/^\.(mp4|m4v|mov|3gp|avi|webm)$/.test(a) && [0, "video"]) || (/^\.(mp3|m4a|wav|aac|ogg)$/.test(a) && [0, "audio"]);
+			if (!m) {
+				other = true;
+			} else if (types.indexOf(m[1]) < 0) {
+				types.push(m[1]);
+			}
+		});
+		if (other) {
+			types.push("document");
+		}
+		this.picking = r.id;
+		this.$.filePicker.setFileType(types.length ? types : ["image", "document", "video", "audio"]);
+		this.$.filePicker.setAllowMultiSelect(!!r.many);
+		/* the picker stays blank if the keyboard goes while it loads */
+		if (enyo.keyboard.isShowing()) {
+			enyo.keyboard.hide();
+			enyo.job("radsurf-pick", enyo.bind(this, "openPicker"), 600);
+		} else {
+			this.openPicker();
+		}
+	},
+	/* FilePicker.pickFile(), but the first time that loads the picker's
+	 * page twice over, which can leave it blank: drawing it loads it */
+	openPicker: function() {
+		var p = this.$.filePicker, c;
+		p.validateComponents();
+		p.updateParams();
+		c = p.$.crossapp;
+		if (c.hasNode()) {
+			c.setPath(p.filePickerPath);
+		} else {
+			c.path = p.filePickerPath;
+		}
+		p.openAtCenter();
+	},
+	filePicked: function(inSender, inFiles) {
+		var paths = (inFiles || []).map(function(f) {
+			return f && f.fullPath;
+		}).filter(function(p) {
+			return p && !/\n/.test(p);
+		});
+		this.refocus();
+		if (this.picking && paths.length) {
+			this.command("filesChosen", String(this.picking), paths.join("\n"));
+		}
+		this.picking = 0;
+	},
+	/* ---- Find in Page ---- */
+	openFind: function() {
+		this.closePrefs();
+		this.closeMenus();
+		this.loginClose();
+		this.$.findBar.start();
+	},
+	/* inHow: "new" (what is typed changed), "next" or "prev" */
+	findText: function(inSender, inText, inHow) {
+		this.command("find", inText, inHow);
+	},
+	/* {n, count}: the match shown, of how many; {gone}: another page */
+	findResult: function(inJson) {
+		var r;
+		try {
+			r = enyo.json.parse(inJson);
+		} catch (e) {
+			return;
+		}
+		if (r.gone) {
+			this.$.findBar.stop();
+		} else {
+			this.$.findBar.result(r.n, r.count);
+		}
+	},
+	findClose: function() {
+		enyo.keyboard.hide();
+		this.command("find", "", "new");
+		this.refocus();
+	},
 	/* Report: ask the plugin for the page showing; sendReport gets it */
 	reportIssue: function() {
 		this.closePrefs();
@@ -1278,6 +1406,18 @@ enyo.kind({
 				{kind: "RowGroup", caption: $L("Default Web Search Engine"), components: [
 					{kind: "ListSelector", name: "searchProvider", onChange: "searchChange"}
 				]},
+				{kind: "RowGroup", caption: $L("Home Page"), components: [
+					{kind: "ListSelector", name: "homeKind", onChange: "homeKindChange", items: [
+						{caption: $L("Recent Sites"), value: "recent"},
+						{caption: $L("A Page You Choose"), value: "page"}
+					]},
+					{name: "homeRow", kind: "Item", layoutKind: "HFlexLayout", align: "center", showing: false, components: [
+						{name: "homeUrl", kind: "Input", flex: 1, styled: false, hint: $L("Address"), inputType: "url",
+							autocorrect: false, spellcheck: false, autoCapitalize: "lowercase", autoWordComplete: false,
+							onfocus: "homeFocus", onblur: "homeSave", onkeydown: "homeKey"},
+						{name: "homeUse", kind: "Button", caption: $L("Use Current Page"), onclick: "homeUseClick"}
+					]}
+				]},
 				{kind: "RowGroup", caption: $L("Content"), components: [
 					{kind: "LabeledContainer", caption: $L("Enable JavaScript"), components: [
 						{kind: "ToggleButton", name: "enableJavascript", onChange: "toggle"}
@@ -1311,7 +1451,7 @@ enyo.kind({
 			]}
 		]},
 		{kind: "Toolbar", pack: "center", className: "enyo-toolbar-light", components: [
-			{kind: "Button", caption: $L("Done"), onclick: "doClose", className: "enyo-button-dark netsurf-prefs-done"}
+			{kind: "Button", caption: $L("Done"), onclick: "doneClick", className: "enyo-button-dark netsurf-prefs-done"}
 		]},
 		{name: "loginList", kind: "NetSurfLoginList"},
 		{name: "prompt", kind: "ModalDialog", components: [
@@ -1351,6 +1491,11 @@ enyo.kind({
 		this.$.doNotTrack.setState(!!p.doNotTrack);
 		this.$.mobileSites.setState(!!p.mobileSites);
 		this.$.loginOffer.setState(NetSurfLogins.offering());
+		this.home = p.homePage || "";
+		this.$.homeKind.setValue(this.home ? "page" : "recent");
+		this.$.homeUrl.setValue(this.home);
+		this.$.homeRow.setShowing(!!this.home);
+		this.$.homeUse.setShowing(!!this.pageUrl);
 		this.$.version.setContent("RadSurf " + (enyo.fetchAppInfo() || {}).version + " (NetSurf 3.11 engine)");
 	},
 	nearestSize: function(inSize) {
@@ -1366,6 +1511,58 @@ enyo.kind({
 	},
 	toggle: function(inSender, inState) {
 		this.doCommand("setPref", inSender.name, inState ? "true" : "false");
+	},
+	/* what the Home button opens: RadSurf's page of recent sites, or a
+	 * page of the user's (kept once there is an address) */
+	homeKindChange: function(inSender, inValue) {
+		this.$.homeRow.setShowing(inValue == "page");
+		if (inValue == "page") {
+			this.homeSave();
+		} else {
+			enyo.keyboard.hide();
+			this.homeSet("");
+		}
+	},
+	homeFocus: function() {
+		enyo.keyboard.show(0);
+	},
+	homeKey: function(inSender, inEvent) {
+		if (inEvent.keyCode == 13) {
+			inEvent.preventDefault();
+			this.$.homeUrl.forceBlur();
+			enyo.keyboard.hide();
+		}
+	},
+	homeUseClick: function() {
+		this.$.homeUrl.setValue(this.pageUrl);
+		this.homeSave();
+	},
+	homeSave: function() {
+		var u = String(this.$.homeUrl.getValue() || "").replace(/^\s+|\s+$/g, "");
+		if (this.$.homeKind.getValue() != "page") {
+			return;
+		}
+		if (u && !/^https?:\/\//i.test(u)) {
+			/* an address without its http://, not some other scheme or a search */
+			u = /^[a-z][a-z0-9+.\-]*:(?!\d)/i.test(u) || /\s/.test(u) ? "" : "http://" + u;
+		}
+		if (/^https?:\/\/[^\/\s]/i.test(u)) {
+			this.$.homeUrl.setValue(u);
+			this.homeSet(u);
+		} else {
+			this.$.homeUrl.setValue(this.home);
+		}
+	},
+	homeSet: function(inUrl) {
+		if (inUrl != this.home) {
+			this.home = inUrl;
+			this.doCommand("setPref", "homePage", inUrl);
+		}
+	},
+	doneClick: function() {
+		this.homeSave();
+		enyo.keyboard.hide();
+		this.doClose();
 	},
 	loginOfferChange: function(inSender, inState) {
 		NetSurfLogins.setOffering(inState);

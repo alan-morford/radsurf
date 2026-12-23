@@ -40,6 +40,79 @@
 #include "content/fetchers.h"
 #include "content/fetchers/data.h"
 
+/**
+ * What a blob: URL stands for: bytes, or a file or part of one.  These are
+ * made by a page's URL.createObjectURL() for its pictures.
+ */
+struct fetch_blob {
+	struct fetch_blob *next;
+	const void *owner;
+	nsurl *url;
+	char *mime;
+	uint8_t *data;		/* NULL: in the file */
+	char *path;
+	size_t start, len;
+};
+static struct fetch_blob *blobs;
+
+static void fetch_blob_free(struct fetch_blob *b)
+{
+	nsurl_unref(b->url);
+	free(b->mime);
+	free(b->data);
+	free(b->path);
+	free(b);
+}
+
+/* exported interface documented in content/fetchers/data.h */
+bool fetch_blob_add(const void *owner, const char *url, const char *mime,
+		const uint8_t *data, const char *path, size_t start, size_t len)
+{
+	struct fetch_blob *b = calloc(1, sizeof *b);
+
+	if (b == NULL || nsurl_create(url, &b->url) != NSERROR_OK) {
+		free(b);
+		return false;
+	}
+	b->owner = owner;
+	b->mime = strdup(mime);
+	b->start = start;
+	b->len = len;
+	if (path != NULL) {
+		b->path = strdup(path);
+	} else if ((b->data = malloc(len + 1)) != NULL) {
+		memcpy(b->data, data, len);
+	}
+	if (b->mime == NULL || (b->path == NULL && b->data == NULL)) {
+		fetch_blob_free(b);
+		return false;
+	}
+	b->next = blobs;
+	blobs = b;
+	return true;
+}
+
+/* exported interface documented in content/fetchers/data.h */
+void fetch_blob_remove(const void *owner, const char *url)
+{
+	struct fetch_blob **p = &blobs, *b;
+	nsurl *u = NULL;
+
+	if (url != NULL && nsurl_create(url, &u) != NSERROR_OK)
+		return;
+	while ((b = *p) != NULL) {
+		if (b->owner == owner && (u == NULL ||
+				nsurl_compare(b->url, u, NSURL_COMPLETE))) {
+			*p = b->next;
+			fetch_blob_free(b);
+		} else {
+			p = &b->next;
+		}
+	}
+	if (u != NULL)
+		nsurl_unref(u);
+}
+
 struct fetch_data_context {
 	struct fetch *parent_fetch;
 	nsurl *url;
@@ -149,6 +222,38 @@ static void fetch_data_abort(void *ctx)
 	c->aborted = true;
 }
 
+/* the bytes and type of a blob: URL */
+static bool fetch_blob_process(struct fetch_data_context *c)
+{
+	const struct fetch_blob *b;
+	fetch_msg msg;
+
+	for (b = blobs; b != NULL; b = b->next)
+		if (nsurl_compare(b->url, c->url, NSURL_COMPLETE))
+			break;
+	if (b != NULL && (c->data = malloc(b->len + 1)) != NULL) {
+		bool ok = b->data != NULL;
+		if (ok) {
+			memcpy(c->data, b->data, b->len);
+		} else {
+			FILE *f = fopen(b->path, "rb");
+			if (f != NULL) {
+				ok = fseek(f, (long) b->start, SEEK_SET) == 0 &&
+					fread(c->data, 1, b->len, f) == b->len;
+				fclose(f);
+			}
+		}
+		c->datalen = b->len;
+		c->mimetype = strdup(b->mime);
+		if (ok && c->mimetype != NULL)
+			return true;
+	}
+	msg.type = FETCH_ERROR;
+	msg.data.error = "No such blob: URL";
+	fetch_data_send_callback(&msg, c);
+	return false;
+}
+
 static bool fetch_data_process(struct fetch_data_context *c)
 {
 	nserror res;
@@ -158,6 +263,9 @@ static bool fetch_data_process(struct fetch_data_context *c)
 	char *unescaped;
 	size_t unescaped_len;
 	
+	if (strncmp(nsurl_access(c->url), "blob:", 5) == 0)
+		return fetch_blob_process(c);
+
 	/* format of a data: URL is:
 	 *   data:[<mimetype>][;base64],<data>
 	 * The mimetype is optional.  If it is missing, the , before the
@@ -335,5 +443,14 @@ nserror fetch_data_register(void)
 		.finalise = fetch_data_finalise
 	};
 
+	{
+		lwc_string *blob;
+		nserror res;
+		if (lwc_intern_string("blob", 4, &blob) != lwc_error_ok)
+			return NSERROR_NOMEM;
+		res = fetcher_add(blob, &fetcher_ops);
+		if (res != NSERROR_OK)
+			return res;
+	}
 	return fetcher_add(scheme, &fetcher_ops);
 }

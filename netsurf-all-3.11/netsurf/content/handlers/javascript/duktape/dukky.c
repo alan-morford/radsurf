@@ -1223,10 +1223,11 @@ static void slow_scripts_load(void)
 #endif
 }
 
+extern bool webos_private;	/* see webos.h */
 static void slow_scripts_save(void)
 {
 #ifdef SLOW_SCRIPT_FILE
-	FILE *f = fopen(SLOW_SCRIPT_FILE ".tmp", "w");
+	FILE *f = webos_private ? NULL : fopen(SLOW_SCRIPT_FILE ".tmp", "w");
 	int i;
 	if (f == NULL)
 		return;
@@ -2223,6 +2224,25 @@ void js_event_cleanup(jsthread *thread, struct dom_event *evt)
 	duk_pop(CTX);
 	/* ... */
 	dukky_leave_thread(thread);
+}
+
+/* exported interface documented in js.h */
+bool js_label_click(jsthread *thread, struct dom_node *control)
+{
+	bool done = false;
+
+	if (thread == NULL || thread->pending_destroy)
+		return false;
+	dukky_enter_thread(thread);
+	duk_get_global_string(CTX, "__nsLabelClick");
+	if (duk_is_function(CTX, -1) && dukky_push_node(CTX, control)) {
+		dukky_reset_start_time(CTX);
+		(void) dukky_pcall(CTX, 1, true);
+		done = true;
+	}
+	duk_pop(CTX);
+	dukky_leave_thread(thread);
+	return done;
 }
 
 bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc, struct dom_node *target)

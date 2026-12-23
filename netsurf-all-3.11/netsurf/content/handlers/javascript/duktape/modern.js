@@ -3535,9 +3535,14 @@
     try { u = win.crypto.randomUUID(); } catch (e) { u = null; }
     if (!u) u = '00000000-0000-4000-8000-' + ('00000000000' + (++blobN).toString(16)).slice(-12);
     var id = 'blob:' + String(win.location.origin || 'null') + '/' + u;
-    blobs[id] = b; return id;
+    blobs[id] = b;
+    /* pictures: for <img> and the like to load */
+    if (b instanceof Blob && /^image\//.test(b.type) && win.__nsbloburl) {
+      if (b._d) win.__nsbloburl(id, b.type, b._d.id, b._d.a, b._d.e); else win.__nsbloburl(id, b.type, b._b);
+    }
+    return id;
   };
-  URLc.revokeObjectURL = function (id) { delete blobs[id]; };
+  URLc.revokeObjectURL = function (id) { delete blobs[id]; if (win.__nsbloburl) win.__nsbloburl(String(id)); };
   try { Object.defineProperty(URLc, 'name', { value: 'URL' }); } catch (e) { /* ignore */ }
   force(win, 'URL', URLc);
   force(win, 'webkitURL', URLc);
@@ -3670,6 +3675,85 @@
   File.prototype.constructor = File;
   Object.defineProperty(File.prototype, Symbol.toStringTag, { value: 'File' });
   force(win, 'File', File);
+  /* a file the user picked (or a piece of it) stays on disk: _d is its
+   * number and range, and its bytes are read when asked for */
+  function diskBlob(proto, d, type) {
+    var o = Object.create(proto);
+    Object.defineProperty(o, '_d', { value: d });
+    Object.defineProperty(o, '_b', { get: function () {
+      var b = win.__nsfileread(d.id, d.a, d.e);
+      if (!b) throw new DOMException('The requested file could not be read.', 'NotReadableError');
+      return b instanceof ArrayBuffer ? new Uint8Array(b) : b;
+    } });
+    o.type = type; o.size = d.e - d.a;
+    return o;
+  }
+  var blobSlice = Blob.prototype.slice;
+  Blob.prototype.slice = function (a, e, t) {
+    if (!this._d) return blobSlice.call(this, a, e, t);
+    var n = this.size, d = this._d;
+    a = a === undefined ? 0 : Math.trunc(a) || 0; e = e === undefined ? n : Math.trunc(e) || 0;
+    a = a < 0 ? Math.max(n + a, 0) : Math.min(a, n);
+    e = e < 0 ? Math.max(n + e, 0) : Math.min(e, n);
+    return diskBlob(Blob.prototype, { id: d.id, a: d.a + a, e: d.a + Math.max(a, e) }, t ? String(t).toLowerCase() : '');
+  };
+  /* input.files */
+  function FileList(l) {
+    for (var i = 0; i < l.length; i++) Object.defineProperty(this, i, { value: l[i], enumerable: true });
+    Object.defineProperty(this, 'length', { value: l.length });
+  }
+  FileList.prototype.item = function (i) { return this[i] || null; };
+  FileList.prototype[Symbol.iterator] = Array.prototype[Symbol.iterator];
+  Object.defineProperty(FileList.prototype, Symbol.toStringTag, { value: 'FileList' });
+  force(win, 'FileList', FileList);
+  var fileLists = new WeakMap();
+  function isFileInput(el) { return String(el.getAttribute('type') || '').toLowerCase() === 'file'; }
+  function inputFiles(el) {
+    var l = win.__nsfiles(el), key = l.map(function (f) { return f.join('/'); }).join('|'), c = fileLists.get(el);
+    if (!c || c.key !== key) {
+      c = { key: key, list: new FileList(l.map(function (f) {
+        var o = diskBlob(File.prototype, { id: f[0], a: 0, e: f[2], full: true }, f[4]);
+        o.name = f[1]; o.lastModified = f[3];
+        return o;
+      })) };
+      fileLists.set(el, c);
+    }
+    return c.list;
+  }
+  function setInputFiles(el, list) {
+    var a = Array.prototype.slice.call(list), ids = a.filter(function (f) { return f._d; }).map(function (f) { return f._d.id; });
+    win.__nssetfiles(el, ids);
+    inputFiles(el);
+    /* files made by script: only scripts can send those */
+    if (ids.length !== a.length) fileLists.get(el).list = new FileList(a);
+  }
+  (function () {
+    var IP = win.HTMLInputElement && win.HTMLInputElement.prototype;
+    if (!IP || typeof win.__nsfiles !== 'function') return;
+    Object.defineProperty(IP, 'files', { configurable: true, enumerable: true,
+      get: function () { return isFileInput(this) ? inputFiles(this) : null; },
+      set: function (v) { if (isFileInput(this) && v instanceof FileList) setInputFiles(this, v); } });
+    var P = IP, V;
+    while (P && !(V = Object.getOwnPropertyDescriptor(P, 'value'))) P = Object.getPrototypeOf(P);
+    if (V && V.get && V.set) Object.defineProperty(IP, 'value', { configurable: true, enumerable: true,
+      get: function () {
+        if (!isFileInput(this)) return V.get.call(this);
+        var l = inputFiles(this);
+        return l.length ? 'C:\\fakepath\\' + l[0].name : '';
+      },
+      set: function (v) {
+        if (!isFileInput(this)) { V.set.call(this, v); return; }
+        if (v !== null && String(v) !== '')
+          throw new DOMException("Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string.", 'InvalidStateError');
+        if (inputFiles(this).length) setInputFiles(this, []);
+      } });
+    var FP = win.HTMLFormElement && win.HTMLFormElement.prototype, R = FP && FP.reset;
+    if (typeof R === 'function') force(FP, 'reset', function () {
+      R.call(this);
+      var l = this.getElementsByTagName('input');
+      for (var i = 0; i < l.length; i++) if (isFileInput(l[i]) && inputFiles(l[i]).length) setInputFiles(l[i], []);
+    });
+  })();
   function b64(bytes) {
     var s = '', i, CH = 8192;
     for (i = 0; i < bytes.length; i += CH) s += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
@@ -3696,7 +3780,12 @@
       setTimeout(function () {
         if (self._abort) return;
         self.dispatchEvent(new Event('loadstart'));
-        var b = blob._b;
+        var b;
+        try { b = blob._b; } catch (x) {
+          self.error = x; self.readyState = 2;
+          self.dispatchEvent(new Event('error')); self.dispatchEvent(new Event('loadend'));
+          return;
+        }
         if (how === 'text') self.result = utf8dec(b);
         else if (how === 'url') self.result = 'data:' + (blob.type || 'application/octet-stream') + ';base64,' + b64(b);
         else if (how === 'binary') { var s = ''; for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]); self.result = s; }
@@ -3715,6 +3804,17 @@
     abort: function () { if (this.readyState === 1) { this._abort = true; this.readyState = 2; this.result = null; this.dispatchEvent(new Event('abort')); this.dispatchEvent(new Event('loadend')); } }
   };
   force(win, 'FileReader', FileReader);
+  /* what a file input sends: its files, or an empty one */
+  function fileValues(el) {
+    var l = el.files;
+    return l && l.length ? Array.prototype.slice.call(l) : [new File([], '', { type: 'application/octet-stream' })];
+  }
+  /* a form field for the native side: files on disk are sent from there */
+  function formItem(e) {
+    var v = e[1], crlf = function (s) { return String(s).replace(/\r?\n|\r/g, '\r\n'); };
+    if (!(v instanceof Blob)) return [String(e[0]), crlf(v)];
+    return [String(e[0]), v._d && v._d.full ? v._d.id : v._b, String(v.name), v.type || 'application/octet-stream'];
+  }
   function FormData(form) {
     this._l = [];
     if (form && form.getElementsByTagName) {
@@ -3726,7 +3826,8 @@
           if (!n || e.disabled) continue;
           var ty = String(e.getAttribute('type') || '').toLowerCase();
           if ((ty === 'checkbox' || ty === 'radio') && !e.checked) continue;
-          if (ty === 'submit' || ty === 'button' || ty === 'file' || ty === 'image' || ty === 'reset') continue;
+          if (ty === 'submit' || ty === 'button' || ty === 'image' || ty === 'reset') continue;
+          if (ty === 'file') { fileValues(e).forEach(function (f) { self._l.push([n, f]); }); continue; }
           self._l.push([n, String(e.value === undefined || e.value === null ? (e.getAttribute('value') || '') : e.value)]);
         }
       });
@@ -3739,6 +3840,11 @@
    * like browsers do (AWS WAF's challenge server rejects anything else) */
   function fdVal(v, fn) {
     if (v instanceof Blob) {
+      if (v._d && (fn !== undefined || !(v instanceof File))) {
+        var f = diskBlob(File.prototype, v._d, v.type);
+        f.name = fn !== undefined ? String(fn) : 'blob'; f.lastModified = v.lastModified || Date.now();
+        return f;
+      }
       if (fn !== undefined || !(v instanceof File)) v = new File([v], fn !== undefined ? String(fn) : (v instanceof File ? v.name : 'blob'), { type: v.type });
       return v;
     }
@@ -3755,15 +3861,17 @@
     if (!this.__b) Object.defineProperty(this, '__b', { value: '----NetSurfFormBoundary' + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2) });
     return this.__b;
   };
+  /* as text, or as bytes when there are files in it */
   FormData.prototype._multipart = function () {
-    var b = this._boundary(), out = '';
-    function q(s) { return String(s).replace(/\r?\n|\r/g, '\r\n').replace(/"/g, '%22'); }
+    var b = this._boundary(), out = [], bin = false;
+    function q(s) { return String(s).replace(/\r?\n|\r/g, '%0D%0A').replace(/"/g, '%22'); }
     this._l.forEach(function (e) {
-      out += '--' + b + '\r\nContent-Disposition: form-data; name="' + q(e[0]).replace(/\r\n/g, '%0D%0A') + '"';
-      if (e[1] instanceof Blob) out += '; filename="' + q(e[1].name).replace(/\r\n/g, '%0D%0A') + '"\r\nContent-Type: ' + (e[1].type || 'application/octet-stream') + '\r\n\r\n' + utf8dec(e[1]._b) + '\r\n';
-      else out += '\r\n\r\n' + String(e[1]).replace(/\r?\n|\r/g, '\r\n') + '\r\n';
+      out.push('--' + b + '\r\nContent-Disposition: form-data; name="' + q(e[0]) + '"');
+      if (e[1] instanceof Blob) { bin = true; out.push('; filename="' + q(e[1].name) + '"\r\nContent-Type: ' + (e[1].type || 'application/octet-stream') + '\r\n\r\n', e[1], '\r\n'); }
+      else out.push('\r\n\r\n' + String(e[1]).replace(/\r?\n|\r/g, '\r\n') + '\r\n');
     });
-    return out + '--' + b + '--\r\n';
+    out.push('--' + b + '--\r\n');
+    return bin ? new Blob(out)._b : out.join('');
   };
   def(win, 'FormData', FormData);
 
@@ -4845,10 +4953,12 @@
   } });
   /* headers: a Headers object, sent as "Name: value" lines */
   function nsRequest(method, url, body, done, headers) {
-    var id = nextId++, lines = [];
-    if (headers) headers.forEach(function (v, k) { if (!/^(host|content-length|connection|cookie|x-netsurf-method)$/i.test(k)) lines.push(k + ': ' + String(v).replace(/[\r\n]+/g, ' ')); });
+    var id = nextId++, lines = [], fields = Array.isArray(body);
+    if (headers) headers.forEach(function (v, k) { if (fields && k === 'content-type') return; if (!/^(host|content-length|connection|cookie|x-netsurf-method)$/i.test(k)) lines.push(k + ': ' + String(v).replace(/[\r\n]+/g, ' ')); });
+    /* no type is given unless the page gave one */
+    if (body && typeof body === 'object' && !fields && !lines.some(function (l) { return /^content-type:/i.test(l); })) lines.push('Content-Type:');
     pending[id] = done;
-    if (!win.__nsfetch(id, method, absURL(url), body === undefined || body === null ? null : String(body), lines.join('\n'))) {
+    if (!win.__nsfetch(id, method, absURL(url), body === undefined || body === null ? null : typeof body === 'object' ? body : String(body), lines.join('\n'))) {
       delete pending[id];
       setTimeout(function () { done(0, '', '', url, ''); }, 0);
     }
@@ -4950,6 +5060,13 @@
   Response.error = function () { var r = new Response(null, { status: 0 }); r.type = 'error'; return r; };
   Response.json = function (d, i) { i = i || {}; var h = new Headers(i.headers); h.set('content-type', 'application/json'); return new Response(JSON.stringify(d), { status: i.status, statusText: i.statusText, headers: h }); };
   Response.redirect = function (u, st) { var h = new Headers(); h.set('location', absURL(u)); return new Response(null, { status: st || 302, headers: h }); };
+  /* a request's body: text, bytes, or form fields when files on disk are
+   * among them (sent as they are read, not held in memory) */
+  function bodyOut(body) {
+    if (body instanceof Blob || body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return bodyBytes(body);
+    if (win.FormData && body instanceof win.FormData && body._l.some(function (e) { return e[1] instanceof Blob && e[1]._d; })) return body._l.map(formItem);
+    return bodyText(body);
+  }
   function bodyText(body) {
     if (body === undefined || body === null) return body;
     if (typeof body === 'string') return body;
@@ -5013,7 +5130,7 @@
       if (sig.aborted) { reject(sig.reason || new DOMException('signal is aborted without reason', 'AbortError')); return; }
       if (req.bodyUsed) { reject(new TypeError('Body has already been consumed.')); return; }
       if (req._raw !== undefined && req._raw !== null) req.bodyUsed = true;
-      nsRequest(req.method, req.url, bodyText(req._raw), function (status, bytes, ctype, url, raw) {
+      nsRequest(req.method, req.url, bodyOut(req._raw), function (status, bytes, ctype, url, raw) {
         if (sig.aborted) { reject(sig.reason || new DOMException('signal is aborted without reason', 'AbortError')); return; }
         if (status === 0) { reject(new TypeError('Failed to fetch')); return; }
         var h = parseRawHeaders(raw);
@@ -5050,7 +5167,16 @@
     this.responseText = ''; this.response = ''; this.responseType = '';
     this.responseURL = ''; this.timeout = 0; this.withCredentials = false;
     this._ls = {}; this._h = {};
-    this.upload = { addEventListener: function () {} };
+    var u = this.upload = { _ls: {},
+      addEventListener: function (t, f) { (u._ls[t] = u._ls[t] || []).push(f); },
+      removeEventListener: function (t, f) { var l = u._ls[t], i = l ? l.indexOf(f) : -1; if (i >= 0) l.splice(i, 1); },
+      dispatchEvent: function (e) { u._fire(e.type, e.loaded || 0); return true; },
+      _fire: function (t, n) {
+        var h = u['on' + t], l = (typeof h === 'function' ? [h] : []).concat(u._ls[t] || []);
+        if (!l.length) return;
+        var ev = { type: t, target: u, currentTarget: u, loaded: n, total: n, lengthComputable: n > 0 };
+        l.forEach(function (f) { try { typeof f === 'function' ? f.call(u, ev) : f.handleEvent(ev); } catch (e) { if (win.console) console.log('XHR upload ' + t + ': ' + e); } });
+      } };
   }
   XMLHttpRequest.UNSENT = 0; XMLHttpRequest.OPENED = 1; XMLHttpRequest.HEADERS_RECEIVED = 2;
   XMLHttpRequest.LOADING = 3; XMLHttpRequest.DONE = 4;
@@ -5096,7 +5222,12 @@
       x._fire('loadstart');
       var hs = new Headers(x._h);
       if (!hs.has('content-type') && bodyType(body)) hs.set('content-type', bodyType(body));
-      nsRequest(x._m || 'GET', x._u, bodyText(body), function (status, bytes, ctype, url, raw) {
+      var out = bodyOut(body), sent = !out ? 0 : typeof out === 'string' ? out.length : Array.isArray(out) ?
+        body._l.reduce(function (n, e) { return n + (e[1].size || e[1].length || 0); }, 0) : out.length;
+      if (sent) x.upload._fire('loadstart', 0);
+      nsRequest(x._m || 'GET', x._u, out, function (status, bytes, ctype, url, raw) {
+        /* (told once it has all gone: there is no progress in between) */
+        if (sent && status) ['progress', 'load', 'loadend'].forEach(function (t) { x.upload._fire(t, sent); });
         if (x._aborted) { x._fire('abort'); x._fire('loadend'); return; }
         x.status = status; x.statusText = STATUS_TEXT[status] || '';
         x._rh = parseRawHeaders(raw);
@@ -5142,6 +5273,12 @@
       try { delete nav.sendBeacon; } catch (e) { /* ignore */ }
     })();
   }
+  /* the user tapped a label: its control is focused and clicked */
+  Object.defineProperty(win, '__nsLabelClick', { configurable: true, value: function (c) {
+    if (c.disabled || typeof c.click !== 'function') return;
+    if (/^(input|select|textarea)$/i.test(c.nodeName) && typeof c.focus === 'function' && !/^(checkbox|radio|file|hidden)$/.test(c.type)) c.focus();
+    c.click();
+  } });
   /* element.click(): a trusted-looking click with the element's
    * activation behaviour (links, checkboxes, submit/reset, label, summary) */
   (function () {
@@ -5195,8 +5332,9 @@
           }
           return;
         }
+        if (nt === 'input' && ty === 'file') { if (!n.disabled && win.__nspickfiles) win.__nspickfiles(n); return; }
         if (nt === 'label') {
-          var c = n.control || (n.htmlFor ? doc.getElementById(n.htmlFor) : n.querySelector('input,select,textarea,button'));
+          var lf = n.getAttribute('for'), c = lf !== null ? doc.getElementById(lf) : n.querySelector('input,select,textarea,button');
           if (c && c !== el && !c.contains(el)) c.click();
           return;
         }
@@ -6695,7 +6833,7 @@
               if (!el.checked) continue;
               var v = el.getAttribute('value'); out.push([name, v === null ? 'on' : v]); continue;
             }
-            if (t === 'input' && ty === 'file') { out.push([name, '']); continue; }
+            if (t === 'input' && ty === 'file') { fileValues(el).forEach(function (f) { out.push([name, f]); }); continue; }
             if (t === 'select') {
               var opts = el.querySelectorAll('option');
               for (j = 0; j < opts.length; j++) if (opts[j].selected && !opts[j].disabled) {
@@ -6722,15 +6860,15 @@
           var et = String(attr('formenctype', 'enctype', 'application/x-www-form-urlencoded')).toLowerCase();
           var pairs = dataSet(form, sub);
           if (/^javascript:$/i.test(action.protocol)) { try { (0, eval)(decodeURIComponent(action.href.slice(11))); } catch (x) { if (win.console) console.error(x); } return; }
-          var qs = pairs.map(function (p) { return enc(p[0]) + '=' + enc(p[1]); }).join('&');
+          var qs = pairs.map(function (p) { return enc(p[0]) + '=' + enc(p[1] instanceof Blob ? p[1].name : p[1]); }).join('&');
           if (method !== 'post') {
             action.search = qs ? '?' + qs : '';
             if (!qs) action.href = action.href.replace(/\?$/, '');
             win.__nsformnav(action.href, false, null);
           } else if (et === 'multipart/form-data') {
-            win.__nsformnav(action.href, true, pairs);
+            win.__nsformnav(action.href, true, pairs.map(formItem));
           } else if (et === 'text/plain') {
-            win.__nsformnav(action.href, true, pairs.map(function (p) { return p[0] + '=' + p[1]; }).join('\r\n'));
+            win.__nsformnav(action.href, true, pairs.map(function (p) { return p[0] + '=' + (p[1] instanceof Blob ? p[1].name : p[1]); }).join('\r\n'));
           } else {
             win.__nsformnav(action.href, true, qs);
           }

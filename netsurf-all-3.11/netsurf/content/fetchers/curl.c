@@ -1160,7 +1160,34 @@ fetch_curl_postdata_convert(CURL *chandle,
 
 		value_len = strlen(multipart->value);
 
-		if (multipart->file && value_len==0) {
+		if (multipart->bytes != NULL) {
+			/* a file held in memory */
+			struct curl_mime_ctx *cb_ctx = malloc(sizeof *cb_ctx);
+			if (cb_ctx == NULL) {
+				goto convert_failed;
+			}
+			cb_ctx->buffer = (char *)multipart->bytes;
+			cb_ctx->size = multipart->bytes_len;
+			cb_ctx->position = 0;
+			code = curl_mime_data_cb(part, multipart->bytes_len,
+						 mime_data_read_callback,
+						 mime_data_seek_callback,
+						 mime_data_free_callback,
+						 cb_ctx);
+			if (code != CURLE_OK) {
+				free(cb_ctx);
+				goto convert_failed;
+			}
+			code = curl_mime_filename(part, multipart->value);
+			if (code == CURLE_OK)
+				code = curl_mime_type(part, multipart->mime ?
+						multipart->mime :
+						"application/octet-stream");
+			if (code != CURLE_OK) {
+				goto convert_failed;
+			}
+
+		} else if (multipart->file && value_len==0) {
 			/* file entries with no filename require special handling */
 			code=curl_mime_data(part, multipart->value, value_len);
 			if (code != CURLE_OK) {
@@ -1198,7 +1225,9 @@ fetch_curl_postdata_convert(CURL *chandle,
 				goto convert_failed;
 			}
 
-			mimetype = guit->fetch->mimetype(multipart->value);
+			mimetype = multipart->mime != NULL ?
+				strdup(multipart->mime) :
+				guit->fetch->mimetype(multipart->value);
 			if (mimetype == NULL) {
 				mimetype=strdup("text/plain");
 			}
@@ -1351,10 +1380,21 @@ static CURLcode fetch_curl_set_postdata(struct curl_fetch_info *f)
 	case FETCH_POSTDATA_URLENC:
 		SETOPT(NSCURL_POSTDATA_CURLOPT, NULL);
 		SETOPT(CURLOPT_HTTPGET, 0L);
+		SETOPT(CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t) -1);
 		SETOPT(CURLOPT_POSTFIELDS, f->postdata->data.urlenc);
 		break;
 
 	case FETCH_POSTDATA_MULTIPART:
+		if (f->postdata->data.multipart->whole) {
+			/* a body of any bytes */
+			SETOPT(NSCURL_POSTDATA_CURLOPT, NULL);
+			SETOPT(CURLOPT_HTTPGET, 0L);
+			SETOPT(CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)
+				f->postdata->data.multipart->bytes_len);
+			SETOPT(CURLOPT_POSTFIELDS,
+				f->postdata->data.multipart->bytes);
+			break;
+		}
 		SETOPT(CURLOPT_POSTFIELDS, NULL);
 		SETOPT(CURLOPT_HTTPGET, 0L);
 		if (f->curl_postdata == NULL) {

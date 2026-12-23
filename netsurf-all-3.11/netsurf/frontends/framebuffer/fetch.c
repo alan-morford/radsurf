@@ -82,6 +82,18 @@ static const char *fetch_filetype(const char *unix_path)
 		{ "avif", "image/avif" },
 		{ "woff", "font/woff" }, { "woff2", "font/woff2" },
 		{ "ttf", "font/ttf" }, { "otf", "font/otf" },
+		{ "mp4", "video/mp4" }, { "m4v", "video/x-m4v" },
+		{ "mov", "video/quicktime" }, { "3gp", "video/3gpp" },
+		{ "webm", "video/webm" }, { "mp3", "audio/mpeg" },
+		{ "m4a", "audio/mp4" }, { "aac", "audio/aac" },
+		{ "wav", "audio/wav" }, { "ogg", "audio/ogg" },
+		{ "doc", "application/msword" }, { "docx",
+		"application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
+		{ "xls", "application/vnd.ms-excel" }, { "xlsx",
+		"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
+		{ "ppt", "application/vnd.ms-powerpoint" }, { "pptx",
+		"application/vnd.openxmlformats-officedocument.presentationml.presentation" },
+		{ "rtf", "application/rtf" },
 		{ "pdf", "application/pdf" }, { "zip", "application/zip" },
 	};
 	const char *dot, *slash;

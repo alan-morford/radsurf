@@ -249,6 +249,30 @@ static void private_init(void)
 /* which NetSurf card this process is (0 = the first) */
 int webos_instance;
 
+/* exported interface documented in webos.h */
+bool webos_private;
+static char private_start[600];	/* the private card's Home page */
+
+/* exported interface documented in webos.h */
+const char *webos_start_url(void)
+{
+	return webos_private ? private_start : "about:welcome";
+}
+
+/* exported interface documented in webos.h */
+void webos_private_sweep(void)
+{
+	char path[128];
+	int i;
+
+	for (i = 0; i < 8; i++) {
+		snprintf(path, sizeof path,
+				WEBOS_USER_DIR "/reader-p%d-%d.html",
+				webos_instance, i);
+		unlink(path);
+	}
+}
+
 void webos_early_init(int *pargc, char **argv)
 {
 	char exe[512];
@@ -269,6 +293,16 @@ void webos_early_init(int *pargc, char **argv)
 	/* each NetSurf card is its own process: the first keeps the usual
 	 * log, others (new cards) get their own */
 	webos_instance = 0;
+	for (i = 1; i < argc; i++) {
+		const char *a = argv[i];
+		while (*a == ' ')
+			a++;
+		if (*a == '{') {
+			char *p = json_get_string(a, "private");
+			webos_private = p != NULL && strcmp(p, "1") == 0;
+			free(p);
+		}
+	}
 	for (i = 0; i < 8; i++) {
 		char lp[64];
 		int fd;
@@ -282,7 +316,16 @@ void webos_early_init(int *pargc, char **argv)
 		}
 		close(fd);
 	}
-	if (!isatty(2)) {
+	webos_private_sweep();	/* (left by a crash) */
+	if (webos_private && access(WEBOS_USER_DIR "/debug-inject", F_OK) != 0) {
+		/* no log: it has the addresses of pages */
+		int nul = open("/dev/null", O_WRONLY);
+		if (nul >= 0) {
+			dup2(nul, 1);
+			dup2(nul, 2);
+			close(nul);
+		}
+	} else if (!isatty(2)) {
 		char logname[64];
 		FILE *lf;
 		if (webos_instance == 0)
@@ -326,6 +369,12 @@ void webos_early_init(int *pargc, char **argv)
 		}
 	}
 
+	{
+		char cwd[512];
+		if (getcwd(cwd, sizeof cwd) != NULL)
+			snprintf(private_start, sizeof private_start,
+					"file://%s/res/private.html", cwd);
+	}
 	private_init();
 
 	/* The launcher passes a JSON parameter object as an argument.
@@ -427,6 +476,12 @@ void webos_keyboard_state(bool shown)
 			kbd_dismissed = true;
 		kbd_manual = false;
 	}
+}
+
+/* exported interface documented in webos.h */
+bool webos_keyboard_up(void)
+{
+	return kbd_shown;
 }
 
 /* exported interface documented in webos.h */
@@ -1274,6 +1329,15 @@ static void json_raw(char **buf, size_t *len, size_t *cap, const char *s)
 	*len += l;
 }
 
+/* the page the Home button opens, or "" for RadSurf's own Home page */
+const char *webos_home_page(void)
+{
+	const char *h = nsoption_charp(homepage_url);
+
+	return h != NULL && (strncasecmp(h, "http://", 7) == 0 ||
+			strncasecmp(h, "https://", 8) == 0) ? h : "";
+}
+
 /* rebuild the preferences JSON handed to the Enyo preferences view */
 static void webos_prefs_refresh(void)
 {
@@ -1303,7 +1367,9 @@ static void webos_prefs_refresh(void)
 		first = false;
 		json_str(&buf, &len, &cap, name);
 	}
-	json_raw(&buf, &len, &cap, "]}");
+	json_raw(&buf, &len, &cap, "],\"homePage\":");
+	json_str(&buf, &len, &cap, webos_home_page());
+	json_raw(&buf, &len, &cap, "}");
 
 	pthread_mutex_lock(&jsq_lock);
 	free(prefs_json);
@@ -1355,7 +1421,11 @@ static void webos_clear(const char *what)
 		urldb_save_cookies(nsoption_charp(cookie_jar));
 	} else if (strcmp(what, "history") == 0) {
 		urldb_iterate_entries(reset_visit);
-		urldb_save(WEBOS_USER_DIR "/URLs");
+		if (webos_private)
+			/* (this card's own history is not for the file) */
+			unlink(WEBOS_USER_DIR "/URLs");
+		else
+			urldb_save(WEBOS_USER_DIR "/URLs");
 	} else if (strcmp(what, "cache") == 0) {
 		FILE *f;
 		llcache_clean(true);
@@ -1413,6 +1483,20 @@ static void webos_set_pref(const char *name, const char *value)
 			nsoption_set_int(font_size, v);
 			relayout = true;
 		}
+	} else if (strcmp(name, "homePage") == 0) {
+		nsurl *u = NULL;
+
+		if (value[0] != 0) {
+			/* (kept as the parser writes it: a valid address) */
+			if (nsurl_create(value, &u) != NSERROR_OK)
+				return;
+			nsoption_set_charp(homepage_url,
+					strdup(nsurl_access(u)));
+			nsurl_unref(u);
+		} else {
+			nsoption_set_charp(homepage_url,
+					strdup("about:welcome"));
+		}
 	} else if (strcmp(name, "searchProvider") == 0) {
 		nsoption_set_int(search_provider, atoi(value));
 		search_web_select_provider(atoi(value));
@@ -1430,6 +1514,9 @@ bool webos_is_start_page(const char *url)
 {
 	size_t n, e = sizeof("/res/welcome.html") - 1;
 
+	if (url != NULL && private_start[0] != 0 &&
+	    strcmp(url, private_start) == 0)
+		return true;
 	if (url == NULL || strncmp(url, "file://", 7) != 0)
 		return false;
 	n = strlen(url);
@@ -1784,7 +1871,7 @@ static void webos_mem_watch(void *p)
 #define START_BOOKMARKS "/media/internal/.netsurf/startpage.js"
 static void webos_start_bookmarks(const char *json, const char *reload)
 {
-	FILE *f = fopen(START_BOOKMARKS ".tmp", "w");
+	FILE *f = webos_private ? NULL : fopen(START_BOOKMARKS ".tmp", "w");
 	if (f == NULL)
 		return;
 	/* {history: [{title, url}], bookmarks: [url]} from the card */
@@ -1854,6 +1941,8 @@ void webos_write_top_sites(void)
 	FILE *f;
 	int i;
 
+	if (webos_private)
+		return;
 	top_count = 0;
 	urldb_iterate_entries(top_sites_cb);
 	f = fopen(TOP_SITES ".tmp", "w");
@@ -1882,6 +1971,70 @@ void webos_write_top_sites(void)
 static void top_sites_later(void *p)
 {
 	webos_write_top_sites();
+}
+
+/* ---- file inputs: the card shows webOS's file picker and sends back the
+ * paths the user picked.  The element is held meanwhile; its page may be
+ * gone by then, and then nothing happens. */
+#include <dom/dom.h>
+#include "html/html.h"
+static struct dom_node *pick_node;
+static int pick_id;
+
+static bool pick_attr(struct dom_node *n, const char *name, char *out,
+		size_t size)
+{
+	dom_string *k = NULL, *v = NULL;
+	bool has;
+
+	out[0] = 0;
+	if (dom_string_create((const uint8_t *) name, strlen(name), &k) !=
+			DOM_NO_ERR)
+		return false;
+	if (dom_element_get_attribute((dom_element *) n, k, &v) != DOM_NO_ERR)
+		v = NULL;
+	dom_string_unref(k);
+	has = v != NULL;
+	if (has) {
+		snprintf(out, size, "%.*s", (int) dom_string_byte_length(v),
+				dom_string_data(v));
+		dom_string_unref(v);
+	}
+	return has;
+}
+
+/* exported interface documented in webos.h */
+void webos_pick_files(struct dom_node *input)
+{
+	char accept[400], x[8], esc[1000], json[1100];
+	bool many;
+
+	if (input == NULL || !js_bridge || pick_attr(input, "disabled", x,
+			sizeof x))
+		return;
+	many = pick_attr(input, "multiple", x, sizeof x);
+	pick_attr(input, "accept", accept, sizeof accept);
+	if (pick_node != NULL)
+		dom_node_unref(pick_node);
+	pick_node = dom_node_ref(input);
+	pick_id++;
+	dlg_json_str(esc, sizeof esc, accept, 300);
+	snprintf(json, sizeof json, "{\"id\":%d,\"many\":%s,\"accept\":%s}",
+			pick_id, many ? "true" : "false", esc);
+	webos_js_call("pickFile", json);
+}
+
+/* the user picked: paths, one to a line */
+static void webos_files_chosen(int id, const char *paths)
+{
+	struct dom_node *n = pick_node;
+
+	if (n == NULL || id != pick_id)
+		return;
+	pick_node = NULL;
+	if (paths[0] != 0 && html_file_input_alive(n))
+		html_file_input_set(n, paths, true);
+	dom_node_unref(n);
 }
 
 static void webos_run_command(char **a)
@@ -1925,6 +2078,10 @@ static void webos_run_command(char **a)
 		webos_gui_save_image(a[1], a[2]);
 	} else if (strcmp(a[0], "reader") == 0) {
 		webos_gui_reader();
+	} else if (strcmp(a[0], "filesChosen") == 0) {
+		webos_files_chosen(atoi(a[1]), a[2]);
+	} else if (strcmp(a[0], "find") == 0) {
+		webos_gui_find(a[1], a[2]);
 	} else if (strcmp(a[0], "report") == 0) {
 		webos_gui_report();
 	} else if (strcmp(a[0], "siteJs") == 0) {
@@ -2098,7 +2255,7 @@ void webos_save_favicon(const char *page, struct hlcache_handle *icon)
 	FILE *f;
 	bool ok;
 
-	if (page == NULL || icon == NULL ||
+	if (webos_private || page == NULL || icon == NULL ||
 	    (strncmp(page, "http://", 7) != 0 &&
 	     strncmp(page, "https://", 8) != 0))
 		return;

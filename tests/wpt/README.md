@@ -7,7 +7,7 @@ device.
 Setup (once):
 - Get the WPT test files (a sparse checkout of `css/` and `common/` from
   https://github.com/web-platform-tests/wpt is enough) and copy them to
-  `/media/internal/wpt` on the device.
+  `/media/internal/.wpt` on the device.
 - Copy `wptsrv.js` to `/media/internal/wptsrv.js` (a small static server on
   port 8034; it serves `.xht` as HTML, since NetSurf parses XHTML with its
   HTML parser).

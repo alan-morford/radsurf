@@ -641,6 +641,35 @@ struct mouse_action_state {
 
 
 /**
+ * The inline element a text box is in.  Text has no node of its own, and
+ * inline boxes are its siblings, not its parents: <span>text</span> is
+ * INLINE, TEXT, INLINE_END in a row.
+ *
+ * \return the innermost one's node, or NULL if the text is directly in a block
+ */
+static dom_node *text_inline_node(const struct box *text)
+{
+	const struct box *b;
+
+	for (b = text->prev; b != NULL; b = b->prev) {
+		if (b->type == BOX_INLINE_END && b->inline_end != NULL) {
+			/* closed before the text: over it */
+			const struct box *start = b->inline_end;
+			const struct box *p;
+			for (p = b->prev; p != NULL && p != start; p = p->prev)
+				;
+			if (p == NULL)
+				return NULL;	/* began in another line box */
+			b = p;
+		} else if (b->type == BOX_INLINE && b->inline_end != NULL &&
+			   b->node != NULL) {
+			return b->node;
+		}
+	}
+	return NULL;
+}
+
+/**
  * iterate the box tree for deepest node at coordinates
  *
  * extracts mouse action node information by descending through
@@ -772,6 +801,10 @@ get_mouse_action_node(html_content *html,
 #endif
 		if (box->node != NULL) {
 			man->node = box->node;
+		} else if (box->type == BOX_TEXT) {
+			dom_node *in = text_inline_node(box);
+			if (in != NULL)
+				man->node = in;
 		}
 
 		if (box->object) {
@@ -1270,6 +1303,126 @@ static bool summary_node_named(dom_node *n, const char *name)
 		dom_string_unref(nm);
 	}
 	return is;
+}
+
+/* the page cancelled the click on a check box or radio button */
+static void html_check_restore(html_content *html, dom_node *node, bool on)
+{
+	struct form_control *g = html->forms != NULL ?
+		html_forms_get_control_for_node(html->forms, node) : NULL;
+
+	dom_html_input_element_set_checked((dom_html_input_element *) node, on);
+	if (g != NULL) {
+		g->selected = on;
+		if (g->box != NULL)
+			html__redraw_a_box(html, g->box);
+	}
+#ifdef __webos__
+	html_webos_document_changed(html);
+#endif
+}
+
+/* the first form control inside a label */
+static dom_node *label_inner_control(dom_node *n)
+{
+	static const char *names[] = { "input", "select", "textarea",
+		"button", NULL };
+	dom_node *c = NULL, *next, *found = NULL;
+	int i;
+
+	dom_node_get_first_child(n, &c);
+	while (c != NULL && found == NULL) {
+		for (i = 0; names[i] != NULL && found == NULL; i++)
+			if (summary_node_named(c, names[i]))
+				found = dom_node_ref(c);
+		if (found == NULL)
+			found = label_inner_control(c);
+		next = NULL;
+		if (found == NULL)
+			dom_node_get_next_sibling(c, &next);
+		dom_node_unref(c);
+		c = next;
+	}
+	return found;
+}
+
+/**
+ * HTML activation behaviour of <label>: a click on it (not on something
+ * interactive inside it) is a click on its form control.
+ *
+ * \return true if there was a label
+ */
+static bool html_label_activate(html_content *html, dom_node *node)
+{
+	static const char *stop[] = { "a", "button", "input", "select",
+		"textarea", "summary", NULL };
+	dom_node *n = dom_node_ref(node), *up, *control = NULL;
+	struct form_control *g;
+	int i;
+
+	while (n != NULL && !summary_node_named(n, "label")) {
+		for (i = 0; stop[i] != NULL; i++)
+			if (summary_node_named(n, stop[i])) {
+				dom_node_unref(n);
+				return false;
+			}
+		up = NULL;
+		html_composed_parent(n, &up);
+		dom_node_unref(n);
+		n = up;
+	}
+	if (n == NULL)
+		return false;
+
+	{
+		dom_string *k = NULL, *id = NULL;
+		dom_element *e = NULL;
+		if (dom_string_create((const uint8_t *)"for", 3, &k) ==
+				DOM_NO_ERR) {
+			if (dom_element_get_attribute(n, k, &id) !=
+					DOM_NO_ERR)
+				id = NULL;
+			dom_string_unref(k);
+		}
+		if (id != NULL) {
+			if (dom_document_get_element_by_id(html->document, id,
+					&e) == DOM_NO_ERR && e != NULL)
+				control = (dom_node *) e;
+			dom_string_unref(id);
+		} else {
+			control = label_inner_control(n);
+		}
+	}
+	dom_node_unref(n);
+	if (control == NULL)
+		return true;
+
+	if (html->jsthread != NULL && js_label_click(html->jsthread, control)) {
+		dom_node_unref(control);
+		return true;
+	}
+	/* without scripts */
+	g = html->forms != NULL ? html_forms_get_control_for_node(html->forms,
+			control) : NULL;
+	if (g != NULL && g->type == GADGET_CHECKBOX) {
+		g->selected = !g->selected;
+		dom_html_input_element_set_checked(
+			(dom_html_input_element *) control, g->selected);
+		if (g->box != NULL)
+			html__redraw_a_box(html, g->box);
+#ifdef __webos__
+		html_webos_document_changed(html);
+#endif
+	} else if (g != NULL && g->type == GADGET_RADIO && g->box != NULL) {
+		form_radio_set(g);
+	} else if (g != NULL && g->type == GADGET_FILE) {
+		union content_msg_data msg_data;
+		msg_data.gadget_click.gadget = g;
+		content_broadcast((struct content *) html,
+				CONTENT_MSG_GADGETCLICK, &msg_data);
+	}
+	dom_node_unref(control);
+	return true;
 }
 
 /**
@@ -1957,6 +2110,7 @@ mouse_action_drag_none(html_content *html,
 	 * not on heap to avoid allocation or stack because it is large
 	 */
 	static struct mouse_action_state mas;
+	bool check_was = false;	/* a radio button's state before */
 
 	res = get_mouse_action_node(html, x, y, &mas);
 	if (res != NSERROR_OK) {
@@ -2004,6 +2158,7 @@ mouse_action_drag_none(html_content *html,
 		mas.result.pointer = BROWSER_POINTER_DEFAULT;
 
 	} else if (mas.gadget.control) {
+		check_was = mas.gadget.control->selected;
 		res = gadget_mouse_action(html, mouse, x, y, &mas);
 
 	} else if ((mas.object != NULL) && (mouse & BROWSER_MOUSE_MOD_2)) {
@@ -2051,8 +2206,24 @@ mouse_action_drag_none(html_content *html,
 	if (mouse & BROWSER_MOUSE_CLICK_1) {
 		/* a cancelled click skips the activation behaviour (link
 		 * follow, submit): SPA routers handle the link themselves */
+		dom_node *check = NULL;
+		bool was = false, is = false;
+
+		if (mas.gadget.control != NULL &&
+		    (mas.gadget.control->type == GADGET_CHECKBOX ||
+		     mas.gadget.control->type == GADGET_RADIO)) {
+			check = dom_node_ref(mas.gadget.control->node);
+			is = mas.gadget.control->selected;
+			was = mas.gadget.control->type == GADGET_CHECKBOX ?
+					!is : check_was;
+		}
 		if (!fire_generic_dom_event(corestring_dom_click, mas.node,
 				true, true)) {
+			if (check != NULL && was != is) {
+				/* cancelled: as it was */
+				html_check_restore(html, check, was);
+				is = was;
+			}
 			if (mas.result.action == ACTION_GO ||
 			    mas.result.action == ACTION_JS ||
 			    mas.result.action == ACTION_SUBMIT)
@@ -2061,7 +2232,17 @@ mouse_action_drag_none(html_content *html,
 			   mas.gadget.control == NULL &&
 			   (mas.result.action == ACTION_NONE ||
 			    mas.result.action == ACTION_NOSEND)) {
-			html_summary_activate(mas.node);
+			if (!html_label_activate(html, mas.node))
+				html_summary_activate(mas.node);
+		}
+		if (check != NULL) {
+			if (was != is) {
+				fire_generic_dom_event(corestring_dom_input,
+						check, true, false);
+				fire_generic_dom_event(corestring_dom_change,
+						check, true, false);
+			}
+			dom_node_unref(check);
 		}
 	}
 

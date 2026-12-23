@@ -83,11 +83,16 @@ struct dq_obj {			/* opaque of objects made by duk_push_object */
 static const char *volatile dq_cur_name;
 static const char *volatile dq_cur_src;
 static volatile size_t dq_cur_len;
+#ifdef __webos__
+extern bool webos_private;	/* see webos.h */
+#else
+#define webos_private false
+#endif
 /* the source being compiled when the process dies (crash handlers) */
 void duk_qjs_dump_compiling(void)
 {
 	int fd;
-	if (dq_cur_src == NULL)
+	if (dq_cur_src == NULL || webos_private)
 		return;
 	fd = open("/media/internal/.netsurf/crash-src.js",
 		      O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -768,7 +773,7 @@ static JSValue dq_cache_read(JSContext *q, const char *name,
 		unlink(path);
 		return JS_UNDEFINED;
 	}
-	if (!JS_IsUndefined(r))
+	if (!JS_IsUndefined(r) && !webos_private)
 		utime(path, NULL);	/* most recently used */
 	return r;
 }
@@ -855,6 +860,8 @@ static void dq_cache_write(JSContext *q, JSValueConst v, const char *name,
 	FILE *f;
 	int ok;
 
+	if (webos_private)
+		return;
 	bc = JS_WriteObject(q, &bl, v, JS_WRITE_OBJ_BYTECODE |
 			    (keepsrc ? 0 : JS_WRITE_OBJ_STRIP_SOURCE));
 	if (bc == NULL)

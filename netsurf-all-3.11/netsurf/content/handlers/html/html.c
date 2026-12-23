@@ -42,6 +42,7 @@
 #include "utils/string.h"
 #include "utils/ascii.h"
 #include "netsurf/content.h"
+#include "netsurf/fetch.h"
 #include "netsurf/browser_window.h"
 #include "netsurf/utf8.h"
 #include "netsurf/keypress.h"
@@ -910,6 +911,9 @@ static void html_webos_rebox(void *p)
 
 	content__reformat(&c->base, false, c->base.available_width,
 			  c->base.available_height);
+
+	/* matches of a search refer to boxes */
+	content_textsearch_refresh(&c->base);
 
 	if (c->bw != NULL && c->iframe != NULL && !iframes_rebound)
 		browser_window_create_iframes(c->bw);
@@ -2367,6 +2371,88 @@ static void html__set_file_gadget_filename(struct content *c,
 	html__redraw_a_box(html, file_box);
 }
 
+/* exported interface documented in html/html.h */
+const char *html_file_input_paths(struct dom_node *node)
+{
+	char *paths = NULL;
+
+	if (dom_node_get_user_data(node,
+			corestring_dom___ns_key_file_name_node_data,
+			(void *) &paths) != DOM_NO_ERR ||
+	    paths == NULL || paths[0] == 0)
+		return NULL;
+	return paths;
+}
+
+/* exported interface documented in html/html.h */
+void html_file_input_set(struct dom_node *node, const char *paths, bool events)
+{
+	char *old = NULL, *now = NULL;
+	html_content *c = NULL;
+	struct form_control *g;
+	dom_document *doc = NULL;
+
+	if (paths != NULL && paths[0] != 0)
+		now = strdup(paths);
+	if (dom_node_set_user_data(node,
+			corestring_dom___ns_key_file_name_node_data,
+			now, html__dom_user_data_handler,
+			(void *) &old) != DOM_NO_ERR) {
+		free(now);
+		return;
+	}
+	free(old);
+
+	if (dom_node_get_owner_document(node, &doc) == DOM_NO_ERR &&
+	    doc != NULL) {
+		dom_node_get_user_data(doc,
+				corestring_dom___ns_key_html_content_data,
+				(void *) &c);
+		dom_node_unref(doc);
+	}
+	if (c != NULL && c->layout != NULL) {
+		g = html_forms_get_control_for_node(c->forms, node);
+		if (g != NULL && g->box != NULL)
+			html__redraw_a_box(c, g->box);
+	}
+	if (events) {
+		fire_generic_dom_event(corestring_dom_input, node, true, false);
+		fire_generic_dom_event(corestring_dom_change, node, true, false);
+	}
+}
+
+/* exported interface documented in html/html.h */
+bool html_file_input_alive(struct dom_node *node)
+{
+	html_content *c = NULL;
+	dom_document *doc = NULL;
+
+	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR ||
+	    doc == NULL)
+		return false;
+	dom_node_get_user_data(doc, corestring_dom___ns_key_html_content_data,
+			(void *) &c);
+	dom_node_unref(doc);
+#ifdef __webos__
+	return c != NULL && !c->webos_closed;
+#else
+	return c != NULL;
+#endif
+}
+
+/* exported interface documented in html/html.h */
+const char *html_file_type(const char *path)
+{
+	const char *t = guit->fetch->filetype(path);
+	const char *dot = strrchr(path, '.');
+
+	/* (what the front end says of names it does not know) */
+	if (strcmp(t, "text/html") == 0 && (dot == NULL ||
+	    (strcasecmp(dot, ".html") != 0 && strcasecmp(dot, ".htm") != 0)))
+		return "application/octet-stream";
+	return t;
+}
+
 void html_set_file_gadget_filename(struct hlcache_handle *hl,
 	struct form_control *gadget, const char *fn)
 {
@@ -3003,6 +3089,113 @@ find_occurrences_html_box(const char *pattern,
  * \param context   The search context to add the entry to.
  * \return true on success, false on memory allocation failure
  */
+#ifdef __webos__
+#define FIND_MAX 1000	/* matches kept */
+
+/* a run of text as it reads on the page: words are boxes of their own where
+ * the line wraps or the style changes */
+struct find_run {
+	char *text;
+	size_t len, cap;
+	struct find_seg { size_t at; struct box *box; } *segs;
+	size_t nsegs, segcap;
+	const char *pattern;
+	int p_len;
+	bool case_sens;
+	int found;
+	struct textsearch_context *context;
+};
+
+static bool find_append(struct find_run *f, struct box *box)
+{
+	size_t need = f->len + box->length + 1;
+
+	if (need > f->cap) {
+		char *t = realloc(f->text, need * 2);
+		if (t == NULL)
+			return false;
+		f->text = t;
+		f->cap = need * 2;
+	}
+	if (f->nsegs == f->segcap) {
+		size_t n = f->segcap ? f->segcap * 2 : 64;
+		struct find_seg *s = realloc(f->segs, n * sizeof *s);
+		if (s == NULL)
+			return false;
+		f->segs = s;
+		f->segcap = n;
+	}
+	f->segs[f->nsegs].at = f->len;
+	f->segs[f->nsegs++].box = box;
+	memcpy(f->text + f->len, box->text, box->length);
+	f->len += box->length;
+	if (box->space != 0)
+		f->text[f->len++] = ' ';
+	return true;
+}
+
+/* the search in the text gathered so far */
+static nserror find_flush(struct find_run *f)
+{
+	size_t i, seg = 0, last;
+	int k;
+	nserror res = NSERROR_OK;
+
+	for (i = 0; i + f->p_len <= f->len && f->found < FIND_MAX; ) {
+		for (k = 0; k < f->p_len; k++) {
+			char a = f->text[i + k], b = f->pattern[k];
+			if (a != b && (f->case_sens ||
+			    ascii_to_upper(a) != ascii_to_upper(b)))
+				break;
+		}
+		if (k < f->p_len) {
+			i++;
+			continue;
+		}
+		while (seg + 1 < f->nsegs && f->segs[seg + 1].at <= i)
+			seg++;
+		last = seg;
+		while (last + 1 < f->nsegs &&
+				f->segs[last + 1].at < i + f->p_len)
+			last++;
+		res = content_textsearch_add_match(f->context,
+				f->segs[seg].box->byte_offset +
+					(i - f->segs[seg].at),
+				f->segs[last].box->byte_offset +
+					(i + f->p_len - f->segs[last].at),
+				f->segs[seg].box, f->segs[last].box);
+		if (res != NSERROR_OK)
+			break;
+		f->found++;
+		i += f->p_len;
+	}
+	f->len = 0;
+	f->nsegs = 0;
+	return res;
+}
+
+static nserror find_walk(struct find_run *f, struct box *box)
+{
+	struct box *b;
+	nserror res = NSERROR_OK;
+	bool in_line = box->type == BOX_INLINE || box->type == BOX_INLINE_END ||
+			box->type == BOX_TEXT;
+
+	if (!in_line)
+		res = find_flush(f);
+	if (res == NSERROR_OK && box->text != NULL && box->length > 0 &&
+	    box->object == NULL && box->gadget == NULL &&
+	    (box->style == NULL || css_computed_visibility(box->style) ==
+			CSS_VISIBILITY_VISIBLE) && !find_append(f, box))
+		res = NSERROR_NOMEM;
+	for (b = box->children; b != NULL && res == NSERROR_OK; b = b->next)
+		res = find_walk(f, b);
+	if (res == NSERROR_OK && !in_line)
+		res = find_flush(f);
+	return res;
+}
+#endif
+
 static nserror
 html_textsearch_find(struct content *c,
 		     struct textsearch_context *context,
@@ -3016,6 +3209,25 @@ html_textsearch_find(struct content *c,
 		return NSERROR_INVALID;
 	}
 
+#ifdef __webos__
+	{
+		struct find_run f = {
+			.pattern = pattern,
+			.p_len = p_len,
+			.case_sens = csens,
+			.context = context
+		};
+		unsigned end;
+		nserror res;
+
+		/* where each box's text is in the page's */
+		html_textselection_get_end(c, &end);
+		res = find_walk(&f, html->layout);
+		free(f.text);
+		free(f.segs);
+		return res;
+	}
+#endif
 	return find_occurrences_html_box(pattern,
 					 p_len,
 					 html->layout,

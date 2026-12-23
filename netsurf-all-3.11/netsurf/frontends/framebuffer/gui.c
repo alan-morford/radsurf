@@ -69,6 +69,9 @@
 #include "content/handlers/html/site_js.h"
 #include "content/handlers/html/webos_sel.h"
 #include "content/hlcache.h"
+#include "content/textsearch.h"
+#include "netsurf/form.h"
+#include "desktop/search.h"
 #include "netsurf/content.h"
 #include <sys/stat.h>
 #include <stdio.h>
@@ -1051,9 +1054,10 @@ process_cmdline(int argc, char** argv)
 		feurl = argv[optind];
 	}
 #ifdef __webos__
-	if (webos_launch_url() != NULL) {
-		feurl = webos_launch_url();
-	}
+	/* a new card shows RadSurf's own Home page at once, also when the
+	 * Home button has a site to load */
+	feurl = webos_launch_url() != NULL ? webos_launch_url() :
+			webos_start_url();
 #endif
 
 	if (nsfb_type_from_name(fename) == NSFB_SURFACE_NONE) {
@@ -1230,8 +1234,13 @@ static void framebuffer_run(void)
 				 * long enough that a relaunch finds us still
 				 * holding the display and blocks.
 				 */
-				urldb_save_cookies(nsoption_charp(cookie_jar));
-				urldb_save(WEBOS_USER_DIR "/URLs");
+				if (!webos_private) {
+					urldb_save_cookies(
+						nsoption_charp(cookie_jar));
+					urldb_save(WEBOS_USER_DIR "/URLs");
+				} else {
+					webos_private_sweep();
+				}
 				fprintf(stderr, "quit requested, exiting\n");
 				_exit(0);
 #endif
@@ -1327,6 +1336,75 @@ void webos_gui_reader(void)
 		NSLOG(netsurf, INFO, "reader: no article on this page");
 }
 
+/* Find in Page: the scrolls the search asks for are done here instead, clear
+ * of the keyboard */
+static bool webos_finding = false;
+static bool webos_find_open = false;
+
+/* exported interface documented in webos.h */
+void webos_gui_find(const char *text, const char *how)
+{
+	struct gui_window *gw = window_list;
+	struct browser_widget_s *bwidget;
+	struct hlcache_handle *h;
+	struct content *c;
+	struct rect r;
+	char json[96];
+	int n = 0, count = 0, top, bottom, vw;
+	float scale;
+	bool fresh = strcmp(how, "new") == 0, ok = false;
+	search_flags_t flags = SEARCH_FLAG_SHOWALL;
+
+	if (gw == NULL)
+		return;
+	h = browser_window_get_content(gw->bw);
+	if (h == NULL)
+		return;
+	c = hlcache_handle_get_content(h);
+	bwidget = fbtk_get_userpw(gw->browser);
+	scale = browser_window_get_scale(gw->bw);
+
+	if (strcmp(how, "prev") == 0)
+		flags |= SEARCH_FLAG_BACKWARDS;
+	else
+		flags |= SEARCH_FLAG_FORWARDS;
+
+	webos_find_open = text[0] != 0;
+	webos_finding = true;
+	if (fresh || text[0] == 0)
+		browser_window_search_clear(gw->bw);
+	if (text[0] != 0) {
+		browser_window_search(gw->bw, NULL, flags, text);
+		if (fresh)
+			content_textsearch_select_from(c,
+				(bwidget->scrolly + bwidget->pany) / scale);
+		ok = content_textsearch_state(c, &n, &count, &r);
+	}
+	webos_finding = false;
+
+	if (ok) {
+		int y = r.y0 * scale, x = r.x0 * scale;
+		int y1 = r.y1 * scale;
+		int sy = bwidget->scrolly + bwidget->pany;
+		int sx = bwidget->scrollx + bwidget->panx;
+
+		top = 8;
+		bottom = (webos_keyboard_up() ? WEBOS_KEYBOARD_TOP -
+				fbtk_get_absy(gw->browser) :
+				fbtk_get_height(gw->browser)) - 8;
+		vw = fbtk_get_width(gw->browser);
+		if (y < sy + top || y1 > sy + bottom)
+			widget_scroll_y(gw, y - top - (bottom - top) / 3, true);
+		if (x < sx || r.x1 * scale > sx + vw)
+			widget_scroll_x(gw, max(0, x - vw / 3), true);
+	}
+	/* (all of it: a scroll moves what is drawn, with the old marks) */
+	fb_queue_redraw(gw->browser, 0, 0, fbtk_get_width(gw->browser),
+			fbtk_get_height(gw->browser));
+	snprintf(json, sizeof json, "{\"n\":%d,\"count\":%d}", n, count);
+	webos_js_call("findResult", json);
+}
+
 /* the app's "Report" menu item: send it the address of the page showing */
 void webos_gui_report(void)
 {
@@ -1407,9 +1485,15 @@ static void gui_quit(void)
 {
 	NSLOG(netsurf, INFO, "gui_quit");
 
-	urldb_save_cookies(nsoption_charp(cookie_jar));
 #ifdef __webos__
-	urldb_save(WEBOS_USER_DIR "/URLs");
+	if (webos_private) {
+		webos_private_sweep();
+	} else {
+		urldb_save_cookies(nsoption_charp(cookie_jar));
+		urldb_save(WEBOS_USER_DIR "/URLs");
+	}
+#else
+	urldb_save_cookies(nsoption_charp(cookie_jar));
 #endif
 
 	framebuffer_finalise();
@@ -3242,13 +3326,12 @@ fb_rightarrow_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 static int
 fb_home_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
-	const char *home = nsoption_charp(homepage_url);
+	const char *home = webos_home_page();
 
 	if (cbi->event->type != NSFB_EVENT_KEY_UP)
 		return 0;
 	webos_write_top_sites();
-	webos_gui_navigate(home != NULL && home[0] != '\0' ?
-			   home : "about:welcome");
+	webos_gui_navigate(home[0] != '\0' ? home : webos_start_url());
 	return 1;
 }
 
@@ -4672,6 +4755,10 @@ gui_window_set_scroll(struct gui_window *gw, const struct rect *rect)
 
 	assert(bwidget);
 
+#ifdef __webos__
+	if (webos_finding)
+		return NSERROR_OK;
+#endif
 	widget_scroll_x(gw, rect->x0, true);
 	widget_scroll_y(gw, rect->y0, true);
 
@@ -5254,6 +5341,11 @@ gui_window_event(struct gui_window *gw, enum gui_window_event event)
 #ifdef __webos__
 	case GW_EVENT_NEW_CONTENT:
 		user_scroll_ms = 0;
+		if (webos_find_open) {
+			/* the matches went with the page */
+			webos_find_open = false;
+			webos_js_call("findResult", "{\"gone\":1}");
+		}
 		/* the page is on screen: the bar has 10 s left to complete */
 		if (gw->throbber_index >= 0)
 			framebuffer_schedule(WEBOS_PROGRESS_CAP_MS,
@@ -5300,10 +5392,22 @@ static void webos_set_icon(struct gui_window *gw, struct hlcache_handle *icon)
 }
 #endif
 
+#ifdef __webos__
+/* a file input was tapped */
+static void webos_file_gadget_open(struct gui_window *gw,
+		struct hlcache_handle *hl, struct form_control *gadget)
+{
+	(void) gw;
+	(void) hl;
+	webos_pick_files(form_control_get_node(gadget));
+}
+#endif
+
 static struct gui_window_table framebuffer_window_table = {
 #ifdef __webos__
 	.console_log = webos_console_log,
 	.set_icon = webos_set_icon,
+	.file_gadget_open = webos_file_gadget_open,
 #endif
 	.create = gui_window_create,
 	.destroy = gui_window_destroy,
@@ -5359,6 +5463,8 @@ main(int argc, char** argv)
 
 #ifdef __webos__
 	webos_early_init(&argc, argv);
+	if (webos_private)
+		framebuffer_table.llcache = null_llcache_table;
 	nscss_log_dropped();	/* start counting, if switched on */
 #endif
 
@@ -5457,9 +5563,15 @@ main(int argc, char** argv)
 
 	fbtk_enable_oskb(fbtk);
 
-	urldb_load_cookies(nsoption_charp(cookie_file));
 #ifdef __webos__
-	urldb_load(WEBOS_USER_DIR "/URLs");
+	if (!webos_private) {
+		urldb_load_cookies(nsoption_charp(cookie_file));
+		urldb_load(WEBOS_USER_DIR "/URLs");
+	}
+#else
+	urldb_load_cookies(nsoption_charp(cookie_file));
+#endif
+#ifdef __webos__
 	webos_debug_init();
 	/* the Home page's sites, before it loads */
 	webos_write_top_sites();

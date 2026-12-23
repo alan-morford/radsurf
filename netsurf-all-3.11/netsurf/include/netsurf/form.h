@@ -64,6 +64,9 @@ struct form_option *form_select_get_option(struct form_control *control, int ite
  */
 char *form_control_get_name(struct form_control *control);
 
+/** Get the DOM node of a form control. */
+void *form_control_get_node(struct form_control *control);
+
 
 /**
  * Get a form control bounding rectangle

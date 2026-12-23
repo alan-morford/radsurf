@@ -141,6 +141,13 @@ void js_set_current_script(jsthread *thread, struct dom_node *node);
 bool js_exec_module(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name);
 
 /**
+ * A label was clicked: focus its control and click it, as the user would.
+ *
+ * \return false if the page's scripts are not there to do it
+ */
+bool js_label_click(jsthread *thread, struct dom_node *control);
+
+/**
  * fire an event at a dom node
  */
 bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc, struct dom_node *target);

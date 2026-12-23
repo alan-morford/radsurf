@@ -669,37 +669,42 @@ form_dom_to_data_input_file(dom_html_input_element *input_element,
 	nserror res;
 	dom_exception exp; /* the result from DOM operations */
 	dom_string *inputvalue;
-	const char *rawfile = NULL;
+	const char *paths, *e;
 
-	exp = dom_html_input_element_get_value(input_element, &inputvalue);
-	if (exp != DOM_NO_ERR) {
-		NSLOG(netsurf, INFO, "Could not get file value");
-		return NSERROR_DOM;
+	paths = html_file_input_paths((struct dom_node *)input_element);
+	if (paths == NULL)
+		/* none: an empty file is sent */
+		return fetch_data_list_add(inputname, NULL, "",
+				charset, document_charset,
+				fetch_data_next_ptr);
+	/* one entry for each file, named without its folder */
+	for (; *paths != 0; paths = *e != 0 ? e + 1 : e) {
+		struct fetch_multipart_data **at = *fetch_data_next_ptr;
+		char *path, *leaf;
+
+		e = strchrnul(paths, '\n');
+		path = strndup(paths, e - paths);
+		if (path == NULL)
+			return NSERROR_NOMEM;
+		leaf = strrchr(path, '/');
+		leaf = leaf != NULL ? leaf + 1 : path;
+		exp = dom_string_create((const uint8_t *)leaf, strlen(leaf),
+				&inputvalue);
+		if (exp != DOM_NO_ERR) {
+			free(path);
+			return NSERROR_DOM;
+		}
+		res = fetch_data_list_add(inputname, inputvalue, path,
+				charset, document_charset,
+				fetch_data_next_ptr);
+		dom_string_unref(inputvalue);
+		if (res == NSERROR_OK)
+			(*at)->mime = strdup(html_file_type(path));
+		free(path);
+		if (res != NSERROR_OK)
+			return res;
 	}
-
-	exp = dom_node_get_user_data((dom_node *)input_element,
-				     corestring_dom___ns_key_file_name_node_data,
-				     &rawfile);
-	if (exp != DOM_NO_ERR) {
-		NSLOG(netsurf, INFO, "Could not get file rawname");
-		return NSERROR_DOM;
-	}
-
-	if (rawfile == NULL) {
-		rawfile = "";
-	}
-
-	/* add key/value pair to fetch data list */
-	res = fetch_data_list_add(inputname,
-				  inputvalue,
-				  rawfile,
-				  charset,
-				  document_charset,
-				  fetch_data_next_ptr);
-
-	dom_string_unref(inputvalue);
-
-	return res;
+	return NSERROR_OK;
 }
 
 
@@ -2383,4 +2388,10 @@ struct form_control *form_new_control(void *node, form_control_type type)
 	control->type = type;
 
 	return control;
+}
+
+/* exported interface documented in netsurf/form.h */
+void *form_control_get_node(struct form_control *control)
+{
+	return control->node;
 }

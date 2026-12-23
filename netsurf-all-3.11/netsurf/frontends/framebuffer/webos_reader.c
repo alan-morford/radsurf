@@ -593,8 +593,13 @@ bool webos_reader_open(struct browser_window *bw)
 	dom_node_unref(body);
 
 	/* a few rotating files so Back/Forward between reader pages works */
-	snprintf(path, sizeof(path), WEBOS_USER_DIR "/reader-%d.html",
-		 seq++ % 8);
+	if (webos_private)	/* (removed when the card closes) */
+		snprintf(path, sizeof(path),
+			 WEBOS_USER_DIR "/reader-p%d-%d.html",
+			 webos_instance, seq++ % 8);
+	else
+		snprintf(path, sizeof(path), WEBOS_USER_DIR "/reader-%d.html",
+			 seq++ % 8);
 	f = fopen(path, "w");
 	if (f == NULL || b.d == NULL) {
 		if (f != NULL)

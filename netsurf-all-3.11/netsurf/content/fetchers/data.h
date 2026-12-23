@@ -31,4 +31,16 @@
  */
 nserror fetch_data_register(void);
 
+/**
+ * Make a blob: URL loadable (this fetcher serves them too).
+ *
+ * \param owner the page's script context, for fetch_blob_remove()
+ * \param data its bytes, copied; or NULL, and
+ * \param path the file they are in, len bytes from start on
+ */
+bool fetch_blob_add(const void *owner, const char *url, const char *mime, const uint8_t *data, const char *path, size_t start, size_t len);
+
+/** Forget an owner's blob: URL, or all of them (url NULL). */
+void fetch_blob_remove(const void *owner, const char *url);
+
 #endif

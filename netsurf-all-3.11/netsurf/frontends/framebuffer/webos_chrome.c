@@ -80,6 +80,13 @@ static nsfb_colour_t row_colour(int y)
 		return grey(BOT_LIGHT);
 	if (y == WEBOS_TOOLBAR_HEIGHT - 1)
 		return grey(BOT_DARK);
+	if (webos_private) {
+		/* a private card's bar is purple */
+		int g = GRAD_TOP + (GRAD_BOT - GRAD_TOP) *
+			(y - 2) / (WEBOS_TOOLBAR_HEIGHT - 4);
+		return rgb(g * 9 / 10, g * 6 / 10, g * 13 / 10 > 255 ?
+				255 : g * 13 / 10);
+	}
 	return grey(GRAD_TOP + (GRAD_BOT - GRAD_TOP) *
 		    (y - 2) / (WEBOS_TOOLBAR_HEIGHT - 4));
 }

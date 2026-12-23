@@ -10,7 +10,7 @@ T=$(mktemp)
 grep -E "$AREA" $W/reftests.txt | head -n $MAX | awk '{print "http://127.0.0.1:8034/" $1 " http://127.0.0.1:8034/" $2}' > $T
 N=$(wc -l < $T); echo "$N pairs"
 $NSROOT/tools/devput $T /media/internal/.netsurf/rt.txt >/dev/null; rm -f $T
-$NSROOT/tools/dev "for p in \$(pidof node); do grep -q wptsrv /proc/\$p/cmdline && kill \$p; done; sleep 1; (nohup node /media/internal/wptsrv.js /media/internal/wpt 8034 > /tmp/wptsrv.log 2>&1 </dev/null &); sleep 2; wget -q -O /dev/null http://127.0.0.1:8034/css/reference/ref-filled-green-100px-square.xht && echo server-up; touch /media/internal/.netsurf/debug-inject; luna-send -n 1 palm://com.palm.display/control/setState '{\"state\":\"on\"}' </dev/null >/dev/null; luna-send -n 1 palm://com.palm.display/control/setState '{\"state\":\"unlock\"}' </dev/null >/dev/null"
+$NSROOT/tools/dev "for p in \$(pidof node); do grep -q wptsrv /proc/\$p/cmdline && kill \$p; done; sleep 1; (nohup node /media/internal/wptsrv.js /media/internal/.wpt 8034 > /tmp/wptsrv.log 2>&1 </dev/null &); sleep 2; wget -q -O /dev/null http://127.0.0.1:8034/css/reference/ref-filled-green-100px-square.xht && echo server-up; touch /media/internal/.netsurf/debug-inject; luna-send -n 1 palm://com.palm.display/control/setState '{\"state\":\"on\"}' </dev/null >/dev/null; luna-send -n 1 palm://com.palm.display/control/setState '{\"state\":\"unlock\"}' </dev/null >/dev/null"
 sleep 2
 start=$($NSROOT/tools/dev "wc -l < $L" | tr -dc 0-9)
 printf 'js setPref enableJavascript true\nsleep 500\nreftests /media/internal/.netsurf/rt.txt\n' | $NSROOT/tools/devinject

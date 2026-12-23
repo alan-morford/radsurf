@@ -27,6 +27,7 @@ The TouchPad's built-in browser is from 2011 and can no longer open much of the 
 - Tap and hold an image to **Copy To Photos**, **Share Image** or **Set Wallpaper**.
 - Portrait and landscape, following the TouchPad's rotation.
 - Several cards at once, each with its own page.
+- Upload photos and other files to websites, chosen with the webOS file picker.
 - The webOS on-screen keyboard, or a Bluetooth keyboard, for the address bar and web forms. With a Bluetooth keyboard, just start typing to go to the address bar.
 
 ### Toolbar and menus
@@ -38,14 +39,17 @@ The TouchPad's built-in browser is from 2011 and can no longer open much of the 
 - **Bookmarks / History / Downloads** panel, sliding in from the right.
 - **App menu:**
   - **Reader View:** the article text alone, easy to read.
+  - **Find in Page:** marks every match, with next and previous.
+  - **New Private Card:** keeps no history, cookies, site data or passwords; its toolbar is purple.
   - **Disable JavaScript on This Site:** per-site switch.
   - **Preferences.**
   - **Report:** emails the address of a page that does not work well.
   - **Help.**
-- **Home page** (the Home button) with your 15 most recent sites, shown with their icons; bookmarked ones are marked. Tap and hold a tile to bookmark it.
+- **Home page** (the Home button): a page you choose in Preferences, or the start page with your 15 most recent sites, shown with their icons; bookmarked ones are marked. Tap and hold a tile to bookmark it.
 - **Update check:** tells you when a newer RadSurf is released and installs it through Preware.
 
 ### Preferences
+- Home page: your recent sites, or a page you choose.
 - Default search engine: Google, Bing, DuckDuckGo, Wikipedia or Yahoo.
 - Turn JavaScript on or off, and turn image loading on or off.
 - Block advertisements.
@@ -107,8 +111,10 @@ RadSurf installs as its own app. It does not replace the stock browser or earlie
 - **Toolbar** (styled after the stock browser): back and forward, then the address bar with a lock on HTTPS pages, a reload/stop button and a loading bar. Then Share (bookmark, email the link, add to launcher), New Card, and Bookmarks/History/Downloads.
 - **App menu** (tap *RadSurf* at the top left):
   - **Reader View** shows the page's article text without the clutter.
+  - **Find in Page** searches the page for a word.
+  - **New Private Card** opens a card that leaves nothing behind on the TouchPad except files you download.
   - **Disable JavaScript on This Site** turns scripts off for just that site.
-  - **Preferences**: search engine, JavaScript, images, ad blocking, Do Not Track, mobile sites, text size, and clearing history, cookies and cache.
+  - **Preferences**: home page, search engine, JavaScript, images, ad blocking, Do Not Track, mobile sites, text size, and clearing history, cookies and cache.
   - **Report** emails the address of a page that does not work well.
   - **Help**.
 - **Files:** settings and history live in `/media/internal/.netsurf/`; cookies and sites' stored data in the app's `private` folder. Downloads go to `/media/internal/downloads`.

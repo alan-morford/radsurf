@@ -777,7 +777,7 @@ fetch_multipart_data_clone(const struct fetch_multipart_data *list)
 	struct fetch_multipart_data *result = NULL;
 
 	for (; list != NULL; list = list->next) {
-		clone = malloc(sizeof(struct fetch_multipart_data));
+		clone = calloc(1, sizeof(struct fetch_multipart_data));
 		if (clone == NULL) {
 			if (result != NULL)
 				fetch_multipart_data_destroy(result);
@@ -819,6 +819,21 @@ fetch_multipart_data_clone(const struct fetch_multipart_data *list)
 			}
 		} else {
 			clone->rawfile = NULL;
+		}
+
+		clone->whole = list->whole;
+		if (list->mime != NULL)
+			clone->mime = strdup(list->mime);
+		if (list->bytes != NULL) {
+			clone->bytes = malloc(list->bytes_len + 1);
+			if (clone->bytes == NULL) {
+				clone->next = NULL;
+				fetch_multipart_data_destroy(clone);
+				fetch_multipart_data_destroy(result);
+				return NULL;
+			}
+			memcpy(clone->bytes, list->bytes, list->bytes_len);
+			clone->bytes_len = list->bytes_len;
 		}
 
 		clone->next = NULL;
@@ -865,6 +880,8 @@ void fetch_multipart_data_destroy(struct fetch_multipart_data *list)
 			      "Freeing rawfile: %s", list->rawfile);
 			free(list->rawfile);
 		}
+		free(list->mime);
+		free(list->bytes);
 		free(list);
 	}
 }
