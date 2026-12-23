@@ -44,6 +44,7 @@ struct history_page {
 	struct bitmap *bitmap;  /**< Thumbnail bitmap, or NULL. */
 	float scroll_x; /**< Scroll X offset when visited */
 	float scroll_y; /**< Scroll Y offset when visited */
+	float scale; /**< Zoom it is shown at */
 };
 
 /**

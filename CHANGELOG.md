@@ -12,6 +12,7 @@
 - **Real shadow DOM:** sites built from web components (Reddit, principal.com) now keep their formatting. Shadow trees, slots, `:host`, `::slotted()`, `::part()`, `adoptedStyleSheets`, `<template shadowrootmode>` and `slotchange` work; `exportparts` and `:host-context()` are only partly supported.
 
 ### Fixes
+- **Zoom no longer carries over to the next page.** Each page, and the Home page, starts at the normal size. Reload keeps your zoom, and Back returns to the zoom you left a page at.
 - **Tapping a label works:** the text beside a check box, radio button or text box did nothing.
 - **Check boxes and radio buttons tell the page** when you tap them (`input` and `change` events), and a page can refuse the change.
 - **Taps on a word inside a line** go to the link, label or `<span>` it is in; scripts were told it was the whole paragraph.

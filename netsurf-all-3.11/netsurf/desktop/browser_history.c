@@ -381,6 +381,7 @@ browser_window_history_add(struct browser_window *bw,
 	entry->page.title = title;
 	entry->page.scroll_x = 0.0f;
 	entry->page.scroll_y = 0.0f;
+	entry->page.scale = bw->scale;
 
 	/* create thumbnail for localhistory view */
 	NSLOG(netsurf, DEBUG,

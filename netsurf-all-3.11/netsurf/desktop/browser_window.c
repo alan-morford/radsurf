@@ -88,6 +88,9 @@ static nserror browser_window__navigate_internal(
 	struct browser_window *bw, struct browser_fetch_parameters *params);
 
 
+static nserror browser_window_set_scale_internal(struct browser_window *bw,
+		float scale);
+
 /**
  * Close and destroy all child browser window.
  *
@@ -897,6 +900,21 @@ static nserror browser_window_content_ready(struct browser_window *bw)
 	}
 
 	/* history */
+	/* the zoom belongs to a page, not to the window: a new page starts
+	 * at the normal size, one gone back to or reloaded has its own */
+	if (bw->window != NULL && bw->history != NULL) {
+		struct history_entry *e = bw->history->current;
+		float scale = (float) nsoption_int(scale) / 100.0;
+
+		if ((!bw->history_add || bw->internal_nav) && e != NULL &&
+		    nsurl_compare(e->page.url,
+				  hlcache_handle_get_url(bw->current_content),
+				  NSURL_COMPLETE)) {
+			scale = e->page.scale;
+		}
+		browser_window_set_scale_internal(bw, scale);
+	}
+
 	if (bw->history_add && bw->history && !bw->internal_nav) {
 		nsurl *url = hlcache_handle_get_url(bw->current_content);
 
@@ -4431,6 +4449,16 @@ browser_window_set_scale(struct browser_window *bw, float scale, bool absolute)
 		scale = SCALE_MINIMUM;
 	} else if (scale > SCALE_MAXIMUM) {
 		scale = SCALE_MAXIMUM;
+	}
+
+	/* remembered for when this page is gone back to (the entry can
+	 * already be that of a page still loading) */
+	if (bw->history != NULL && bw->history->current != NULL &&
+	    bw->current_content != NULL &&
+	    nsurl_compare(bw->history->current->page.url,
+			  hlcache_handle_get_url(bw->current_content),
+			  NSURL_COMPLETE)) {
+		bw->history->current->page.scale = scale;
 	}
 
 	res = browser_window_set_scale_internal(bw, scale);
