@@ -108,8 +108,11 @@ css_error css__parse_aspect_ratio(css_language *c,
 				CSS_PROP_ASPECT_RATIO, 0, ASPECT_RATIO_AUTO);
 	} else {
 		css_fixed r = FDIV(w, h);
+		/* the lowest bit says "auto" was given as well (an image's
+		 * own ratio then wins) */
+		r = (r & ~1) | (have_auto ? 1 : 0);
 		if (r <= 0)
-			r = 1;
+			r = 2;
 		error = css__stylesheet_style_appendOPV(result,
 				CSS_PROP_ASPECT_RATIO, 0, ASPECT_RATIO_SET);
 		if (error == CSS_OK)

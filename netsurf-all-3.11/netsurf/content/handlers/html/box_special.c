@@ -2058,9 +2058,12 @@ static void svg_serialise(struct svgbuf *b, dom_node *n, int depth,
 			char wh[160];
 			svgbuf_str(b, " xmlns=\"http://www.w3.org/2000/svg\""
 				" xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
-			snprintf(wh, sizeof wh,
-				" width=\"%g\" height=\"%g\"", rw, rh);
-			svgbuf_str(b, wh);
+			if (rw > 0) {
+				snprintf(wh, sizeof wh,
+					" width=\"%g\" height=\"%g\"",
+					rw, rh);
+				svgbuf_str(b, wh);
+			}
 		}
 		if (st != NULL)
 			nskip = svg_paint(b, n, st, pst, root, skip, nskip);
@@ -2108,7 +2111,7 @@ box_svg(dom_node *n,
 	struct svgbuf b;
 	css_color col = 0xff000000;
 	float vb[4], w, h;
-	bool hasvb;
+	bool hasvb, ratio_only = false;
 	dom_string *t;
 	uint8_t *enc = NULL;
 	size_t enclen = 0;
@@ -2175,6 +2178,8 @@ box_svg(dom_node *n,
 	}
 	hasvb = svg_viewbox(n, vb);
 	if (w <= 0 && h <= 0 && hasvb) {
+		/* only a ratio: as wide as there is room */
+		ratio_only = true;
 		w = vb[2];
 		h = vb[3];
 	}
@@ -2203,7 +2208,8 @@ box_svg(dom_node *n,
 				pst = pb->style;
 			dom_node_unref(par);
 		}
-		svg_serialise(&b, n, 0, true, w, h, pst, box->style);
+		svg_serialise(&b, n, 0, true, ratio_only ? 0 : w, h, pst,
+				box->style);
 	}
 	if (b.fail || b.d == NULL) {
 		free(b.d);

@@ -22,6 +22,7 @@
  */
 
 #include <assert.h>
+#include <ctype.h>
 #include <limits.h>
 #include <string.h>
 #include <math.h>
@@ -107,8 +108,129 @@ static nserror svg_create(const content_handler *handler,
  * Convert a CONTENT_SVG for display.
  */
 
+/** find attribute `name` in the tag text s..e; its value, or NULL */
+static const char *svg_tag_attr(const char *s, const char *e, const char *name,
+		char *out, size_t outlen)
+{
+	size_t n = strlen(name);
+
+	for (; s + n + 3 < e; s++) {
+		if (!isspace((unsigned char) s[0]) ||
+		    strncmp(s + 1, name, n) != 0)
+			continue;
+		const char *p = s + 1 + n;
+		size_t i = 0;
+		char q;
+		while (p < e && isspace((unsigned char) *p))
+			p++;
+		if (p >= e || *p != '=')
+			continue;
+		p++;
+		while (p < e && isspace((unsigned char) *p))
+			p++;
+		if (p >= e || (*p != '"' && *p != '\''))
+			continue;
+		q = *p++;
+		while (p < e && *p != q && i + 1 < outlen)
+			out[i++] = *p++;
+		out[i] = '\0';
+		return out;
+	}
+	return NULL;
+}
+
+/** an SVG length in px; 0 when there is none, or it is a percentage */
+static float svg_tag_len(const char *v)
+{
+	char *end;
+	float f;
+
+	if (v == NULL)
+		return 0;
+	f = strtof(v, &end);
+	if (end == v || f <= 0 || *end == '%')
+		return 0;
+	if (strncmp(end, "pt", 2) == 0) f *= 96.f / 72;
+	else if (strncmp(end, "pc", 2) == 0) f *= 16;
+	else if (strncmp(end, "mm", 2) == 0) f *= 96 / 25.4f;
+	else if (strncmp(end, "cm", 2) == 0) f *= 96 / 2.54f;
+	else if (strncmp(end, "in", 2) == 0) f *= 96;
+	else if (strncmp(end, "em", 2) == 0) f *= 16;
+	else if (strncmp(end, "ex", 2) == 0) f *= 8;
+	return f;
+}
+
+/**
+ * The image's natural size (SVG 2, 8.2 and css-images-3 5.1): its width
+ * and height, one of them and the viewBox's ratio, or that ratio alone.
+ */
+static void svg_natural_size(struct content *c)
+{
+	size_t size;
+	const char *s = (const char *) content__get_source_data(c, &size);
+	const char *e = s + size, *t = NULL, *p;
+	char v[96];
+	float w, h, vb[4] = { 0, 0, 0, 0 };
+
+	for (p = s; s != NULL && p + 5 < e; p++) {
+		if (p[0] == '<' && strncmp(p + 1, "svg", 3) == 0 &&
+		    (isspace((unsigned char) p[4]) || p[4] == '>')) {
+			t = p;
+			break;
+		}
+	}
+	c->width = 300;
+	c->height = 150;
+	if (t == NULL)
+		return;
+	/* the end of the tag, not a > in a value */
+	{
+		char q = 0;
+		for (p = t; p < e && (q != 0 || *p != '>'); p++) {
+			if (q != 0) {
+				if (*p == q)
+					q = 0;
+			} else if (*p == '"' || *p == '\'') {
+				q = *p;
+			}
+		}
+		e = p;
+	}
+	w = svg_tag_len(svg_tag_attr(t, e, "width", v, sizeof v));
+	h = svg_tag_len(svg_tag_attr(t, e, "height", v, sizeof v));
+	if (svg_tag_attr(t, e, "viewBox", v, sizeof v) != NULL) {
+		char *q = v, *end;
+		int i;
+		for (i = 0; i < 4; i++) {
+			while (*q == ',' || isspace((unsigned char) *q))
+				q++;
+			vb[i] = strtof(q, &end);
+			if (end == q)
+				break;
+			q = end;
+		}
+		if (i < 4)
+			vb[2] = vb[3] = 0;
+	}
+	if (vb[2] > 0 && vb[3] > 0) {
+		if (w <= 0 && h <= 0) {
+			w = 300;
+			c->ratio_only = true;
+		}
+		if (w <= 0)
+			w = h * vb[2] / vb[3];
+		if (h <= 0)
+			h = w * vb[3] / vb[2];
+	}
+	if (w > 0)
+		c->width = w < 1 ? 1 : lroundf(w);
+	if (h > 0)
+		c->height = h < 1 ? 1 : lroundf(h);
+}
+
 static bool svg_convert(struct content *c)
 {
+	svg_natural_size(c);
 	/*c->title = malloc(100);
 	if (c->title)
 		snprintf(c->title, 100, messages_get("svgTitle"),
@@ -149,8 +271,7 @@ static void svg_reformat(struct content *c, int width, int height)
 		svg->current_height = height;
 	}
 
-	c->width = svg->diagram->width;
-	c->height = svg->diagram->height;
+	/* (c->width and height stay the natural size) */
 }
 
 
@@ -181,10 +302,19 @@ svg_redraw_internal(struct content *c,
 
 	assert(diagram);
 
-	transform[0] = (float) width / (float) c->width;
+	/* an image fitted into its viewport (viewBox) must be drawn in one of
+	 * the shape it is parsed for; backgrounds are never reformatted */
+	if (width > 0 && height > 0 && (diagram->width <= 0 ||
+	    width != svg->current_width || height != svg->current_height) &&
+	    (diagram->width <= 0 || fabsf((float) diagram->width * height -
+			(float) diagram->height * width) >
+			0.02f * diagram->height * width))
+		svg_reformat(c, width, height);
+
+	transform[0] = (float) width / (float) (diagram->width > 0 ? diagram->width : 1);
 	transform[1] = 0;
 	transform[2] = 0;
-	transform[3] = (float) height / (float) c->height;
+	transform[3] = (float) height / (float) (diagram->height > 0 ? diagram->height : 1);
 	transform[4] = x;
 	transform[5] = y;
 

@@ -1,0 +1,34 @@
+<!doctype html><html><meta charset=utf-8><title>real</title><style>
+body{margin:0;font:16px/20px Arial}.c{width:400px;overflow:hidden;background:#eee;margin-bottom:3px;position:relative}
+.c:after{content:"";display:block;clear:both}
+.t,.w{display:inline-block;width:30px;height:20px;background:#07c;vertical-align:top}.w{width:50px;background:#c70}
+</style><body>
+<div class=c><div style="display:flex;justify-content:space-between"><b class=w></b><div style="display:flex"><div style="display:flex"><div><span style="display:flex;min-width:160px;width:auto;border:1px solid"><i class=t></i><input style="width:100%;border:0;padding:0;margin:0 8px 0 0;height:20px;font:16px Arial"></span></div></div><i class=t></i></div></div></div>
+<div class=c><div style="display:flex"><div><span style="display:flex;min-width:160px;width:auto;border:1px solid"><i class=t></i><input style="width:100%;border:0;padding:0;margin:0 8px 0 0;height:20px;font:16px Arial"></span></div></div></div>
+<div class=c><div style="display:flex"><div><span style="display:inline-flex;min-width:160px;width:auto;border:1px solid"><i class=t></i><input style="width:100%;border:0;padding:0;margin:0 8px 0 0;height:20px;font:16px Arial"></span></div></div></div>
+<div class=c><div style="display:flex"><span style="display:flex;min-width:160px;width:auto;border:1px solid"><i class=t></i><input style="width:100%;border:0;padding:0;margin:0 8px 0 0;height:20px;font:16px Arial"></span></div></div>
+<div class=c><div style="float:left"><span style="display:flex;min-width:160px;width:auto;border:1px solid"><i class=t></i><input style="width:100%;border:0;padding:0;margin:0 8px 0 0;height:20px;font:16px Arial"></span></div></div>
+<div class=c><div style="display:flex"><div><div style="min-width:160px"><i class=t></i></div></div></div></div>
+<div class=c><div style="display:flex"><div><div style="min-width:160px;display:flex"><i class=t></i></div></div></div></div>
+<div class=c><div style="display:flex;width:100px"><div><div style="min-width:160px;display:flex"><i class=t></i></div></div></div></div>
+<div class=c><div style="display:flex;width:100px"><div style="min-width:160px"><i class=t></i></div></div></div>
+<div class=c><div style="float:left"><div style="display:flex"><div style="min-width:160px"><i class=t></i></div><i class=t></i></div></div></div>
+<div class=c><div style="float:left"><div style="display:flex"><div style="max-width:20px"><i class=t></i><i class=t></i></div><i class=t></i></div></div></div>
+<div class=c><div style="float:left"><div style="display:flex"><div style="flex:0 0 90px"><i class=t></i></div><i class=t></i></div></div></div>
+<div class=c><div style="float:left"><div style="display:flex"><div style="flex:1 1 0%"><i class=t></i></div><i class=t></i></div></div></div>
+<div class=c><div style="float:left"><div style="display:flex"><div style="width:50%"><i class=t></i></div><i class=t></i></div></div></div>
+<div class=c><div style="float:left"><input style="width:100%;box-sizing:border-box"></div></div>
+<div class=c><div style="display:flex"><div style="flex:1"><i class=t></i></div><div style="display:flex;flex-wrap:wrap"><i class=t></i><i class=t></i><i class=t></i></div></div></div>
+<div class=c><div style="display:flex;width:80px"><div style="flex:1"><i class=t></i></div><div style="display:flex;flex-wrap:wrap"><i class=t></i><i class=t></i><i class=t></i></div></div></div>
+<div class=c><div style="display:flex;flex-wrap:wrap"><div style="flex:1 1 100px"><i class=t></i></div><div><b class=w></b></div></div></div>
+<div class=c><div style="display:flex;flex-wrap:wrap"><div style="flex:auto;flex-basis:100px"><i class=t></i></div><div><b class=w></b></div></div></div>
+<div class=c><div style="display:flex;flex-wrap:wrap;column-gap:12px"><div style="flex-grow:1;flex-basis:100px"><i class=t></i></div><div><div style="display:flex;flex-wrap:wrap;gap:8px;list-style:none;justify-content:flex-end"><b class=w></b><b class=w></b></div></div></div></div>
+<div class=c><div style="display:flex;flex-wrap:wrap;align-items:center"><div style="flex:1 1 100px;max-width:100%"><i class=t></i></div><div><b class=w></b></div></div></div>
+<div class=c><div style="display:flex;flex-wrap:wrap;align-items:center"><div style="flex:1 1 100px;min-width:0"><i class=t></i></div><div><b class=w></b></div></div></div>
+<div class=c><div style="display:flex"><div style="flex:100px"><i class=t></i></div><div><b class=w></b></div></div></div>
+<div class=c><div style="display:flex"><div style="flex:none"><i class=t></i></div><div><b class=w></b></div></div></div>
+<div class=c><div style="display:flex"><div style="flex:initial"><i class=t></i></div><div><b class=w></b></div></div></div>
+<script>
+RUN=function(){var r=[];[].forEach.call(document.querySelectorAll('.c'),function(c,i){var p=c.getBoundingClientRect();
+console.log('LT real '+i+' '+[].map.call(c.querySelectorAll('*'),function(e){var b=e.getBoundingClientRect();return (e.nodeName.slice(0,3))+[b.left-p.left,b.top-p.top,b.width,b.height].map(Math.round)}).join(' '))});console.log('LT real done')};onload=function(){setTimeout(RUN,300)}
+</script>

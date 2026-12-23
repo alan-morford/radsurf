@@ -1173,6 +1173,14 @@ int content__get_width(struct content *c)
 
 
 /* exported interface documented in content/content.h */
+bool content_is_ratio_only(hlcache_handle *h)
+{
+	struct content *c = hlcache_handle_get_content(h);
+	return c != NULL && c->ratio_only;
+}
+
+
+/* exported interface documented in content/content.h */
 int content_get_height(hlcache_handle *h)
 {
 	return content__get_height(hlcache_handle_get_content(h));

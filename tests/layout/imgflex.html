@@ -1,0 +1,49 @@
+<!doctype html><html><meta charset=utf-8><title>imgflex</title><style>
+body{margin:0;font:16px/20px Arial}.c{width:400px;overflow:hidden;background:#eee;margin-bottom:3px;position:relative}
+.c:after{content:"";display:block;clear:both}
+.t,.w{display:inline-block;width:30px;height:20px;background:#07c;vertical-align:top}.w{width:50px;background:#c70}
+</style><body>
+<div class=c><div style="display:flex;"><img src="i.png" style="" ></div></div>
+<div class=c><div style="display:flex;"><img src="i.png" style="width:100px" ></div></div>
+<div class=c><div style="display:flex;"><img src="i.png" style="height:50px" ></div></div>
+<div class=c><div style="display:flex;height:60px"><img src="i.png" style="" ></div></div>
+<div class=c><div style="display:flex;height:60px;align-items:center"><img src="i.png" style="" ></div></div>
+<div class=c><div style="display:flex;align-items:center"><img src="i.png" style="max-width:100px" ></div></div>
+<div class=c><div style="display:flex;align-items:center"><img src="i.png" style="max-height:40px" ></div></div>
+<div class=c><div style="display:flex;width:150px"><img src="i.png" style="" ></div></div>
+<div class=c><div style="display:flex;width:150px"><img src="i.png" style="min-width:0" ></div></div>
+<div class=c><div style="display:flex;width:150px"><img src="i.png" style="max-width:100%" ></div></div>
+<div class=c><div style="display:flex;width:150px"><img src="i.png" style="flex:1" ></div></div>
+<div class=c><div style="display:flex;width:150px"><img src="i.png" style="flex:1;min-width:0" ></div></div>
+<div class=c><div style="display:flex;width:300px"><img src="i.png" style="" ><img src="i.png" style="" ></div></div>
+<div class=c><div style="display:flex;width:300px"><img src="i.png" style="min-width:0" ><img src="i.png" style="min-width:0" ></div></div>
+<div class=c><div style="display:flex;width:300px"><img src="i.png" style="flex:1 1 0;min-width:0" ><img src="i.png" style="flex:1 1 0;min-width:0" ></div></div>
+<div class=c><div style="display:flex;flex-direction:column"><img src="i.png" style="" ></div></div>
+<div class=c><div style="display:flex;flex-direction:column;align-items:center"><img src="i.png" style="" ></div></div>
+<div class=c><div style="display:flex;flex-direction:column;align-items:flex-start"><img src="i.png" style="width:100px" ></div></div>
+<div class=c><div style="display:flex;flex-direction:column;height:80px"><img src="i.png" style="" ></div></div>
+<div class=c><div style="display:flex;flex-direction:column;height:80px"><img src="i.png" style="min-height:0" ></div></div>
+<div class=c><div style="display:flex;flex-direction:column;width:100px"><img src="i.png" style="max-width:100%" ></div></div>
+<div class=c><div style="display:flex;"><div style="flex:1"><img src="i.png" style="width:100%" ></div><div style="flex:1"><img src="i.png" style="max-width:100%" ></div></div></div>
+<div class=c><div style="display:flex;"><div><img src="i.png" style="width:100%" ></div><div><img src="i.png" style="max-width:100%" ></div></div></div>
+<div class=c><div style="display:flex;height:60px"><div style="height:100%"><img src="i.png" style="height:100%" ></div></div></div>
+<div class=c><div style="display:flex;height:60px"><div><img src="i.png" style="height:100%" ></div></div></div>
+<div class=c><div style="display:flex;height:60px"><div><img src="i.png" style="max-height:100%" ></div></div></div>
+<div class=c><div style="display:flex;"><img src="i.png" style="width:40px;height:40px;border-radius:50%" ><div>some text here</div></div></div>
+<div class=c><div style="display:flex;width:120px"><img src="i.png" style="width:40px;height:40px;flex-shrink:0" ><div>some text here that is long</div></div></div>
+<div class=c><div style="display:flex;width:120px"><img src="i.png" style="width:40px;height:40px" ><div>unbreakabletextthatislong</div></div></div>
+<div class=c><div style="display:flex;"><img src="i.png" style="aspect-ratio:1/1;width:60px" ></div></div>
+<div class=c><div style="display:flex;"><img src="i.png" style="aspect-ratio:1/1;height:60px" ></div></div>
+<div class=c><div style="display:flex;align-items:flex-start"><img src="i.png" style="aspect-ratio:3/1;flex:0 0 90px" ></div></div>
+<div class=c><div style="display:flex;justify-content:center;height:80px"><img src="i.png" style="height:100%;width:auto" ></div></div>
+<div class=c><div style="display:flex;justify-content:center;height:80px"><img src="i.png" style="object-fit:contain;max-width:100%" ></div></div>
+<div class=c><div style="display:grid;grid-template-columns:1fr 1fr;width:300px"><img src="i.png" style="width:100%" ><img src="i.png" style="max-width:100%" ></div></div>
+<div class=c><div style="display:grid;width:150px"><img src="i.png" style="" ></div></div>
+<div class=c><div style="display:grid;width:150px"><img src="i.png" style="max-width:100%" ></div></div>
+<div class=c><div style="display:grid;place-items:center;height:80px"><img src="i.png" style="max-width:100px" ></div></div>
+<div class=c><div style="display:grid;grid-template-columns:auto 1fr;width:300px"><img src="i.png" style="width:50px" ><div>text</div></div></div>
+<div class=c><div style="display:grid;grid-template-rows:60px;width:300px"><img src="i.png" style="height:100%" ></div></div>
+<script>
+RUN=function(){var r=[];[].forEach.call(document.querySelectorAll('.c'),function(c,i){var p=c.getBoundingClientRect();
+console.log('LT imgflex '+i+' '+[].map.call(c.querySelectorAll('*'),function(e){var b=e.getBoundingClientRect();return (e.nodeName.slice(0,3))+[b.left-p.left,b.top-p.top,b.width,b.height].map(Math.round)}).join(' '))});console.log('LT imgflex done')};onload=function(){setTimeout(RUN,300)}
+</script>

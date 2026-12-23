@@ -719,7 +719,37 @@ uint8_t css_computed_max_height(const css_computed_style *style,
 uint8_t css_computed_max_width(const css_computed_style *style,
 		css_fixed *length, css_unit *unit)
 {
-	return get_max_width(style, length, unit);
+	uint8_t t = get_max_width(style, length, unit);
+	return t == CSS_MAX_WIDTH_KEYWORD ? CSS_MAX_WIDTH_NONE : t;
+}
+
+int css_computed_width_keyword(const css_computed_style *style)
+{
+	css_fixed l;
+	css_unit u;
+	return get_width(style, &l, &u) == CSS_WIDTH_FIT_CONTENT ?
+			style->i.width : CSS_SIZE_NO_KEYWORD;
+}
+
+int css_computed_min_width_keyword(const css_computed_style *style)
+{
+	css_fixed l;
+	css_unit u;
+	return get_min_width(style, &l, &u) == CSS_MIN_WIDTH_KEYWORD ?
+			style->i.min_width : CSS_SIZE_NO_KEYWORD;
+}
+
+int css_computed_max_width_keyword(const css_computed_style *style)
+{
+	css_fixed l;
+	css_unit u;
+	return get_max_width(style, &l, &u) == CSS_MAX_WIDTH_KEYWORD ?
+			style->i.max_width : CSS_SIZE_NO_KEYWORD;
+}
+
+bool css_computed_flow_root(const css_computed_style *style)
+{
+	return get_display(style) == CSS_DISPLAY_FLOW_ROOT;
 }
 
 uint8_t css_computed_width(const css_computed_style *style,
@@ -734,7 +764,8 @@ bool css_computed_width_fit_content(const css_computed_style *style)
 {
 	css_fixed l;
 	css_unit u;
-	return get_width(style, &l, &u) == CSS_WIDTH_FIT_CONTENT;
+	return get_width(style, &l, &u) == CSS_WIDTH_FIT_CONTENT &&
+			style->i.width == CSS_SIZE_FIT_CONTENT;
 }
 
 uint8_t css_computed_empty_cells(const css_computed_style *style)
@@ -797,6 +828,9 @@ uint8_t css_computed_min_width(const css_computed_style *style,
 		css_fixed *length, css_unit *unit)
 {
 	uint8_t min_width = get_min_width(style, length, unit);
+
+	if (min_width == CSS_MIN_WIDTH_KEYWORD)
+		min_width = CSS_MIN_WIDTH_AUTO;
 
 	if (min_width == CSS_MIN_WIDTH_AUTO) {
 		uint8_t display = get_display(style);
@@ -1119,6 +1153,9 @@ uint8_t css_computed_display(const css_computed_style *style,
 	uint8_t position = css_computed_position(style);
 	uint8_t display = get_display(style);
 
+	if (display == CSS_DISPLAY_FLOW_ROOT)
+		display = CSS_DISPLAY_BLOCK;
+
 	/* Return computed display as per $9.7 */
 
 	if (display == CSS_DISPLAY_NONE || display == CSS_DISPLAY_CONTENTS)
@@ -1155,7 +1192,8 @@ uint8_t css_computed_display(const css_computed_style *style,
 
 uint8_t css_computed_display_static(const css_computed_style *style)
 {
-	return get_display(style);
+	uint8_t display = get_display(style);
+	return display == CSS_DISPLAY_FLOW_ROOT ? CSS_DISPLAY_BLOCK : display;
 }
 
 uint8_t css_computed_font_variant(const css_computed_style *style)

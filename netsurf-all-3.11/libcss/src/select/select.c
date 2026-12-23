@@ -3411,7 +3411,7 @@ bool css__outranks_existing(uint16_t op, bool important, css_select_state *state
 	 *           | UA, - | UA, i | USER, - | USER, i | AUTHOR, - | AUTHOR, i
 	 *           |----------------------------------------------------------
 	 * UA    , - |   S       S       Y          Y         Y           Y
-	 * UA    , i |   S       S       Y          Y         Y           Y
+	 * UA    , i |   S       S       -          -         -           -
 	 * USER  , - |   -       -       S          Y         Y           Y
 	 * USER  , i |   -       -       -          S         -           -
 	 * AUTHOR, - |   -       -       -          Y         S           Y
@@ -3452,9 +3452,8 @@ bool css__outranks_existing(uint16_t op, bool important, css_select_state *state
 		if (existing->origin < state->current_origin) {
 			/* New origin has more weight than existing one.
 			 * Thus, new property wins, except when the existing
-			 * one is USER, i. */
-			if (existing->important == 0 ||
-					existing->origin != CSS_ORIGIN_USER) {
+			 * one is important (css-cascade-4 6.1). */
+			if (existing->important == 0) {
 				outranks = true;
 			}
 		} else if (existing->origin == state->current_origin) {
@@ -3484,9 +3483,8 @@ bool css__outranks_existing(uint16_t op, bool important, css_select_state *state
 		} else {
 			/* Existing origin has more weight than new one.
 			 * Thus, existing property wins, except when the new
-			 * one is USER, i. */
-			if (state->current_origin == CSS_ORIGIN_USER &&
-					important) {
+			 * one is important. */
+			if (important) {
 				outranks = true;
 			}
 		}

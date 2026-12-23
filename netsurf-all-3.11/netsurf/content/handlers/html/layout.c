@@ -113,6 +113,8 @@ const css_border_color_func border_color_funcs[4] = {
 
 static bool layout_replaced_is_compressible(struct box *b);
 
+
+
 /* forward declaration to break cycles */
 static void layout_minmax_block(
 		struct box *block,
@@ -120,106 +122,183 @@ static void layout_minmax_block(
 		const html_content *content);
 
 /**
- * Compute the size of replaced boxes with auto dimensions, according to
- * content.
+ * The natural size of a replaced box: its image's or its canvas's.
  *
- * \param  box     Box with object
- * \param  width   Width value in px or AUTO.  If AUTO, updated to value in px.
- * \param  height  Height value in px or AUTO. If AUTO, updated to value in px.
- * \param  min_width  Box's min width, as given by layout_find_dimensions.
- * \param  max_width  Box's max width, as given by layout_find_dimensions.
- * \param  min_height  Box's min height, as given by layout_find_dimensions.
- * \param  max_height  Box's max height, as given by layout_find_dimensions.
- *
- * See CSS 2.1 sections 10.3 and 10.6.
+ * \param  box  box, with an object or not
+ * \param  w    updated to its natural width
+ * \param  h    updated to its natural height
+ * \param  ratio_only  updated: only their ratio counts
+ * \return false when it has none (not replaced, or an HTML object)
  */
-static void
-layout_get_object_dimensions(struct box *box,
+static bool layout_natural_size(const struct box *box, int *w, int *h,
+		bool *ratio_only)
+{
+	dom_html_element_type type;
+	int *const out[2] = { w, h };
+
+	*ratio_only = false;
+	if (box->object != NULL) {
+		*w = content_get_width(box->object);
+		*h = content_get_height(box->object);
+		*ratio_only = content_is_ratio_only(box->object);
+		return true;
+	}
+	if ((box->flags & REPLACE_DIM) == 0 || box->node == NULL ||
+	    dom_html_element_get_tag_type(box->node, &type) != DOM_NO_ERR ||
+	    type != DOM_HTML_ELEMENT_TYPE_CANVAS)
+		return false;
+	*w = 300;
+	*h = 150;
+	for (int i = 0; i < 2; i++) {
+		dom_string *k = i == 0 ? corestring_dom_width :
+				corestring_dom_height, *v = NULL;
+		if (dom_element_get_attribute(box->node, k, &v) ==
+				DOM_NO_ERR && v != NULL) {
+			char *end;
+			long n = strtol(dom_string_data(v), &end, 10);
+			if (end != dom_string_data(v) && n >= 0 && n < 32768)
+				*out[i] = n;
+			dom_string_unref(v);
+		}
+	}
+	return true;
+}
+
+/* exported interface documented in html/layout_internal.h */
+bool layout_replaced_ratio(const struct box *box, int *rw, int *rh)
+{
+	css_fixed ratio = 0;
+	bool only;
+
+	if (!layout_natural_size(box, rw, rh, &only))
+		return false;
+	if (box->style != NULL && css_computed_aspect_ratio(box->style,
+			&ratio) == CSS_ASPECT_RATIO_SET && ratio > 0 &&
+	    ((ratio & 1) == 0 || *rw <= 0 || *rh <= 0)) {
+		/* (odd: "auto" was given too, the natural ratio wins) */
+		*rw = ratio;
+		*rh = INTTOFIX(1);
+	}
+	return *rw > 0 && *rh > 0;
+}
+
+/* exported interface documented in html/layout_internal.h */
+int layout_keyword_width(const css_unit_ctx *ctx, const struct box *box,
+		int available_width, int keyword, bool use_min)
+{
+	int fixed = 0, w;
+	float frac = 0;
+
+	/* min/max widths include margins (layout_minmax_block) */
+	calculate_mbp_width(ctx, box->style, LEFT, true, true, true,
+			&fixed, &frac);
+	calculate_mbp_width(ctx, box->style, RIGHT, true, true, true,
+			&fixed, &frac);
+	if (keyword == CSS_SIZE_STRETCH)
+		w = available_width - (int) (frac * available_width);
+	else if (box->max_width == UNKNOWN_MAX_WIDTH)
+		return AUTO;
+	else
+		w = use_min ? box->min_width : box->max_width;
+	w -= fixed;
+	return w < 0 ? 0 : w;
+}
+
+/** a * n / d, rounded */
+static int layout_scale(int a, int n, int d)
+{
+	return (int) (((long long) a * n + d / 2) / d);
+}
+
+/* exported interface documented in html/layout_internal.h */
+void
+layout_get_object_dimensions(struct box *box, int available_width,
 			     int *width, int *height,
 			     int min_width, int max_width,
 			     int min_height, int max_height)
 {
-	assert(box->object != NULL);
+	int iw = 0, ih = 0, rw = 0, rh = 0, w, h;
+	bool ratio_only = false, ratio;
+
 	assert(width != NULL && height != NULL);
 
-	if (*width == AUTO && *height == AUTO) {
-		/* No given dimensions */
+	if (min_width < 0)
+		min_width = 0;
+	if (min_height < 0)
+		min_height = 0;
+	if (max_width < 0)
+		max_width = INT_MAX;
+	if (max_height < 0)
+		max_height = INT_MAX;
+	if (max_width < min_width)
+		max_width = min_width;
+	if (max_height < min_height)
+		max_height = min_height;
 
-		bool scaled = false;
-		int intrinsic_width = content_get_width(box->object);
-		int intrinsic_height = content_get_height(box->object);
-
-		/* use intrinsic dimensions */
-		*width = intrinsic_width;
-		*height = intrinsic_height;
-
-		/* Deal with min/max-width first */
-		if (min_width >  0 && min_width > *width) {
-			*width = min_width;
-			scaled = true;
-		}
-		if (max_width >= 0 && max_width < *width) {
-			*width = max_width;
-			scaled = true;
-		}
-
-		if (scaled && (intrinsic_width != 0)) {
-			/* Update height */
-			*height = (*width * intrinsic_height) /
-					intrinsic_width;
-		}
-
-		scaled = false;
-		/* Deal with min/max-height */
-		if (min_height >  0 && min_height > *height) {
-			*height = min_height;
-			scaled = true;
-		}
-		if (max_height >= 0 && max_height < *height) {
-			*height = max_height;
-			scaled = true;
-		}
-
-		if (scaled && (intrinsic_height != 0)) {
-			/* Update width */
-			*width = (*height * intrinsic_width) /
-					intrinsic_height;
-		}
-
-	} else if (*width == AUTO) {
-		/* Have given height; width is calculated from the given height
-		 * and ratio of intrinsic dimensions */
-		int intrinsic_width = content_get_width(box->object);
-		int intrinsic_height = content_get_height(box->object);
-
-		if (intrinsic_height != 0)
-			*width = (*height * intrinsic_width) /
-					intrinsic_height;
-		else
-			*width = intrinsic_width;
-
-		if (min_width >  0 && min_width > *width)
-			*width = min_width;
-		if (max_width >= 0 && max_width < *width)
-			*width = max_width;
-
-	} else if (*height == AUTO) {
-		/* Have given width; height is calculated from the given width
-		 * and ratio of intrinsic dimensions */
-		int intrinsic_width = content_get_width(box->object);
-		int intrinsic_height = content_get_height(box->object);
-
-		if (min_width >  0 && min_width > *width)
-			*width = min_width;
-		if (max_width >= 0 && max_width < *width)
-			*width = max_width;
-
-		if (intrinsic_width != 0)
-			*height = (*width * intrinsic_height) /
-					intrinsic_width;
-		else
-			*height = intrinsic_height;
+	if (*width != AUTO && *height != AUTO) {
+		*width = max(min(*width, max_width), min_width);
+		*height = max(min(*height, max_height), min_height);
+		return;
 	}
+	if (!layout_natural_size(box, &iw, &ih, &ratio_only))
+		return;
+	ratio = layout_replaced_ratio(box, &rw, &rh);
+
+	if (*height != AUTO) {
+		/* the width follows from the height */
+		h = max(min(*height, max_height), min_height);
+		w = ratio ? layout_scale(h, rw, rh) : iw;
+		w = max(min(w, max_width), min_width);
+	} else if (*width != AUTO) {
+		/* the height follows from the width */
+		w = max(min(*width, max_width), min_width);
+		h = ratio ? layout_scale(w, rh, rw) : ih;
+		h = max(min(h, max_height), min_height);
+	} else {
+		w = iw;
+		h = ih;
+		if (ratio_only && available_width > 0)
+			w = available_width;
+		if (ratio)
+			h = layout_scale(w, rh, rw);
+		if (!ratio || w <= 0 || h <= 0) {
+			w = max(min(w, max_width), min_width);
+			h = max(min(h, max_height), min_height);
+		} else if (w > max_width && h > max_height) {
+			/* the table of CSS 2.1 10.4 */
+			if ((long long) max_width * h <=
+					(long long) max_height * w) {
+				w = max_width;
+				h = max(min_height, layout_scale(w, rh, rw));
+			} else {
+				h = max_height;
+				w = max(min_width, layout_scale(h, rw, rh));
+			}
+		} else if (w < min_width && h < min_height) {
+			if ((long long) min_width * h <=
+					(long long) min_height * w) {
+				h = min_height;
+				w = min(max_width, layout_scale(h, rw, rh));
+			} else {
+				w = min_width;
+				h = min(max_height, layout_scale(w, rh, rw));
+			}
+		} else if (w < min_width) {
+			w = min_width;
+			h = min(max_height, layout_scale(w, rh, rw));
+		} else if (w > max_width) {
+			w = max_width;
+			h = max(min_height, layout_scale(w, rh, rw));
+		} else if (h > max_height) {
+			h = max_height;
+			w = max(min_width, layout_scale(h, rw, rh));
+		} else if (h < min_height) {
+			h = min_height;
+			w = min(max_width, layout_scale(h, rw, rh));
+		}
+	}
+	*width = w;
+	*height = h;
 }
 
 
@@ -619,6 +698,29 @@ static int layout_style_height(const css_unit_ctx *ctx,
 		return AUTO;
 	if (css_computed_height(block->style, &value, &unit) !=
 			CSS_HEIGHT_SET) {
+		/* a stretched item of a row with a height has that height */
+		cb = block->parent;
+		if (cb != NULL && cb->style != NULL &&
+		    (cb->type == BOX_FLEX || cb->type == BOX_INLINE_FLEX) &&
+		    !layout_box_is_grid(cb) &&
+		    lh__flex_main_is_horizontal(cb) &&
+		    css_computed_flex_wrap(cb->style) ==
+				CSS_FLEX_WRAP_NOWRAP &&
+		    lh__box_align_self(cb, block) == CSS_ALIGN_SELF_STRETCH &&
+		    !lh__box_is_absolute(block)) {
+			height = layout_style_height(ctx, cb, depth + 1);
+			if (height != AUTO) {
+				int fixed = 0;
+				float frac = 0;
+				calculate_mbp_width(ctx, block->style, TOP,
+						true, true, true, &fixed,
+						&frac);
+				calculate_mbp_width(ctx, block->style, BOTTOM,
+						true, true, true, &fixed,
+						&frac);
+				return height > fixed ? height - fixed : 0;
+			}
+		}
 		/* the height may follow from the width */
 		if (css_computed_aspect_ratio(block->style, &ratio) !=
 					CSS_ASPECT_RATIO_SET ||
@@ -675,6 +777,32 @@ static int layout_replaced_minmax_height(const css_unit_ctx *ctx,
 				value, unit));
 	}
 	return layout_content_height(ctx, b->style, height);
+}
+
+/**
+ * The min/max-width and -height of a replaced box while its container's
+ * width is worked out: lengths, and percentages of a height known by then.
+ */
+static void layout_replaced_limits(const css_unit_ctx *ctx,
+		const struct box *b, int *min_width, int *max_width,
+		int *min_height, int *max_height, const struct box *block)
+{
+	css_fixed value = 0;
+	css_unit unit = CSS_UNIT_PX;
+
+	layout_find_dimensions(ctx, 0, -1, b, b->style, NULL, NULL,
+			max_width, min_width, max_height, min_height,
+			NULL, NULL, NULL);
+	if (css_computed_max_width(b->style, &value, &unit) ==
+			CSS_MAX_WIDTH_SET && unit == CSS_UNIT_PCT)
+		*max_width = -1;
+	if (css_computed_max_height(b->style, &value, &unit) ==
+			CSS_MAX_HEIGHT_SET && unit == CSS_UNIT_PCT) {
+		int h = layout_style_height(ctx, block, 0);
+		*max_height = h == AUTO ? -1 : layout_content_height(ctx,
+				b->style, lh__pct(ctx, b->style, value, h,
+						true));
+	}
 }
 
 /**
@@ -950,13 +1078,19 @@ layout_minmax_line(struct box *first,
 				b, block);
 
 		if (b->object || (b->flags & REPLACE_DIM)) {
-			if (b->object) {
-				int temp_height = height;
-				layout_get_object_dimensions(b,
-						&width, &temp_height,
-						INT_MIN, INT_MAX,
-						INT_MIN, INT_MAX);
-			}
+			int temp_height = height;
+			int minw, maxw, minh, maxh;
+			layout_replaced_limits(&content->unit_len_ctx, b,
+					&minw, &maxw, &minh, &maxh, block);
+			if (bs == CSS_BOX_SIZING_BORDER_BOX && width != AUTO)
+				width -= fixed;
+			layout_get_object_dimensions(b, 0,
+					&width, &temp_height,
+					minw, maxw, minh, maxh);
+			if (bs == CSS_BOX_SIZING_BORDER_BOX && width != AUTO)
+				width += fixed;
+			if (width == AUTO)
+				width = 0;
 
 			fixed = frac = 0;
 			if (bs == CSS_BOX_SIZING_BORDER_BOX) {
@@ -1138,47 +1272,74 @@ static bool layout_replaced_is_compressible(struct box *b)
 static void layout_flex_item_contribution(struct box *child,
 		const html_content *content, int *cmin, int *cmax)
 {
-	css_fixed width = 0, value = 0;
-	css_unit wunit = CSS_UNIT_PX, unit = CSS_UNIT_PX;
-	int fixed = 0, w;
+	const css_unit_ctx *ctx = &content->unit_len_ctx;
+	css_fixed value = 0;
+	css_unit unit = CSS_UNIT_PX;
+	int fixed = 0, base = AUTO;
 	float frac = 0;
-	bool border_box;
+	bool border_box, basis = false;
 
-	if (child->style == NULL ||
-	    css_computed_width(child->style, &width, &wunit) !=
-			CSS_WIDTH_SET || wunit == CSS_UNIT_PCT)
+	if (child->style == NULL)
 		return;
-	if (css_computed_flex_basis(child->style, &value, &unit) ==
-			CSS_FLEX_BASIS_SET)
-		return;
-
-	w = FIXTOINT(css_unit_len2device_px(child->style,
-			&content->unit_len_ctx, width, wunit));
-	if (css_computed_min_width(child->style, &value, &unit) ==
-			CSS_MIN_WIDTH_SET && unit != CSS_UNIT_PCT) {
-		int v = FIXTOINT(css_unit_len2device_px(child->style,
-				&content->unit_len_ctx, value, unit));
-		if (w < v)
-			w = v;
-	}
-	if (css_computed_max_width(child->style, &value, &unit) ==
-			CSS_MAX_WIDTH_SET && unit != CSS_UNIT_PCT) {
-		int v = FIXTOINT(css_unit_len2device_px(child->style,
-				&content->unit_len_ctx, value, unit));
-		if (v >= 0 && w > v)
-			w = v;
-	}
 
 	border_box = css_computed_box_sizing(child->style) ==
 			CSS_BOX_SIZING_BORDER_BOX;
-	calculate_mbp_width(&content->unit_len_ctx, child->style, LEFT,
+	calculate_mbp_width(ctx, child->style, LEFT,
 			true, !border_box, !border_box, &fixed, &frac);
-	calculate_mbp_width(&content->unit_len_ctx, child->style, RIGHT,
+	calculate_mbp_width(ctx, child->style, RIGHT,
 			true, !border_box, !border_box, &fixed, &frac);
-	w += fixed;
-	if (w < 0)
-		w = 0;
-	*cmin = *cmax = w;
+
+#define OUTER(v, u) (FIXTOINT(css_unit_len2device_px(child->style, ctx, \
+		(v), (u))) + fixed)
+
+	if (css_computed_flex_basis(child->style, &value, &unit) ==
+			CSS_FLEX_BASIS_SET) {
+		if (unit != CSS_UNIT_PCT) {
+			base = OUTER(value, unit);
+			basis = true;
+		}
+	} else if (css_computed_width(child->style, &value, &unit) ==
+			CSS_WIDTH_SET && unit != CSS_UNIT_PCT) {
+		base = OUTER(value, unit);
+	}
+
+	if (basis) {
+		/* a basis limits what the content asks for, unless the item
+		 * may grow or shrink from it (CSS Flexbox 9.9.1) */
+		css_fixed grow = 0, shrink = 0;
+		css_computed_flex_grow(child->style, &grow);
+		css_computed_flex_shrink(child->style, &shrink);
+		if (grow == 0) {
+			*cmin = min(*cmin, base);
+			*cmax = min(*cmax, base);
+		}
+		if (shrink == 0) {
+			*cmin = max(*cmin, base);
+			*cmax = max(*cmax, base);
+		}
+		if (*cmax < base && base < 4096)
+			*cmax = base;
+	} else if (base != AUTO) {
+		*cmin = *cmax = max(base, 0);
+	}
+
+	if (css_computed_max_width(child->style, &value, &unit) ==
+			CSS_MAX_WIDTH_SET && unit != CSS_UNIT_PCT) {
+		int v = OUTER(value, unit);
+		*cmin = min(*cmin, max(v, 0));
+		*cmax = min(*cmax, max(v, 0));
+	}
+	if (css_computed_min_width(child->style, &value, &unit) ==
+			CSS_MIN_WIDTH_SET && unit != CSS_UNIT_PCT &&
+			value > 0) {
+		int v = OUTER(value, unit);
+		*cmin = max(*cmin, v);
+		*cmax = max(*cmax, v);
+	}
+#undef OUTER
+	if (*cmax < *cmin)
+		*cmax = *cmin;
+
 	if ((child->object || (child->flags & REPLACE_DIM)) &&
 	    layout_replaced_is_compressible(child))
 		*cmin = 0;
@@ -1190,6 +1351,38 @@ void layout_grid_item_contribution(struct box *child,
 		const html_content *content, int *cmin, int *cmax)
 {
 	layout_flex_item_contribution(child, content, cmin, cmax);
+}
+
+/**
+ * The content width of a block-level replaced box in its container's
+ * intrinsic widths: from its own sizes and limits, or its natural size.
+ */
+static int layout_replaced_minmax(const html_content *content,
+		struct box *b)
+{
+	const css_unit_ctx *ctx = &content->unit_len_ctx;
+	const struct box *cb = b->parent;
+	css_fixed value = 0;
+	css_unit unit = CSS_UNIT_PX;
+	int width = AUTO, height, minw, maxw, minh, maxh;
+
+	if (b->style == NULL)
+		return b->object ? content_get_width(b->object) : 0;
+	while (cb != NULL && cb->style == NULL && cb->parent != NULL)
+		cb = cb->parent;
+	if (cb == NULL)
+		cb = b;
+	layout_find_dimensions(ctx, 0, -1, b, b->style, &width, NULL,
+			NULL, NULL, NULL, NULL, b->margin, b->padding,
+			b->border);
+	if (css_computed_width(b->style, &value, &unit) == CSS_WIDTH_SET &&
+	    unit == CSS_UNIT_PCT)
+		width = AUTO;
+	height = layout_replaced_minmax_height(ctx, b, cb);
+	layout_replaced_limits(ctx, b, &minw, &maxw, &minh, &maxh, cb);
+	layout_get_object_dimensions(b, 0, &width, &height,
+			minw, maxw, minh, maxh);
+	return width == AUTO || width < 0 ? 0 : width;
 }
 
 static void layout_minmax_block(
@@ -1212,6 +1405,7 @@ static void layout_minmax_block(
 	bool using_max_border_box = false;
 	bool child_has_height = false;
 	int flex_items = 0;
+	int min_kw = 0;
 
 	assert(block->type == BOX_BLOCK ||
 			block->type == BOX_FLEX ||
@@ -1246,7 +1440,10 @@ static void layout_minmax_block(
 	} else if (block->parent && (block->parent->type == BOX_FLEX)) {
 		/* box is flex item */
 		block->flags |= NEED_MIN;
-	} else if (block->style && css_computed_width_fit_content(block->style)) {
+	} else if (block->style &&
+			(css_computed_width_keyword(block->style) ||
+			 css_computed_min_width_keyword(block->style) ||
+			 css_computed_max_width_keyword(block->style))) {
 		/* width: fit-content shrinks to fit */
 		block->flags |= NEED_MIN;
 	}
@@ -1255,12 +1452,15 @@ static void layout_minmax_block(
 			block->gadget->type == GADGET_PASSWORD ||
 			block->gadget->type == GADGET_FILE ||
 			block->gadget->type == GADGET_TEXTAREA) &&
-			block->style && wtype == CSS_WIDTH_AUTO) {
+			block->style && (wtype == CSS_WIDTH_AUTO ||
+			 wunit == CSS_UNIT_PCT)) {
 		css_fixed size = INTTOFIX(10);
 		css_unit unit = CSS_UNIT_EM;
 
 		min = max = FIXTOINT(css_unit_len2device_px(block->style,
 				&content->unit_len_ctx, size, unit));
+		if (wtype == CSS_WIDTH_SET)
+			min = 0;	/* a percentage: compressible */
 
 		block->flags |= HAS_HEIGHT;
 	}
@@ -1286,32 +1486,16 @@ static void layout_minmax_block(
 			min = html_get_box_tree(block->object)->min_width;
 			max = html_get_box_tree(block->object)->max_width;
 		} else {
-			min = max = content_get_width(block->object);
-			/* a sized image is that size, also as a flex item
-			 * (whose fixed width is not applied below): its
-			 * natural size would otherwise set its minimum */
-			if (lh__box_is_flex_item(block) && block->style != NULL) {
-				int iw = content_get_width(block->object);
-				int ih = content_get_height(block->object);
-				if (wtype == CSS_WIDTH_SET && wunit != CSS_UNIT_PCT) {
-					min = max = FIXTOINT(css_unit_len2device_px(
-						block->style, &content->unit_len_ctx,
-						width, wunit));
-				} else if (wtype != CSS_WIDTH_SET &&
-					   htype == CSS_HEIGHT_SET &&
-					   hunit != CSS_UNIT_PCT && ih > 0) {
-					int h = FIXTOINT(css_unit_len2device_px(
-						block->style, &content->unit_len_ctx,
-						height, hunit));
-					min = max = (int)((long long)h * iw / ih);
-				}
-				if (min < 0)
-					min = max = 0;
-			}
+			min = max = layout_replaced_minmax(content, block);
 			if (layout_replaced_is_compressible(block))
 				min = 0;
 		}
 
+		block->flags |= HAS_HEIGHT;
+	} else if ((block->flags & REPLACE_DIM) && block->style != NULL) {
+		min = max = layout_replaced_minmax(content, block);
+		if (layout_replaced_is_compressible(block))
+			min = 0;
 		block->flags |= HAS_HEIGHT;
 	} else if (block->flags & IFRAME) {
 		/** \todo do we need to know the min/max width of the iframe's
@@ -1425,6 +1609,46 @@ static void layout_minmax_block(
 		assert(0);
 	}
 
+	if (block->style != NULL) {
+		/* sizing keywords: of the content's own widths */
+		int cmin = min, cmax = max;
+
+		switch (css_computed_width_keyword(block->style)) {
+		case CSS_SIZE_MIN_CONTENT:
+			max = min;
+			break;
+		case CSS_SIZE_MAX_CONTENT:
+			min = max;
+			break;
+		default:
+			break;
+		}
+		switch (css_computed_max_width_keyword(block->style)) {
+		case CSS_SIZE_MIN_CONTENT:
+			max = cmin;
+			break;
+		case CSS_SIZE_MAX_CONTENT:
+		case CSS_SIZE_FIT_CONTENT:
+			max = min > cmax ? min : cmax;
+			break;
+		default:
+			break;
+		}
+		if (min > max)
+			min = max;
+		switch (css_computed_min_width_keyword(block->style)) {
+		case CSS_SIZE_MIN_CONTENT:
+			min_kw = cmin;
+			break;
+		case CSS_SIZE_MAX_CONTENT:
+		case CSS_SIZE_FIT_CONTENT:
+			min_kw = cmax;
+			break;
+		default:
+			break;
+		}
+	}
+
 	/* fixed width takes priority */
 	if (block->type != BOX_TABLE_CELL && !lh__box_is_flex_item(block)) {
 		bool border_box = bs == CSS_BOX_SIZING_BORDER_BOX;
@@ -1456,6 +1680,10 @@ static void layout_minmax_block(
 				min = val;
 				using_min_border_box = border_box;
 			}
+			if (max < val) {
+				max = val;
+				using_max_border_box = border_box;
+			}
 		}
 
 		max_type = css_computed_max_width(block->style, &value, &unit);
@@ -1467,6 +1695,17 @@ static void layout_minmax_block(
 				max = val;
 				using_max_border_box = border_box;
 			}
+		}
+	}
+
+	if (min_kw > 0) {
+		if (min < min_kw) {
+			min = min_kw;
+			using_min_border_box = false;
+		}
+		if (max < min) {
+			max = min;
+			using_max_border_box = false;
 		}
 	}
 
@@ -1621,6 +1860,8 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
 					(box->style &&
 					css_computed_overflow_y(box->style) !=
 					CSS_OVERFLOW_VISIBLE) ||
+					(box->style &&
+					css_computed_flow_root(box->style)) ||
 					(box->type == BOX_INLINE_CONTAINER &&
 					!box_is_first_child(box))) {
 				/* Collapse to this box; return it */
@@ -1637,6 +1878,7 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
 					CSS_POSITION_ABSOLUTE &&
 				css_computed_position(box->style) !=
 					CSS_POSITION_FIXED &&
+				!css_computed_flow_root(box->style) &&
 				css_computed_overflow_y(box->style) ==
 				CSS_OVERFLOW_VISIBLE) {
 			/* Down into children. */
@@ -1965,10 +2207,14 @@ layout_block_find_dimensions(const css_unit_ctx *unit_len_ctx,
 			style, &width, &height, &max_width, &min_width,
 			&max_height, &min_height, margin, padding, border);
 
-	if (box->object && !(box->flags & REPLACE_DIM) &&
-			content_get_type(box->object) != CONTENT_HTML) {
+	if (layout_box_is_replaced(box)) {
 		/* block-level replaced element, see 10.3.4 and 10.6.2 */
-		layout_get_object_dimensions(box, &width, &height,
+		layout_get_object_dimensions(box, available_width -
+				(margin[LEFT] == AUTO ? 0 : margin[LEFT]) -
+				(margin[RIGHT] == AUTO ? 0 : margin[RIGHT]) -
+				padding[LEFT] - padding[RIGHT] -
+				border[LEFT].width - border[RIGHT].width,
+				&width, &height,
 				min_width, max_width, min_height, max_height);
 	}
 
@@ -1989,6 +2235,17 @@ layout_block_find_dimensions(const css_unit_ctx *unit_len_ctx,
 		width -= fixed + (int)(frac * available_width);
 		if (width < 0)
 			width = 0;
+	}
+	if (width == AUTO && style != NULL &&
+			(height != AUTO || max_height >= 0)) {
+		/* a height and an aspect-ratio give the width; a maximum
+		 * height limits it */
+		int aw = layout_aspect_width(box, height != AUTO ? height :
+				max_height);
+		if (aw != AUTO && height != AUTO)
+			width = aw;
+		else if (aw != AUTO && (max_width < 0 || aw < max_width))
+			max_width = aw;
 	}
 	box->width = layout_solve_width(box, available_width, width, lm, rm,
 			max_width, min_width);
@@ -3061,11 +3318,10 @@ layout_float_find_dimensions(
 		padding[BOTTOM] += scrollbar_width_x;
 	}
 
-	if (box->object && !(box->flags & REPLACE_DIM) &&
-			content_get_type(box->object) != CONTENT_HTML) {
+	if (layout_box_is_replaced(box)) {
 		/* Floating replaced element, with intrinsic width or height.
 		 * See 10.3.6 and 10.6.2 */
-		layout_get_object_dimensions(box, &width, &height,
+		layout_get_object_dimensions(box, 0, &width, &height,
 				min_width, max_width, min_height, max_height);
 	} else if (box->gadget && (box->gadget->type == GADGET_TEXTBOX ||
 			box->gadget->type == GADGET_PASSWORD ||
@@ -3452,6 +3708,20 @@ static int layout_atomic_ascent(const css_unit_ctx *ctx, const struct box *d)
 	return d->margin[TOP] + d->border[TOP].width + bl;
 }
 
+/* exported interface documented in html/layout_internal.h */
+int layout_item_baseline(const css_unit_ctx *ctx, const struct box *b)
+{
+	int bl = b->object == NULL ? layout_box_baseline(ctx, b, 0) :
+			LAYOUT_NO_BASELINE;
+	int top = lh__non_auto_margin(b, TOP) + b->border[TOP].width;
+
+	if (bl == LAYOUT_NO_BASELINE)
+		/* none: its bottom border edge */
+		return top + b->padding[TOP] + b->height +
+				b->padding[BOTTOM] + b->border[BOTTOM].width;
+	return top + bl;
+}
+
 /**
  * How far a box's top is above the line's baseline.
  *
@@ -3822,8 +4092,10 @@ layout_line(struct box *first,
 				&max_height, &min_height,
 				NULL, NULL, NULL);
 
-		if (b->object && !(b->flags & REPLACE_DIM)) {
-			layout_get_object_dimensions(b, &b->width, &b->height,
+		if (b->object || (b->flags & REPLACE_DIM)) {
+			layout_get_object_dimensions(b, *width -
+					(b->style ? lh__delta_outer_width(b) :
+					 0), &b->width, &b->height,
 					min_width, max_width,
 					min_height, max_height);
 		} else if (b->flags & IFRAME) {
@@ -3860,7 +4132,8 @@ layout_line(struct box *first,
 
 			content_reformat(b->object, false, b->width, b->height);
 
-			if (htype == CSS_HEIGHT_AUTO)
+			if (htype == CSS_HEIGHT_AUTO &&
+			    content_get_type(b->object) == CONTENT_HTML)
 				b->height = content_get_height(b->object);
 		}
 
@@ -4269,6 +4542,11 @@ layout_line(struct box *first,
 	case CSS_TEXT_ALIGN_JUSTIFY:
 		/* leave on left */
 		break;
+	case CSS_TEXT_ALIGN_END:
+		if (css_computed_direction(first->parent->parent->style) ==
+				CSS_DIRECTION_LTR && x < x1 - x0)
+			x0 = x1 - x;
+		break;
 	case CSS_TEXT_ALIGN_DEFAULT:
 		/* None; consider text direction */
 		switch (css_computed_direction(first->parent->parent->style)) {
@@ -4403,6 +4681,20 @@ static bool layout_inline_container(struct box *inline_container, int width,
 				c->text && (c->length || is_pre)) ||
 				c->type == BOX_BR)
 			has_text_children = true;
+		else if (content->quirks == DOM_DOCUMENT_QUIRKS_MODE_NONE &&
+				c->style != NULL &&
+				css_computed_position(c->style) !=
+						CSS_POSITION_ABSOLUTE &&
+				css_computed_position(c->style) !=
+						CSS_POSITION_FIXED &&
+				(c->type == BOX_INLINE_BLOCK ||
+				 c->type == BOX_INLINE_FLEX ||
+				 (c->type == BOX_INLINE &&
+				  lh__box_is_replace(c))))
+			/* an image alone on a line sits on a baseline too,
+			 * with the line height around it (CSS 2.1 10.8.1);
+			 * not so in quirks mode */
+			has_text_children = true;
 	}
 
 	/** \todo fix wrapping so that a box with horizontal scrollbar will
@@ -4521,11 +4813,15 @@ bool layout_block_context(
 		int temp_width = block->width;
 		if (!layout_block_object(block))
 			return false;
-		layout_get_object_dimensions(block, &temp_width,
+		layout_get_object_dimensions(block, block->width, &temp_width,
 				&block->height, INT_MIN, INT_MAX,
 				INT_MIN, INT_MAX);
 		return true;
 	} else if (block->flags & REPLACE_DIM) {
+		int temp_width = block->width;
+		layout_get_object_dimensions(block, block->width, &temp_width,
+				&block->height, INT_MIN, INT_MAX,
+				INT_MIN, INT_MAX);
 		return true;
 	}
 
@@ -4653,7 +4949,8 @@ bool layout_block_context(
 		    box->flags & IFRAME) {
 			if (lh__box_is_object(box) == false &&
 					box->style &&
-					(overflow_x != CSS_OVERFLOW_VISIBLE ||
+					(css_computed_flow_root(box->style) ||
+					 overflow_x != CSS_OVERFLOW_VISIBLE ||
 					 overflow_y != CSS_OVERFLOW_VISIBLE)) {
 				/* box establishes new block formatting context
 				 * so available width may be diminished due to
@@ -4768,7 +5065,8 @@ bool layout_block_context(
 		 * establishes a new block context. */
 		if (box->type == BOX_FLEX ||
 				(box->type == BOX_BLOCK && box->style &&
-				 (overflow_x != CSS_OVERFLOW_VISIBLE ||
+				 (css_computed_flow_root(box->style) ||
+				  overflow_x != CSS_OVERFLOW_VISIBLE ||
 				  overflow_y != CSS_OVERFLOW_VISIBLE))) {
 
 			if (box->type == BOX_FLEX) {
@@ -4927,6 +5225,9 @@ bool layout_block_context(
 					if (box->type == BOX_BLOCK)
 						layout_block_add_scrollbar(box,
 								BOTTOM);
+				} else if (y - box->padding[TOP] > box->height &&
+						layout_aspect_grows(box)) {
+					box->height = y - box->padding[TOP];
 				} else
 					cy += box->height -
 							(y - box->padding[TOP]);
@@ -4997,6 +5298,10 @@ bool layout_block_context(
 		block->height = cy - block->padding[TOP];
 		if (block->type == BOX_BLOCK)
 			layout_block_add_scrollbar(block, BOTTOM);
+	} else if (cy - block->padding[TOP] > block->height &&
+			layout_aspect_grows(block) &&
+			!(block->flags & DEFINITE_H)) {
+		block->height = cy - block->padding[TOP];
 	}
 
 	if (block->style && css_computed_position(block->style) !=
@@ -5585,8 +5890,18 @@ layout_absolute(struct box *box,
 	int *margin = box->margin;
 	int *padding = box->padding;
 	struct box_border *border = box->border;
-	int available_width = containing_block->width;
+	int max_height, min_height;
+	int available_width;
 	int space;
+	bool cb_padding = containing_block->type == BOX_BLOCK ||
+			containing_block->type == BOX_INLINE_BLOCK ||
+			containing_block->type == BOX_FLEX ||
+			containing_block->type == BOX_INLINE_FLEX ||
+			containing_block->type == BOX_TABLE_CELL;
+	bool forced_height = false;
+	bool static_x, static_y;
+	int fx = 0, fy = 0;	/* static position: half free spaces */
+	const struct box *parent = box->parent;
 
 	assert(box->type == BOX_BLOCK || box->type == BOX_TABLE ||
 			box->type == BOX_INLINE_BLOCK ||
@@ -5599,9 +5914,7 @@ layout_absolute(struct box *box,
 	static_left = cx + box->x;
 	static_top = cy + box->y;
 
-	if (containing_block->type == BOX_BLOCK ||
-			containing_block->type == BOX_INLINE_BLOCK ||
-			containing_block->type == BOX_TABLE_CELL) {
+	if (cb_padding) {
 		/* Block level container => temporarily increase containing
 		 * block dimensions to include padding (we restore this
 		 * again at the end) */
@@ -5611,8 +5924,27 @@ layout_absolute(struct box *box,
 				containing_block->padding[BOTTOM];
 	}
 
+	available_width = containing_block->width;
+
 	layout_compute_offsets(&content->unit_len_ctx, box, containing_block,
 			&top, &right, &bottom, &left);
+
+	static_x = left == AUTO && right == AUTO;
+	static_y = top == AUTO && bottom == AUTO;
+	if ((static_x || static_y) && parent != NULL && parent->style != NULL) {
+		if (parent->type == BOX_FLEX ||
+				parent->type == BOX_INLINE_FLEX) {
+			if (layout_box_is_grid(parent))
+				layout_grid_static_position(parent, box,
+						&fx, &fy);
+			else
+				layout_flex_static_position(parent, box,
+						&fx, &fy);
+		} else if (parent->type == BOX_BLOCK && css_computed_direction(
+				parent->style) == CSS_DIRECTION_RTL) {
+			fx = 2;
+		}
+	}
 
 	/* Pass containing block into layout_find_dimensions via the float
 	 * containing block box member. This is unused for absolutely positioned
@@ -5620,9 +5952,40 @@ layout_absolute(struct box *box,
 	box->float_container = containing_block;
 	layout_find_dimensions(&content->unit_len_ctx, available_width, -1,
 			box, box->style, &width, &height,
-			&max_width, &min_width, 0, 0,
+			&max_width, &min_width, &max_height, &min_height,
 			margin, padding, border);
 	box->float_container = NULL;
+	box->flags &= ~DEFINITE_H;
+
+	if (layout_box_is_replaced(box)) {
+		/* 10.3.8, 10.6.5 */
+		layout_get_object_dimensions(box, 0, &width, &height,
+				min_width, max_width, min_height, max_height);
+	} else if (height == AUTO && top != AUTO && bottom != AUTO &&
+			box->type != BOX_TABLE &&
+			containing_block->height != AUTO &&
+			(layout_aspect_height(box, 1000) == AUTO ||
+			 (width == AUTO && (left == AUTO || right == AUTO)))) {
+		/* its height follows from its offsets: known before its
+		 * contents are laid out, which are placed in it (a centred
+		 * dialog in an inset: 0 overlay) */
+		height = containing_block->height - top - bottom -
+				(margin[TOP] == AUTO ? 0 : margin[TOP]) -
+				(margin[BOTTOM] == AUTO ? 0 :
+				 margin[BOTTOM]) -
+				border[TOP].width - border[BOTTOM].width -
+				padding[TOP] - padding[BOTTOM];
+		if (max_height >= 0 && height > max_height)
+			height = max_height;
+		if (height < min_height)
+			height = min_height;
+		if (height < 0)
+			height = 0;
+		forced_height = true;
+		box->flags |= DEFINITE_H;
+		if (width == AUTO)
+			width = layout_aspect_width(box, height);
+	}
 
 	/* 10.3.7 */
 	NSLOG(layout, DEBUG,
@@ -5799,10 +6162,13 @@ layout_absolute(struct box *box,
 	      padding[RIGHT], border[RIGHT].width, margin[RIGHT], right,
 	      containing_block->width);
 
+	if (static_x && fx != 0 && parent->width >= 0)
+		left += (parent->width - (margin[LEFT] + border[LEFT].width +
+				padding[LEFT] + width + padding[RIGHT] +
+				border[RIGHT].width + margin[RIGHT])) * fx / 2;
+
 	box->x = left + margin[LEFT] + border[LEFT].width - cx;
-	if (containing_block->type == BOX_BLOCK ||
-			containing_block->type == BOX_INLINE_BLOCK ||
-			containing_block->type == BOX_TABLE_CELL) {
+	if (cb_padding) {
 		/* Block-level ancestor => reset container's width */
 		containing_block->width -= containing_block->padding[LEFT] +
 				containing_block->padding[RIGHT];
@@ -5830,10 +6196,18 @@ layout_absolute(struct box *box,
 		/* layout_table also expects the containing block to be
 		 * stored in the float_container field */
 		box->float_container = containing_block;
-		if (!layout_flex(box, width, content))
+		if (forced_height) {
+			if (!layout_flex_at_height(box, width, height,
+					content))
+				return false;
+		} else if (!layout_flex(box, width, content)) {
 			return false;
+		}
 		box->float_container = NULL;
 	}
+	if (height == AUTO && layout_aspect_height(box, width) != AUTO)
+		/* the offsets do not stretch it */
+		height = box->height;
 
 	/* 10.6.4 */
 	NSLOG(layout, DEBUG,
@@ -5932,10 +6306,14 @@ layout_absolute(struct box *box,
 	      padding[BOTTOM], border[BOTTOM].width, margin[BOTTOM], bottom,
 	      containing_block->height);
 
+	if (static_y && fy != 0 && parent->height != AUTO)
+		top += (parent->height - (margin[TOP] + border[TOP].width +
+				padding[TOP] + height + padding[BOTTOM] +
+				border[BOTTOM].width + margin[BOTTOM])) *
+				fy / 2;
+
 	box->y = top + margin[TOP] + border[TOP].width - cy;
-	if (containing_block->type == BOX_BLOCK ||
-			containing_block->type == BOX_INLINE_BLOCK ||
-			containing_block->type == BOX_TABLE_CELL) {
+	if (cb_padding) {
 		/* Block-level ancestor => reset container's height */
 		containing_block->height -= containing_block->padding[TOP] +
 				containing_block->padding[BOTTOM];

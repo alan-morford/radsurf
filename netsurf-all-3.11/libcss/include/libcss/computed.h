@@ -283,8 +283,24 @@ uint8_t css_computed_width(
 		const css_computed_style *style,
 		css_fixed *length, css_unit *unit);
 
-/* width: fit-content (or max-content); css_computed_width says auto */
+/* width: fit-content; css_computed_width says auto */
 bool css_computed_width_fit_content(const css_computed_style *style);
+
+/* The sizing keywords of width, min-width and max-width, which
+ * css_computed_width and the like see as auto (none) */
+enum css_size_keyword_e {
+	CSS_SIZE_NO_KEYWORD	= 0,
+	CSS_SIZE_FIT_CONTENT	= 1,
+	CSS_SIZE_MIN_CONTENT	= 2,
+	CSS_SIZE_MAX_CONTENT	= 3,
+	CSS_SIZE_STRETCH	= 4
+};
+int css_computed_width_keyword(const css_computed_style *style);
+int css_computed_min_width_keyword(const css_computed_style *style);
+int css_computed_max_width_keyword(const css_computed_style *style);
+
+/* display: flow-root; css_computed_display says block */
+bool css_computed_flow_root(const css_computed_style *style);
 
 uint8_t css_computed_empty_cells(
 		const css_computed_style *style);

@@ -142,6 +142,12 @@ int content_get_width(struct hlcache_handle *h);
  */
 int content_get_height(struct hlcache_handle *h);
 
+/**
+ * Whether the content's width and height are only a ratio (an SVG image
+ * with a viewBox but no size).
+ */
+bool content_is_ratio_only(struct hlcache_handle *h);
+
 
 /**
  * Invalidate content reuse data.

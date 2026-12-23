@@ -1,0 +1,101 @@
+<!doctype html><html><meta charset=utf-8><title>flex</title><style>
+body{margin:0;font:16px/20px Arial}.c{width:400px;overflow:hidden;background:#eee;margin-bottom:3px;position:relative}
+.c:after{content:"";display:block;clear:both}
+.t,.w{display:inline-block;width:30px;height:20px;background:#07c;vertical-align:top}.w{width:50px;background:#c70}
+</style><body>
+<div class=c><div style="display:flex;justify-content:start"><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:flex;flex-direction:row-reverse;justify-content:start"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;flex-direction:column;height:60px;justify-content:start"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;justify-content:end"><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:flex;flex-direction:row-reverse;justify-content:end"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;flex-direction:column;height:60px;justify-content:end"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;justify-content:left"><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:flex;flex-direction:row-reverse;justify-content:left"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;flex-direction:column;height:60px;justify-content:left"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;justify-content:right"><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:flex;flex-direction:row-reverse;justify-content:right"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;flex-direction:column;height:60px;justify-content:right"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;justify-content:center"><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:flex;flex-direction:row-reverse;justify-content:center"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;flex-direction:column;height:60px;justify-content:center"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;justify-content:space-between"><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:flex;flex-direction:row-reverse;justify-content:space-between"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;flex-direction:column;height:60px;justify-content:space-between"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;justify-content:space-around"><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:flex;flex-direction:row-reverse;justify-content:space-around"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;flex-direction:column;height:60px;justify-content:space-around"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;justify-content:space-evenly"><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:flex;flex-direction:row-reverse;justify-content:space-evenly"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;flex-direction:column;height:60px;justify-content:space-evenly"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;justify-content:flex-end"><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:flex;flex-direction:row-reverse;justify-content:flex-end"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;flex-direction:column;height:60px;justify-content:flex-end"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;justify-content:normal"><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:flex;flex-direction:row-reverse;justify-content:normal"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;flex-direction:column;height:60px;justify-content:normal"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;justify-content:safe center"><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:flex;flex-direction:row-reverse;justify-content:safe center"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;flex-direction:column;height:60px;justify-content:safe center"><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="display:flex;width:50px;justify-content:space-between"><i class=t style="flex:none"></i><b class=w style="flex:none"></b></div></div>
+<div class=c><div style="display:flex;width:50px;justify-content:space-around"><i class=t style="flex:none"></i><b class=w style="flex:none"></b></div></div>
+<div class=c><div style="display:flex;width:50px;justify-content:space-evenly"><i class=t style="flex:none"></i><b class=w style="flex:none"></b></div></div>
+<div class=c><div style="display:flex;width:50px;justify-content:center"><i class=t style="flex:none"></i><b class=w style="flex:none"></b></div></div>
+<div class=c><div style="display:flex;width:50px;justify-content:flex-end"><i class=t style="flex:none"></i><b class=w style="flex:none"></b></div></div>
+<div class=c><div style="display:flex;height:50px;align-items:start"><i class=t></i><div>x</div></div></div>
+<div class=c><div style="display:flex;height:50px"><div style="align-self:start">x</div><i class=t></i></div></div>
+<div class=c><div style="display:flex;height:50px;align-items:end"><i class=t></i><div>x</div></div></div>
+<div class=c><div style="display:flex;height:50px"><div style="align-self:end">x</div><i class=t></i></div></div>
+<div class=c><div style="display:flex;height:50px;align-items:self-start"><i class=t></i><div>x</div></div></div>
+<div class=c><div style="display:flex;height:50px"><div style="align-self:self-start">x</div><i class=t></i></div></div>
+<div class=c><div style="display:flex;height:50px;align-items:self-end"><i class=t></i><div>x</div></div></div>
+<div class=c><div style="display:flex;height:50px"><div style="align-self:self-end">x</div><i class=t></i></div></div>
+<div class=c><div style="display:flex;height:50px;align-items:baseline"><i class=t></i><div>x</div></div></div>
+<div class=c><div style="display:flex;height:50px"><div style="align-self:baseline">x</div><i class=t></i></div></div>
+<div class=c><div style="display:flex;height:50px;align-items:stretch"><i class=t></i><div>x</div></div></div>
+<div class=c><div style="display:flex;height:50px"><div style="align-self:stretch">x</div><i class=t></i></div></div>
+<div class=c><div style="display:flex;height:50px;align-items:normal"><i class=t></i><div>x</div></div></div>
+<div class=c><div style="display:flex;height:50px"><div style="align-self:normal">x</div><i class=t></i></div></div>
+<div class=c><div style="display:flex;height:50px;align-items:last baseline"><i class=t></i><div>x</div></div></div>
+<div class=c><div style="display:flex;height:50px"><div style="align-self:last baseline">x</div><i class=t></i></div></div>
+<div class=c><div style="display:flex;height:100px;width:70px;flex-wrap:wrap;align-content:start"><i class=t></i><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:flex;height:100px;width:70px;flex-wrap:wrap;align-content:end"><i class=t></i><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:flex;height:100px;width:70px;flex-wrap:wrap;align-content:center"><i class=t></i><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:flex;height:100px;width:70px;flex-wrap:wrap;align-content:space-between"><i class=t></i><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:flex;height:100px;width:70px;flex-wrap:wrap;align-content:space-around"><i class=t></i><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:flex;height:100px;width:70px;flex-wrap:wrap;align-content:space-evenly"><i class=t></i><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:flex;height:100px;width:70px;flex-wrap:wrap;align-content:stretch"><i class=t></i><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:flex;height:100px;width:70px;flex-wrap:wrap;align-content:flex-end"><i class=t></i><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:flex;height:100px;width:70px;flex-wrap:wrap;align-content:normal"><i class=t></i><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:flex;height:60px"><div><div style="height:100%">a</div></div></div></div>
+<div class=c><div style="display:flex;height:60px"><div style="height:50%">a</div></div></div>
+<div class=c><div style="display:flex;"><div style="height:60px"></div><div><div style="height:100%">a</div></div></div></div>
+<div class=c><div style="display:flex;flex-direction:column;height:80px"><div style="flex:1"><div style="height:100%">a</div></div></div></div>
+<div class=c><div style="display:flex;flex-direction:column;height:80px"><div style="flex:1 1 auto"><div style="height:50%">a</div></div></div></div>
+<div class=c><div style="display:flex;flex-direction:column;min-height:80px"><div style="flex:1"><div style="height:100%">a</div></div></div></div>
+<div class=c><div style="display:flex;flex-direction:column;height:80px"><div style="height:50%"></div><div style="height:50%"></div></div></div>
+<div class=c><div style="display:flex;width:100px"><div style="flex:1">unbreakablewordhere</div><div style="flex:1">a</div></div></div>
+<div class=c><div style="display:flex;width:100px"><div style="flex:1;min-width:0">unbreakablewordhere</div><div style="flex:1">a</div></div></div>
+<div class=c><div style="display:flex;width:100px"><div style="flex:1;overflow:hidden">unbreakablewordhere</div><div style="flex:1">a</div></div></div>
+<div class=c><div style="display:flex;width:100px"><div style="width:80px">a</div><div style="width:80px">a</div></div></div>
+<div class=c><div style="display:flex;width:100px"><div style="flex:0 0 auto;width:80px">a</div><div style="width:80px">a</div></div></div>
+<div class=c><div style="display:flex;width:200px;flex-wrap:wrap"><div style="flex:1 1 90px">a</div><div style="flex:1 1 90px">a</div><div style="flex:1 1 90px">a</div></div></div>
+<div class=c><div style="display:flex;flex-wrap:wrap;gap:10px;width:200px"><div style="width:50%">a</div><div style="width:50%">a</div></div></div>
+<div class=c><div style="display:flex;flex-wrap:wrap-reverse;width:70px"><i class=t></i><b class=w></b><i class=t></i></div></div>
+<div class=c><div style="display:flex;width:200px"><div style="margin-left:auto">a</div></div></div>
+<div class=c><div style="display:flex;width:200px;height:50px"><div style="margin:auto">a</div></div></div>
+<div class=c><div style="display:flex;width:200px"><div style="max-width:50px;flex:1">a</div><div style="flex:1">a</div></div></div>
+<div class=c><div style="display:flex;width:200px"><div style="min-width:150px;flex:1">a</div><div style="flex:1">a</div></div></div>
+<div class=c><div style="display:inline-flex"><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="display:inline-flex;gap:5px;padding:3px"><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="float:left"><div style="display:flex;gap:6px"><i class=t></i><i class=t></i></div></div></div>
+<div class=c><div style="display:flex;flex-direction:column;flex-wrap:wrap;height:50px"><i class=t></i><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="float:left"><div style="display:flex;flex-direction:column;flex-wrap:wrap;height:50px"><i class=t></i><i class=t></i><i class=t></i></div></div></div>
+<div class=c><div style="display:flex;width:200px"><table><td>a b c</table><div style="flex:1">a</div></div></div>
+<div class=c><div style="display:flex;"><div style="flex:1 0 100%">a</div></div></div>
+<div class=c><div style="display:flex;width:200px"><div style="flex-grow:.5">a</div></div></div>
+<div class=c><div style="display:flex;width:200px"><input style="width:100%"><i class=t></i></div></div>
+<div class=c><div style="display:flex;width:200px"><input style="flex:1;min-width:0"><button>go</button></div></div>
+<script>
+RUN=function(){var r=[];[].forEach.call(document.querySelectorAll('.c'),function(c,i){var p=c.getBoundingClientRect();
+console.log('LT flex '+i+' '+[].map.call(c.querySelectorAll('*'),function(e){var b=e.getBoundingClientRect();return (e.nodeName.slice(0,3))+[b.left-p.left,b.top-p.top,b.width,b.height].map(Math.round)}).join(' '))});console.log('LT flex done')};onload=function(){setTimeout(RUN,300)}
+</script>

@@ -207,6 +207,11 @@ struct content {
 	 */
 	int height;
 	/**
+	 * width and height only give a ratio: an SVG with a viewBox and no
+	 * size, which is as wide as there is room.
+	 */
+	bool ratio_only;
+	/**
 	 * Viewport width.
 	 */
 	int available_width;

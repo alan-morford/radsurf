@@ -195,8 +195,7 @@ details { display: block; }
 summary { display: list-item; list-style-type: disc; cursor: pointer; }
 summary:before { content: "\25ba\a0"; }
 details[open] > summary:before { content: "\25bc\a0"; }
-details:not([open]) > * { display: none; }
-details:not([open]) > summary { display: list-item; }
+details:not([open]) > *:not(summary) { display: none !important; }
 
 hgroup, search, menu, legend { display: block; }
 progress, meter { display: inline-block; width: 10em; height: 1em;

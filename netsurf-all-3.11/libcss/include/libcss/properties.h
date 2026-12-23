@@ -517,7 +517,8 @@ enum css_display_e {
 	CSS_DISPLAY_INLINE_FLEX			= 0x12,
 	CSS_DISPLAY_GRID			= 0x13,
 	CSS_DISPLAY_INLINE_GRID			= 0x14,
-	CSS_DISPLAY_CONTENTS			= 0x15
+	CSS_DISPLAY_CONTENTS			= 0x15,
+	CSS_DISPLAY_FLOW_ROOT			= 0x16	/* seen as block */
 };
 
 enum css_empty_cells_e {
@@ -658,7 +659,11 @@ enum css_justify_content_e {
 	CSS_JUSTIFY_CONTENT_CENTER		= 0x3,
 	CSS_JUSTIFY_CONTENT_SPACE_BETWEEN	= 0x4,
 	CSS_JUSTIFY_CONTENT_SPACE_AROUND	= 0x5,
-	CSS_JUSTIFY_CONTENT_SPACE_EVENLY	= 0x6
+	CSS_JUSTIFY_CONTENT_SPACE_EVENLY	= 0x6,
+	CSS_JUSTIFY_CONTENT_START		= 0x7,
+	CSS_JUSTIFY_CONTENT_END			= 0x8,
+	CSS_JUSTIFY_CONTENT_LEFT		= 0x9,
+	CSS_JUSTIFY_CONTENT_RIGHT		= 0xa
 };
 
 enum css_left_e {
@@ -764,7 +769,8 @@ enum css_max_height_e {
 enum css_max_width_e {
 	CSS_MAX_WIDTH_INHERIT			= 0x0,
 	CSS_MAX_WIDTH_SET			= 0x1,
-	CSS_MAX_WIDTH_NONE			= 0x2
+	CSS_MAX_WIDTH_NONE			= 0x2,
+	CSS_MAX_WIDTH_KEYWORD			= 0x3	/* seen as none */
 };
 
 enum css_min_height_e {
@@ -776,7 +782,8 @@ enum css_min_height_e {
 enum css_min_width_e {
 	CSS_MIN_WIDTH_INHERIT			= 0x0,
 	CSS_MIN_WIDTH_SET			= 0x1,
-	CSS_MIN_WIDTH_AUTO			= 0x2
+	CSS_MIN_WIDTH_AUTO			= 0x2,
+	CSS_MIN_WIDTH_KEYWORD			= 0x3	/* seen as auto */
 };
 
 enum css_opacity_e {
@@ -930,7 +937,8 @@ enum css_text_align_e {
 	CSS_TEXT_ALIGN_DEFAULT			= 0x6,
 	CSS_TEXT_ALIGN_LIBCSS_LEFT		= 0x7,
 	CSS_TEXT_ALIGN_LIBCSS_CENTER		= 0x8,
-	CSS_TEXT_ALIGN_LIBCSS_RIGHT		= 0x9
+	CSS_TEXT_ALIGN_LIBCSS_RIGHT		= 0x9,
+	CSS_TEXT_ALIGN_END			= 0xa
 };
 
 enum css_text_decoration_e {

@@ -98,6 +98,53 @@ static inline void layout_remember_height(struct box *b, int width)
 }
 
 /**
+ * The ratio of a replaced box: its aspect-ratio's or its image's.
+ *
+ * \param  box  box
+ * \param  rw   updated to the ratio's width part
+ * \param  rh   updated to its height part
+ * \return false when there is none
+ */
+bool layout_replaced_ratio(const struct box *box, int *rw, int *rh);
+
+/**
+ * Compute the size of a replaced box (CSS 2.1 10.3, 10.4 and 10.6).
+ *
+ * \param  box     Box with an object, or a canvas
+ * \param  available_width  room for an image that has only a ratio, or 0
+ * \param  width   Width value in px or AUTO.  Updated to value in px.
+ * \param  height  Height value in px or AUTO.  Updated to value in px.
+ * \param  min_width   Box's limits, as given by layout_find_dimensions.
+ * \param  max_width   (negative for none)
+ * \param  min_height
+ * \param  max_height
+ */
+void layout_get_object_dimensions(struct box *box, int available_width,
+		int *width, int *height, int min_width, int max_width,
+		int min_height, int max_height);
+
+/**
+ * Where an absolutely positioned child of a flex (grid) container would be
+ * placed as its only item (CSS Flexbox 4.1, CSS Grid 9): 0 at the start of
+ * the container's content box, 1 in its middle, 2 at its end.
+ */
+void layout_flex_static_position(const struct box *flex,
+		const struct box *b, int *fx, int *fy);
+void layout_grid_static_position(const struct box *grid,
+		const struct box *b, int *fx, int *fy);
+
+/** A laid out block's first baseline, from the top of its margin box */
+int layout_item_baseline(const css_unit_ctx *ctx, const struct box *b);
+
+/**
+ * The content width that a box's own intrinsic sizes and a sizing keyword
+ * give, or AUTO.  The box's min_width and max_width already follow the
+ * keyword (layout_minmax_block).
+ */
+int layout_keyword_width(const css_unit_ctx *ctx, const struct box *box,
+		int available_width, int keyword, bool use_min);
+
+/**
  * Layout a flex or grid container that is an item of another one, at the
  * height that one gives it.
  *
@@ -525,6 +572,14 @@ static inline void layout_handle_box_sizing(
 	}
 }
 
+/** whether a box is sized by a natural size: an image or a canvas */
+static inline bool layout_box_is_replaced(const struct box *box)
+{
+	if (box->object != NULL)
+		return content_get_type(box->object) != CONTENT_HTML;
+	return (box->flags & REPLACE_DIM) != 0;
+}
+
 /**
  * The height an aspect-ratio gives a box of this content width, or AUTO
  * (no ratio, a replaced box, or a height set).  With box-sizing:
@@ -558,6 +613,18 @@ static inline int layout_aspect_height(const struct box *box, int width)
 }
 
 /**
+ * Whether a height that came from an aspect-ratio grows to hold the box's
+ * content: min-height: auto, unless it scrolls or clips (css-sizing-4 5.2).
+ */
+static inline bool layout_aspect_grows(const struct box *box)
+{
+	return box->style != NULL &&
+		css_computed_overflow_y(box->style) == CSS_OVERFLOW_VISIBLE &&
+		css_computed_min_height_is_auto(box->style) &&
+		layout_aspect_height(box, 1000) != AUTO;
+}
+
+/**
  * The width an aspect-ratio gives a box of this (definite) content height,
  * or AUTO (no ratio, a replaced box, or a width set): a flex item with a
  * height and no width, as a 75px-high square thumbnail.
@@ -585,6 +652,48 @@ static inline int layout_aspect_width(const struct box *box, int height)
 		w = (int)((long long)height * ratio / 1024);
 	}
 	return w < 0 ? 0 : w;
+}
+
+/**
+ * The height that a box's percentage heights are of, or AUTO when its
+ * containing block has none of its own (CSS 2.1 10.5).
+ */
+static inline int lh__pct_height_base(const struct box *box,
+		int viewport_height)
+{
+	const struct box *cb = NULL;
+
+	if (css_computed_position(box->style) == CSS_POSITION_ABSOLUTE &&
+			box->parent) {
+		/* Box is absolutely positioned */
+		cb = box->float_container;
+		return cb != NULL ? cb->height : AUTO;
+	} else if (box->float_container &&
+			css_computed_float(box->style) != CSS_FLOAT_NONE &&
+			box->parent && box->parent->parent &&
+			box->parent->parent->parent) {
+		/* Box is a float */
+		cb = box->parent->parent->parent;
+	} else if (box->parent && box->parent->type == BOX_INLINE_CONTAINER) {
+		/* Box is an inline block */
+		cb = box->parent->parent;
+	} else {
+		cb = box->parent;
+	}
+	if (cb != NULL && cb->height != AUTO) {
+		css_fixed v = 0;
+		css_unit u = CSS_UNIT_PX;
+		if ((cb->flags & DEFINITE_H) || (cb->style != NULL &&
+		    (css_computed_height(cb->style, &v, &u) ==
+				CSS_HEIGHT_SET ||
+		     css_computed_aspect_ratio(cb->style, &v) ==
+				CSS_ASPECT_RATIO_SET)))
+			return cb->height;
+	}
+	/* the root element or its child (HTML or BODY) */
+	if ((!box->parent || !box->parent->parent) && viewport_height >= 0)
+		return viewport_height;
+	return AUTO;
 }
 
 /**
@@ -622,7 +731,6 @@ static inline void layout_find_dimensions(
 		int padding[4],
 		struct box_border border[4])
 {
-	struct box *containing_block = NULL;
 	unsigned int i;
 
 	if (width) {
@@ -648,6 +756,13 @@ static inline void layout_find_dimensions(
 		if (*width != AUTO) {
 			layout_handle_box_sizing(unit_len_ctx, box,
 					available_width, true, width);
+		} else {
+			int kw = css_computed_width_keyword(style);
+			if (kw != CSS_SIZE_NO_KEYWORD &&
+			    kw != CSS_SIZE_FIT_CONTENT)
+				*width = layout_keyword_width(unit_len_ctx,
+						box, available_width, kw,
+						false);
 		}
 	}
 
@@ -669,79 +784,13 @@ static inline void layout_find_dimensions(
 					FIXTOINT(unit_len_ctx->viewport_height),
 					true);
 			} else if (unit == CSS_UNIT_PCT) {
-				enum css_height_e cbhtype;
-
-				if (css_computed_position(box->style) ==
-						CSS_POSITION_ABSOLUTE &&
-						box->parent) {
-					/* Box is absolutely positioned */
-					assert(box->float_container);
-					containing_block = box->float_container;
-				} else if (box->float_container &&
-					css_computed_position(box->style) !=
-						CSS_POSITION_ABSOLUTE &&
-					(css_computed_float(box->style) ==
-						CSS_FLOAT_LEFT ||
-					 css_computed_float(box->style) ==
-						CSS_FLOAT_RIGHT)) {
-					/* Box is a float */
-					assert(box->parent &&
-						box->parent->parent &&
-						box->parent->parent->parent);
-
-					containing_block =
-						box->parent->parent->parent;
-				} else if (box->parent && box->parent->type !=
-						BOX_INLINE_CONTAINER) {
-					/* Box is a block level element */
-					containing_block = box->parent;
-				} else if (box->parent && box->parent->type ==
-						BOX_INLINE_CONTAINER) {
-					/* Box is an inline block */
-					assert(box->parent->parent);
-					containing_block = box->parent->parent;
-				}
-
-				css_fixed f2 = 0;
-				if (containing_block) {
-					css_fixed f = 0;
-					css_unit u = CSS_UNIT_PX;
-
-					cbhtype = css_computed_height(
-							containing_block->style,
-							&f, &u);
-				}
-
-				if (containing_block &&
-					containing_block->height != AUTO &&
-					(css_computed_position(box->style) ==
-							CSS_POSITION_ABSOLUTE ||
-						cbhtype == CSS_HEIGHT_SET ||
-						(containing_block->flags &
-						 DEFINITE_H) ||
-						(containing_block->style &&
-						 css_computed_aspect_ratio(
-							containing_block->style,
-							&f2) ==
-						 CSS_ASPECT_RATIO_SET))) {
-					/* Box is absolutely positioned or its
-					 * containing block has a valid
-					 * specified height.
-					 * (CSS 2.1 Section 10.5) */
-					*height = lh__pct(unit_len_ctx, style, value,
-						containing_block->height, true);
-				} else if ((!box->parent ||
-						!box->parent->parent) &&
-						viewport_height >= 0) {
-					/* If root element or it's child
-					 * (HTML or BODY) */
-					*height = lh__pct(unit_len_ctx, style, value,
-							viewport_height, true);
-				} else {
-					/* precentage height not permissible
-					 * treat height as auto */
-					*height = AUTO;
-				}
+				int base = lh__pct_height_base(box,
+						viewport_height);
+				/* percentage height not permissible: treat
+				 * height as auto */
+				*height = base == AUTO ? AUTO :
+					lh__pct(unit_len_ctx, style, value,
+						base, true);
 			} else {
 				*height = FIXTOINT(css_unit_len2device_px(
 						style, unit_len_ctx,
@@ -796,6 +845,14 @@ static inline void layout_find_dimensions(
 			layout_handle_box_sizing(unit_len_ctx, box,
 					available_width, true, max_width);
 		}
+		if (css_computed_max_width_keyword(style) !=
+				CSS_SIZE_NO_KEYWORD) {
+			int w = layout_keyword_width(unit_len_ctx, box,
+				available_width,
+				css_computed_max_width_keyword(style), false);
+			if (w != AUTO)
+				*max_width = w;
+		}
 	}
 
 	if (min_width) {
@@ -823,6 +880,14 @@ static inline void layout_find_dimensions(
 			layout_handle_box_sizing(unit_len_ctx, box,
 					available_width, true, min_width);
 		}
+		if (css_computed_min_width_keyword(style) !=
+				CSS_SIZE_NO_KEYWORD) {
+			int w = layout_keyword_width(unit_len_ctx, box,
+				available_width,
+				css_computed_min_width_keyword(style), true);
+			if (w != AUTO)
+				*min_width = w;
+		}
 	}
 
 	if (max_height) {
@@ -834,8 +899,10 @@ static inline void layout_find_dimensions(
 
 		if (type == CSS_MAX_HEIGHT_SET) {
 			if (unit == CSS_UNIT_PCT) {
-				/* TODO: handle percentage */
-				*max_height = -1;
+				int base = lh__pct_height_base(box, -1);
+				*max_height = base == AUTO ? -1 :
+					lh__pct(unit_len_ctx, style, value,
+						base, true);
 			} else {
 				*max_height = FIXTOINT(css_unit_len2device_px(
 						style, unit_len_ctx,
@@ -861,8 +928,10 @@ static inline void layout_find_dimensions(
 
 		if (type == CSS_MIN_HEIGHT_SET) {
 			if (unit == CSS_UNIT_PCT) {
-				/* TODO: handle percentage */
-				*min_height = 0;
+				int base = lh__pct_height_base(box, -1);
+				*min_height = base == AUTO ? 0 :
+					lh__pct(unit_len_ctx, style, value,
+						base, true);
 			} else {
 				*min_height = FIXTOINT(css_unit_len2device_px(
 						style, unit_len_ctx,

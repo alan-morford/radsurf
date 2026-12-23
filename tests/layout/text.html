@@ -1,0 +1,54 @@
+<!doctype html><html><meta charset=utf-8><title>text</title><style>
+body{margin:0;font:16px/20px Arial}.c{width:400px;overflow:hidden;background:#eee;margin-bottom:3px;position:relative}
+.c:after{content:"";display:block;clear:both}
+.t,.w{display:inline-block;width:30px;height:20px;background:#07c;vertical-align:top}.w{width:50px;background:#c70}
+</style><body>
+<div class=c><div style="width:100px;text-align-last:right"><i class=t></i></div></div>
+<div class=c><div style="width:100px;text-align-last:center"><i class=t></i><i class=t></i><b class=w></b></div></div>
+<div class=c><div style="width:100px;text-align:justify"><i class=t></i> <i class=t></i> <i class=t></i> <i class=t></i></div></div>
+<div class=c><div style="width:100px;text-align:justify;text-align-last:justify"><i class=t></i> <i class=t></i></div></div>
+<div class=c><div style="width:100px;text-align:end"><i class=t></i></div></div>
+<div class=c><div style="direction:rtl;width:100px;text-align:start"><i class=t></i></div></div>
+<div class=c><div style="direction:rtl;width:100px;text-align:end"><i class=t></i></div></div>
+<div class=c><div style="width:100px;text-indent:20px"><i class=t></i><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="width:100px;text-indent:10%"><i class=t></i></div></div>
+<div class=c><div style="width:100px;padding-left:30px;text-indent:-20px"><i class=t></i><i class=t></i><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="white-space:pre-line;width:100px">a
+<i class=t></i></div></div>
+<div class=c><div style="white-space:pre-wrap;width:100px">a
+
+  <i class=t></i></div></div>
+<div class=c><div style="white-space:pre;width:100px">a
+<i class=t></i></div></div>
+<div class=c><div style="white-space:nowrap;width:50px"><i class=t></i> <i class=t></i> <i class=t></i></div></div>
+<div class=c><div style="white-space:break-spaces;width:100px">a
+<i class=t></i></div></div>
+<div class=c><div style="text-wrap:nowrap;width:50px"><i class=t></i> <i class=t></i> <i class=t></i></div></div>
+<div class=c><div style="text-wrap-mode:nowrap;width:50px"><i class=t></i> <i class=t></i></div></div>
+<div class=c><div style="white-space-collapse:preserve;width:100px">a
+<i class=t></i></div></div>
+<div class=c><div style="white-space-collapse:preserve-breaks;width:100px">a
+<i class=t></i></div></div>
+<div class=c><pre style="margin:0;tab-size:4">	<i class=t></i></pre></div>
+<div class=c><pre style="margin:0">	<i class=t></i></pre></div>
+<div class=c><div style="width:100px;line-height:30px"><i class=t></i></div></div>
+<div class=c><div style="width:60px"><i class=t></i><i class=t></i></div></div>
+<div class=c><div style="width:50px"><i class=t></i>&nbsp;<i class=t></i></div></div>
+<div class=c><div style="width:100px"><i class=t></i><br><br><i class=t></i></div></div>
+<div class=c><div style="width:100px"><i class=t></i><br></div></div>
+<div class=c><div style="width:100px;word-spacing:10px;font-size:0"><i class=t></i> <i class=t></i></div></div>
+<div class=c><div style="font-size:0"><i class=t></i> <i class=t></i></div></div>
+<div class=c><div style="width:100px;hyphens:auto"><i class=t></i></div></div>
+<div class=c><div style="width:100px;letter-spacing:5px;font-size:0"><i class=t></i><i class=t></i></div></div>
+<div class=c><ul style="margin:0;padding-left:20px;width:100px"><li><i class=t></i></li></ul></div>
+<div class=c><div style="columns:2;width:200px;column-gap:20px"><i class=t></i><br><i class=t></i><br></div></div>
+<div class=c><div style="column-count:2;width:200px;column-gap:0"><div style="height:20px"></div><div style="height:20px"></div><div style="height:20px"></div><div style="height:20px"></div></div></div>
+<div class=c><div style="writing-mode:vertical-rl;height:50px"><i class=t></i><i class=t></i></div></div>
+<div class=c><dl style="margin:0"><dt><i class=t></i></dt><dd><i class=t></i></dd></dl></div>
+<div class=c><fieldset style="width:100px"><legend><i class=t></i></legend><i class=t></i></fieldset></div>
+<div class=c><details open><summary><i class=t></i></summary><i class=t></i></details></div>
+<div class=c><details><summary><i class=t></i></summary><i class=t></i></details></div>
+<script>
+RUN=function(){var r=[];[].forEach.call(document.querySelectorAll('.c'),function(c,i){var p=c.getBoundingClientRect();
+console.log('LT text '+i+' '+[].map.call(c.querySelectorAll('*'),function(e){var b=e.getBoundingClientRect();return (e.nodeName.slice(0,3))+[b.left-p.left,b.top-p.top,b.width,b.height].map(Math.round)}).join(' '))});console.log('LT text done')};onload=function(){setTimeout(RUN,300)}
+</script>

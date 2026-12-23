@@ -1422,10 +1422,39 @@ static int grid_justify_kw(lwc_string *s)
 	return 3;
 }
 
+/* exported interface documented in layout_internal.h */
+void layout_grid_static_position(const struct box *grid,
+		const struct box *b, int *fx, int *fy)
+{
+	lwc_string *k;
+	int js;
+
+	css_computed_justify_self(b->style, &k);
+	js = grid_justify_kw(k);
+	if (js < 0) {
+		css_computed_justify_items(grid->style, &k);
+		js = grid_justify_kw(k);
+	}
+	*fx = js == 1 ? 2 : js == 2 ? 1 : 0;
+	switch (lh__box_align_self(grid, b)) {
+	case CSS_ALIGN_SELF_CENTER:
+		*fy = 1;
+		break;
+	case CSS_ALIGN_SELF_FLEX_END:
+		*fy = 2;
+		break;
+	default:
+		*fy = 0;
+		break;
+	}
+}
+
 static int grid_content_mode(uint8_t v, bool justify)
 {
 	if (justify) {
 		switch (v) {
+		case CSS_JUSTIFY_CONTENT_END:
+		case CSS_JUSTIFY_CONTENT_RIGHT:
 		case CSS_JUSTIFY_CONTENT_FLEX_END: return 1;
 		case CSS_JUSTIFY_CONTENT_CENTER: return 2;
 		case CSS_JUSTIFY_CONTENT_SPACE_BETWEEN: return 3;
@@ -1513,7 +1542,7 @@ bool layout_grid(struct box *grid, int available_width,
 	for (i = 0; i < g.nitems; i++) {
 		struct gitem *it = &g.items[i];
 		struct box *b = it->b;
-		int x0, aw, w, max_w, min_w, js;
+		int x0, aw, w, max_w, min_w, max_h, min_h, js;
 		lwc_string *jself;
 
 		grid_area(&g.ax[0], it, 0, &x0, &aw);
@@ -1522,7 +1551,8 @@ bool layout_grid(struct box *grid, int available_width,
 		b->float_container = grid;
 		layout_find_dimensions(g.uctx, aw, -1, b, b->style,
 				&b->width, &b->height, &max_w, &min_w,
-				NULL, NULL, b->margin, b->padding, b->border);
+				&max_h, &min_h, b->margin, b->padding,
+				b->border);
 		b->float_container = NULL;
 
 		css_computed_justify_self(b->style, &jself);
@@ -1536,7 +1566,15 @@ bool layout_grid(struct box *grid, int available_width,
 				(b->margin[RIGHT] == AUTO ? 2 : 1) : 0;
 
 		w = b->width;
-		if (w == AUTO) {
+		if (w == AUTO && layout_box_is_replaced(b)) {
+			/* an image keeps its size (CSS Grid 6.2) */
+			int h = b->height;
+			layout_get_object_dimensions(b,
+					aw - lh__delta_outer_width(b),
+					&w, &h, min_w, max_w, min_h, max_h);
+			if (js == 3)
+				js = 0;
+		} else if (w == AUTO) {
 			if (js == 3)
 				w = aw - lh__delta_outer_width(b);
 			else
@@ -1606,10 +1644,22 @@ bool layout_grid(struct box *grid, int available_width,
 				nh -= b->padding[TOP] + b->padding[BOTTOM] +
 					b->border[TOP].width +
 					b->border[BOTTOM].width;
-			if (nh > b->height)
+			if (layout_box_is_replaced(b)) {
+				css_fixed wv = 0;
+				css_unit wu = CSS_UNIT_PX;
+				b->height = nh > 0 ? nh : 0;
+				if (css_computed_width(b->style, &wv, &wu) !=
+						CSS_WIDTH_SET) {
+					b->width = AUTO;
+					layout_get_object_dimensions(b, 0,
+						&b->width, &b->height,
+						-1, -1, -1, -1);
+				}
+			} else if (nh > b->height)
 				b->height = nh;
 		} else if (as == CSS_ALIGN_SELF_STRETCH &&
 				htype == CSS_HEIGHT_AUTO &&
+				!layout_box_is_replaced(b) &&
 				b->margin[TOP] != AUTO &&
 				b->margin[BOTTOM] != AUTO) {
 			int nh = ah - lh__delta_outer_height(b);

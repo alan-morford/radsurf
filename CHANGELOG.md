@@ -16,6 +16,7 @@
 - **`calc()`, `min()`, `max()` and `clamp()` that mix a percentage with a length** (`calc(100% - 40px)`) are exact in sizes, margins, padding, offsets and translations. They were worked out for a 1024-pixel-wide container, so narrow columns came out wrong.
 - **`translate`, `rotate` and `scale`** as properties of their own, and **`@property`** (its initial value and `inherits`). Sites made with Tailwind 4 rely on all of them.
 - **`aspect-ratio`** works on flex and grid boxes: photo cards had no height (nfl.com).
+- **Page layout, checked box by box against Chromium** (a new test, `tests/layout`): picture and SVG sizes, flex rows and columns (growing, shrinking, minimum widths, baselines, alignment), `min-content` / `max-content` / `fit-content`, centred pop-ups, and absolutely placed boxes. For example, GitHub's header and search box now sit where they should.
 - `line-height` and `font-size` with a percentage inside `calc()` use the font size.
 - **Forms made by scripts** (most sign-in pages of modern sites): the submit button and Enter did nothing. Fields a script added to a form were not sent.
 - **Borders using variables** (`border: 1px solid var(--color)`) were dropped entirely; they now draw.

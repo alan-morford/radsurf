@@ -170,7 +170,8 @@ css_error css__parse_flex(css_language *c,
 		if (error != CSS_OK)
 			goto css__parse_flex_cleanup;
 
-		css_fixed grow_num = short_auto ? INTTOFIX(1) : 0;
+		/* left out of a flex value, it is 1 (CSS Flexbox 7.1.1) */
+		css_fixed grow_num = short_none ? 0 : INTTOFIX(1);
 		error = css__stylesheet_style_append(grow_style, grow_num);
 		if (error != CSS_OK)
 			goto css__parse_flex_cleanup;

@@ -44,6 +44,12 @@ css_error css__cascade_text_align(uint32_t opv, css_style *style,
 		case TEXT_ALIGN_LIBCSS_RIGHT:
 			value = CSS_TEXT_ALIGN_LIBCSS_RIGHT;
 			break;
+		case TEXT_ALIGN_START:
+			value = CSS_TEXT_ALIGN_DEFAULT;
+			break;
+		case TEXT_ALIGN_END:
+			value = CSS_TEXT_ALIGN_END;
+			break;
 		}
 	}
 

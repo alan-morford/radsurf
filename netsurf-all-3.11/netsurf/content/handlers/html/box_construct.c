@@ -1784,19 +1784,35 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
 				white_space == CSS_WHITE_SPACE_PRE_LINE ||
 				white_space == CSS_WHITE_SPACE_PRE_WRAP);
 
-		text = malloc(text_len + 1);
-		dom_string_unref(content);
+		/* a tab goes to the next multiple of eight columns */
+		{
+			const char *src = dom_string_data(content);
+			size_t tabs = 0, col = 0, n = 0;
 
-		if (text == NULL)
-			return false;
-
-		memcpy(text, dom_string_data(content), text_len);
-		text[text_len] = '\0';
-
-		/* TODO: Handle tabs properly */
-		for (i = 0; i < text_len; i++)
-			if (text[i] == '\t')
-				text[i] = ' ';
+			for (i = 0; i < text_len; i++)
+				if (src[i] == '\t')
+					tabs++;
+			text = malloc(text_len + tabs * 7 + 1);
+			if (text == NULL) {
+				dom_string_unref(content);
+				return false;
+			}
+			for (i = 0; i < text_len; i++) {
+				if (src[i] == '\t') {
+					do {
+						text[n++] = ' ';
+					} while (++col % 8 != 0);
+				} else {
+					text[n++] = src[i];
+					if (src[i] == '\n' || src[i] == '\r')
+						col = 0;
+					else if ((src[i] & 0xc0) != 0x80)
+						col++;
+				}
+			}
+			text[n] = '\0';
+			dom_string_unref(content);
+		}
 
 		if (css_computed_text_transform(props.parent_style) !=
 				CSS_TEXT_TRANSFORM_NONE)

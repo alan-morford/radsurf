@@ -4473,6 +4473,159 @@ fail:
 	return NULL;
 }
 
+/** Whether an identifier token is this word (any case) */
+static bool tokenIsWord(const css_token *t, const char *word)
+{
+	size_t n = strlen(word);
+	return t != NULL && t->type == CSS_TOKEN_IDENT &&
+			lwc_string_length(t->idata) == n &&
+			strncasecmp(lwc_string_data(t->idata), word, n) == 0;
+}
+
+/**
+ * Newer keywords of old properties, that the generated parsers do not know.
+ *
+ * \param  prop     index of the property's name
+ * \param  t        first token of the value
+ * \param  style    style to add the declaration to
+ * \param  handled  updated to true when it was one of them: t is used
+ */
+static css_error parseNewKeyword(int prop, const css_token *t,
+		css_style *style, bool *handled)
+{
+	static const struct {
+		const char *word;
+		uint16_t kind;
+	} sizes[] = {
+		{ "min-content", WIDTH_MIN_CONTENT },
+		{ "-webkit-min-content", WIDTH_MIN_CONTENT },
+		{ "-moz-min-content", WIDTH_MIN_CONTENT },
+		{ "max-content", WIDTH_MAX_CONTENT },
+		{ "-webkit-max-content", WIDTH_MAX_CONTENT },
+		{ "-moz-max-content", WIDTH_MAX_CONTENT },
+		{ "fit-content", WIDTH_FIT_CONTENT },
+		{ "-webkit-fit-content", WIDTH_FIT_CONTENT },
+		{ "-moz-fit-content", WIDTH_FIT_CONTENT },
+		{ "stretch", WIDTH_STRETCH },
+		{ "-webkit-fill-available", WIDTH_STRETCH },
+		{ "-moz-available", WIDTH_STRETCH },
+	};
+	static const struct {
+		int prop;
+		const char *word;
+		opcode_t op;
+		uint16_t value;
+	} words[] = {
+		{ DISPLAY, "flow-root", CSS_PROP_DISPLAY, DISPLAY_FLOW_ROOT },
+		{ WHITE_SPACE, "break-spaces", CSS_PROP_WHITE_SPACE,
+			WHITE_SPACE_PRE_WRAP },
+		{ TEXT_ALIGN, "-webkit-center", CSS_PROP_TEXT_ALIGN,
+			TEXT_ALIGN_LIBCSS_CENTER },
+		{ TEXT_ALIGN, "-moz-center", CSS_PROP_TEXT_ALIGN,
+			TEXT_ALIGN_LIBCSS_CENTER },
+		{ TEXT_ALIGN, "-webkit-left", CSS_PROP_TEXT_ALIGN,
+			TEXT_ALIGN_LIBCSS_LEFT },
+		{ TEXT_ALIGN, "-webkit-right", CSS_PROP_TEXT_ALIGN,
+			TEXT_ALIGN_LIBCSS_RIGHT },
+		{ ALIGN_ITEMS, "self-start", CSS_PROP_ALIGN_ITEMS,
+			ALIGN_ITEMS_FLEX_START },
+		{ ALIGN_ITEMS, "self-end", CSS_PROP_ALIGN_ITEMS,
+			ALIGN_ITEMS_FLEX_END },
+		{ ALIGN_SELF, "self-start", CSS_PROP_ALIGN_SELF,
+			ALIGN_SELF_FLEX_START },
+		{ ALIGN_SELF, "self-end", CSS_PROP_ALIGN_SELF,
+			ALIGN_SELF_FLEX_END },
+	};
+	size_t i;
+	opcode_t op;
+	uint16_t keyword = 0, set;
+	css_error error;
+
+	*handled = false;
+	if (t == NULL || t->type != CSS_TOKEN_IDENT)
+		return CSS_OK;
+	for (i = 0; i < sizeof(words) / sizeof(words[0]); i++) {
+		if (prop == words[i].prop && tokenIsWord(t, words[i].word)) {
+			*handled = true;
+			return css__stylesheet_style_appendOPV(style,
+					words[i].op, 0, words[i].value);
+		}
+	}
+
+	switch (prop) {
+	case WIDTH:	op = CSS_PROP_WIDTH;	set = WIDTH_SET; break;
+	case MIN_WIDTH:	op = CSS_PROP_MIN_WIDTH; set = MIN_WIDTH_SET; break;
+	case MAX_WIDTH:	op = CSS_PROP_MAX_WIDTH; set = MAX_WIDTH_SET; break;
+	case HEIGHT:	op = CSS_PROP_HEIGHT;	set = HEIGHT_SET; break;
+	case MIN_HEIGHT: op = CSS_PROP_MIN_HEIGHT; set = MIN_HEIGHT_SET; break;
+	case MAX_HEIGHT: op = CSS_PROP_MAX_HEIGHT; set = MAX_HEIGHT_SET; break;
+	case FLEX_BASIS: op = CSS_PROP_FLEX_BASIS; set = FLEX_BASIS_SET; break;
+	default:
+		return CSS_OK;
+	}
+	for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+		if (tokenIsWord(t, sizes[i].word)) {
+			keyword = sizes[i].kind;
+			break;
+		}
+	}
+	if (keyword == 0)
+		return CSS_OK;
+	*handled = true;
+
+	if (keyword == WIDTH_STRETCH && prop != WIDTH) {
+		/* (all of the containing block's, margins aside) */
+		error = css__stylesheet_style_appendOPV(style, op, 0, set);
+		if (error == CSS_OK)
+			error = css__stylesheet_style_vappend(style, 2,
+					INTTOFIX(100), UNIT_PCT);
+		return error;
+	}
+	switch (prop) {
+	case HEIGHT:	/* heights: the content's, as auto (or none) */
+		keyword = HEIGHT_AUTO;
+		break;
+	case MIN_HEIGHT:
+		keyword = MIN_HEIGHT_AUTO;
+		break;
+	case MAX_HEIGHT:
+		keyword = MAX_HEIGHT_NONE;
+		break;
+	case FLEX_BASIS:
+		keyword = FLEX_BASIS_CONTENT;
+		break;
+	}
+	return css__stylesheet_style_appendOPV(style, op, 0, keyword);
+}
+
+/**
+ * text-wrap, text-wrap-mode and white-space-collapse (CSS Text 4), of which
+ * white-space is now the shorthand.  Only what white-space can say.
+ *
+ * \return the white-space keyword it stands for, or 0xffff
+ */
+static uint16_t parseWhiteSpacePart(const char *pn, size_t pl,
+		const css_token *t)
+{
+	if ((pl == 9 && strncasecmp(pn, "text-wrap", 9) == 0) ||
+	    (pl == 14 && strncasecmp(pn, "text-wrap-mode", 14) == 0)) {
+		if (tokenIsWord(t, "nowrap"))
+			return WHITE_SPACE_NOWRAP;
+		if (tokenIsWord(t, "wrap"))
+			return WHITE_SPACE_NORMAL;
+	} else if (pl == 20 &&
+			strncasecmp(pn, "white-space-collapse", 20) == 0) {
+		if (tokenIsWord(t, "preserve") ||
+		    tokenIsWord(t, "break-spaces"))
+			return WHITE_SPACE_PRE_WRAP;
+		if (tokenIsWord(t, "preserve-breaks"))
+			return WHITE_SPACE_PRE_LINE;
+		if (tokenIsWord(t, "collapse"))
+			return WHITE_SPACE_NORMAL;
+	}
+	return 0xffff;
+}
+
 css_error parseProperty(css_language *c, const css_token *property,
 		const parserutils_vector *vector, int32_t *ctx, css_rule *rule)
 {
@@ -4482,6 +4635,7 @@ css_error parseProperty(css_language *c, const css_token *property,
 	uint8_t flags = 0;
 	css_style *style = NULL;
 	const css_token *token;
+	uint16_t ws_part = 0xffff;
 
 	/* mask-image: url(icon) -- the common way to draw a single-colour
 	 * icon: a solid background cut to the image's shape. */
@@ -4530,8 +4684,13 @@ css_error parseProperty(css_language *c, const css_token *property,
 			i = COLUMN_GAP;
 		else if (pl == 9 && strncasecmp(pn, "word-wrap", 9) == 0)
 			i = OVERFLOW_WRAP;	/* its old name */
-		else
-			return CSS_INVALID;
+		else {
+			ws_part = parseWhiteSpacePart(pn, pl,
+					parserutils_vector_peek(vector, *ctx));
+			if (ws_part == 0xffff)
+				return CSS_INVALID;
+			i = WHITE_SPACE;
+		}
 	}
 
 	/* Get handler */
@@ -4599,15 +4758,38 @@ css_error parseProperty(css_language *c, const css_token *property,
 		}
 	}
 
+	/* alignment: "safe", "unsafe", "first" and "last" do not change what
+	 * is laid out here */
+	if (i == ALIGN_ITEMS || i == ALIGN_SELF || i == ALIGN_CONTENT ||
+			i == JUSTIFY_CONTENT) {
+		token = parserutils_vector_peek(vector, *ctx);
+		if (tokenIsWord(token, "safe") || tokenIsWord(token, "unsafe") ||
+		    tokenIsWord(token, "first") || tokenIsWord(token, "last")) {
+			parserutils_vector_iterate(vector, ctx);
+			consumeWhitespace(vector, ctx);
+		}
+	}
+
 	/* Call the handler */
 	{
+		bool handled = false;
 		/* a CSS-wide keyword (initial, inherit, ...) applies to the
 		 * gradient longhand too, as that keyword (var() relies on
 		 * "background: initial" naming its longhands that way) */
 		const css_token *ft = parserutils_vector_peek(vector, *ctx);
 		enum flag_value fv = ft != NULL ? get_css_flag_value(c, ft) :
 				FLAG_VALUE__NONE;
-		error = handler(c, vector, ctx, style);
+		if (ws_part != 0xffff) {
+			error = css__stylesheet_style_appendOPV(style,
+					CSS_PROP_WHITE_SPACE, 0, ws_part);
+			handled = true;
+		} else {
+			error = parseNewKeyword(i, ft, style, &handled);
+		}
+		if (handled)
+			parserutils_vector_iterate(vector, ctx);
+		else
+			error = handler(c, vector, ctx, style);
 		if (error == CSS_OK &&
 				(i == BACKGROUND || i == BACKGROUND_IMAGE))
 			error = fv != FLAG_VALUE__NONE ?

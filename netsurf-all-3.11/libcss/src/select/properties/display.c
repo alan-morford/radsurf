@@ -86,6 +86,9 @@ css_error css__cascade_display(uint32_t opv, css_style *style,
 		case DISPLAY_CONTENTS:
 			value = CSS_DISPLAY_CONTENTS;
 			break;
+		case DISPLAY_FLOW_ROOT:
+			value = CSS_DISPLAY_FLOW_ROOT;
+			break;
 		}
 	}
 
