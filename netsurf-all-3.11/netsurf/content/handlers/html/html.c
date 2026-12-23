@@ -747,6 +747,36 @@ void html_webos_caret_restore(struct content *cc)
 		textarea_report_caret(b->gadget->data.text.ta);
 }
 
+/* show keys typed while a script runs in the focused text control */
+bool html_webos_type_ahead(struct content *cc, const char *keys, int len);
+bool html_webos_type_ahead(struct content *cc, const char *keys, int len)
+{
+	html_content *c = (html_content *) cc;
+	union content_msg_data msg;
+	struct form_control *g;
+	struct box *b;
+	int x, y, h, bx, by;
+
+	if (c->webos_closed || c->reflowing || c->layout == NULL ||
+	    c->focus_type != HTML_FOCUS_TEXTAREA)
+		return false;
+	b = c->focus_owner.textarea;
+	if (b == NULL || (g = b->gadget) == NULL || g->box != b ||
+	    (g->type != GADGET_TEXTBOX && g->type != GADGET_PASSWORD &&
+	     g->type != GADGET_TEXTAREA) || g->data.text.ta == NULL ||
+	    !textarea_preview(g->data.text.ta, keys, len, &x, &y, &h))
+		return false;
+
+	box_coords(b, &bx, &by);
+	msg.caret.type = CONTENT_CARET_SET_POS;
+	msg.caret.pos.x = x + bx;
+	msg.caret.pos.y = y + by;
+	msg.caret.pos.height = h;
+	msg.caret.pos.clip = NULL;
+	content_broadcast(cc, CONTENT_MSG_CARET, &msg);
+	return true;
+}
+
 static void html_webos_rebox(void *p)
 {
 	html_content *c = p;

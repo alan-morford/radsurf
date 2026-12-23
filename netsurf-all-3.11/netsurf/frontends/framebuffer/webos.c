@@ -48,6 +48,8 @@
 #include "framebuffer/schedule.h"
 #include "content/llcache.h"
 #include "content/handlers/image/image_cache.h"
+#include <libnsfb.h>
+#include <libnsfb_event.h>
 #include "framebuffer/webos.h"
 
 static void webos_install_stage_dump(void);
@@ -547,7 +549,7 @@ static void *tdrag_thread(void *p)
 	return NULL;
 }
 
-static void inject_key(int sym, int uni)
+static void inject_key_mod(int sym, int uni, int mod)
 {
 	SDL_Event e;
 	memset(&e, 0, sizeof(e));
@@ -555,10 +557,36 @@ static void inject_key(int sym, int uni)
 	e.key.state = SDL_PRESSED;
 	e.key.keysym.sym = sym;
 	e.key.keysym.unicode = uni;
+	e.key.keysym.mod = mod;
 	SDL_PushEvent(&e);
 	e.type = SDL_KEYUP;
 	e.key.state = SDL_RELEASED;
 	SDL_PushEvent(&e);
+}
+
+static void inject_key(int sym, int uni)
+{
+	inject_key_mod(sym, uni, KMOD_NONE);
+}
+
+/* DEBUG: "ttext ms string": typing pushed in real time from a thread, as
+ * the keyboard does ('<' is backspace) */
+static char ttext_s[128];
+static int ttext_ms;
+static void *ttext_thread(void *p)
+{
+	const char *c;
+	(void) p;
+	for (c = ttext_s; *c; c++) {
+		if (*c == '<')
+			inject_key_mod(SDLK_BACKSPACE, 8, KMOD_NONE);
+		else if (*c >= 'A' && *c <= 'Z')
+			inject_key_mod(*c + 32, *c, KMOD_LSHIFT);
+		else
+			inject_key_mod(*c, *c, KMOD_NONE);
+		usleep(ttext_ms * 1000);
+	}
+	return NULL;
 }
 
 static bool inject_enabled;
@@ -724,6 +752,11 @@ static void inject_poll(void *p)
 				  &tdrag_a[4]) == 5) {
 			pthread_t t;
 			if (pthread_create(&t, NULL, tdrag_thread, NULL) == 0)
+				pthread_detach(t);
+		} else if (sscanf(line, "ttext %d %127s", &ttext_ms,
+				  ttext_s) == 2) {
+			pthread_t t;
+			if (pthread_create(&t, NULL, ttext_thread, NULL) == 0)
 				pthread_detach(t);
 		} else if (sscanf(line, "tap %d %d", &x, &y) == 2) {
 			inject_mouse(SDL_MOUSEBUTTONDOWN, x, y);
@@ -2137,10 +2170,70 @@ void webos_save_favicon(const char *page, struct hlcache_handle *icon)
 }
 
 
+/* SDL's modifiers as fbtk_modifier_type bits */
+static int key_mods(int m)
+{
+	return ((m & KMOD_LSHIFT) ? 1 : 0) | ((m & KMOD_RSHIFT) ? 2 : 0) |
+		((m & KMOD_LCTRL) ? 4 : 0) | ((m & KMOD_RCTRL) ? 8 : 0);
+}
+
 /* exported interface documented in webos.h */
 int webos_key_mods(void)
 {
-	SDLMod m = SDL_GetModState();
-	return ((m & KMOD_LSHIFT) ? 1 : 0) | ((m & KMOD_RSHIFT) ? 2 : 0) |
-		((m & KMOD_LCTRL) ? 4 : 0) | ((m & KMOD_RCTRL) ? 8 : 0);
+	extern SDL_keysym nsfb_webos_key;
+	return key_mods(nsfb_webos_key.mod);
+}
+
+/* the character a key types: the one the keyboard says, which fbtk's own
+ * tables (a UK keyboard, without '%', '^', '{'...) do not always match */
+static int key_char(const SDL_keysym *k, int code)
+{
+	static const char shifted[] =
+		"1!2@3#4$5%6^7&8*9(0)-_=+[{]}\\|;:'\",<.>/?`~";
+	int m = key_mods(k->mod), u = k->unicode;
+
+	if ((m & (FBTK_MOD_LCTRL | FBTK_MOD_RCTRL)) ||
+	    !((u >= 32 && u < 127) || (u >= 160 && u < 0xD800)))
+		return fbtk_keycode_to_ucs4(code, m);
+
+	if (m != 0 && u == (int)k->sym) {
+		/* the character without Shift was given */
+		const char *p;
+		if (u >= 'a' && u <= 'z')
+			return u - 'a' + 'A';
+		for (p = shifted; *p != 0; p += 2)
+			if (*p == u)
+				return p[1];
+	}
+	return u;
+}
+
+/* exported interface documented in webos.h */
+int webos_key_char(int code)
+{
+	extern SDL_keysym nsfb_webos_key;
+	return key_char(&nsfb_webos_key, code);
+}
+
+/* exported interface documented in webos.h */
+int webos_waiting_keys(char *buf, int max)
+{
+	extern int nsfb_webos_peek_keys(int *code, SDL_keysym *key, int max);
+	SDL_keysym key[64];
+	int code[64], i, n, len = 0;
+
+	n = nsfb_webos_peek_keys(code, key, 64);
+	for (i = 0; i < n && len < max; i++) {
+		int c, m = key_mods(key[i].mod);
+
+		if (code[i] == NSFB_KEY_LSHIFT || code[i] == NSFB_KEY_RSHIFT)
+			continue;
+		c = key_char(&key[i], code[i]);
+		/* anything else (Enter, an arrow, Ctrl) ends the text */
+		if ((m & (FBTK_MOD_LCTRL | FBTK_MOD_RCTRL)) ||
+		    !(c == 8 || (c >= 32 && c < 127)))
+			break;
+		buf[len++] = c;
+	}
+	return len;
 }

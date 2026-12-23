@@ -8,6 +8,8 @@
 - **Real shadow DOM:** sites built from web components (Reddit, principal.com) now keep their formatting. Shadow trees, slots, `:host`, `::slotted()`, `::part()`, `adoptedStyleSheets`, `<template shadowrootmode>` and `slotchange` work; `exportparts` and `:host-context()` are only partly supported.
 
 ### Fixes
+- **`-`, `=` and `0` can be typed into web pages.** They only worked as zoom shortcuts, so passwords and addresses with them came out wrong. `%`, `^` and Shift with a number key are right too.
+- **Typing shows at once** while a page's scripts are busy (2-3 seconds late on Amazon's sign-in), and capitals typed then stay capitals.
 - **A crash when leaving a page** built with `async` functions, as most big sites are now (seen on Reddit). The JavaScript engine freed values that were still in use.
 - **The crash after entering your email at Amazon's sign-in:** a CSS variable with the value `revert` brought RadSurf down, on any site.
 - **Two more crashes:** when a script looked at the page while a group of elements was being inserted, and when a page with shadow trees was closed.

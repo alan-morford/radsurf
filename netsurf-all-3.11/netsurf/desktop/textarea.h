@@ -371,6 +371,24 @@ void textarea_set_layout(
  */
 void textarea_report_caret(struct textarea *ta);
 
+/**
+ * Show keys that were typed but cannot be handled yet (a script is running),
+ * as the text will be once they are.  Nothing but the look changes.
+ *
+ * \param ta	Text area
+ * \param keys	The characters typed so far, '\b' for a backspace
+ * \param len	How many
+ * \param x	Updated to where the caret goes, relative to the text area
+ * \param y	Likewise
+ * \param height	Updated to the caret's height
+ * \return false if they cannot be shown
+ */
+bool textarea_preview(struct textarea *ta, const char *keys, int len,
+		int *x, int *y, int *height);
+
+/** Stop showing a preview, if there is one. */
+void textarea_preview_clear(void);
+
 
 /**
  * Scroll a textarea by an amount.

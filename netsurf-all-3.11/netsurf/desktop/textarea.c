@@ -153,7 +153,14 @@ struct textarea {
 	struct textarea_drag drag_info;	/**< Drag information */
 
 	struct textarea_undo undo; /**< Undo/redo information */
+
+	char *preview;		/**< Caret's line as it will be once the keys
+				 *   waiting are handled, or NULL */
+	int preview_x;		/**< Where its caret is, from its start */
 };
+
+/** the textarea showing a preview, if any (one at most) */
+static struct textarea *textarea_previewing = NULL;
 
 
 
@@ -1882,7 +1889,7 @@ struct textarea *textarea_create(const textarea_flags flags,
 		return NULL;
 	}
 
-	ret = malloc(sizeof(struct textarea));
+	ret = calloc(1, sizeof(struct textarea));
 	if (ret == NULL) {
 		NSLOG(netsurf, INFO, "malloc failed");
 		return NULL;
@@ -2003,6 +2010,10 @@ unsigned int textarea_get_flags(struct textarea *ta)
 
 void textarea_destroy(struct textarea *ta)
 {
+	if (textarea_previewing == ta)
+		textarea_previewing = NULL;
+	free(ta->preview);
+
 	if (ta->bar_x)
 		scrollbar_destroy(ta->bar_x);
 	if (ta->bar_y)
@@ -2181,6 +2192,8 @@ bool textarea_set_caret(struct textarea *ta, int caret)
 }
 
 
+static int textarea_preview_scroll(const struct textarea *ta);
+
 /* exported interface, documented in textarea.h */
 void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 		const struct rect *clip, const struct redraw_context *ctx)
@@ -2318,7 +2331,8 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 	plot_style_fill_bg.fill_colour = ta->sel_fstyle.background;
 
 	/* placeholder: its colour faded toward the background */
-	if (ta->placeholder != NULL && ta->text.len <= 1 &&
+	if (ta->placeholder != NULL && (ta->preview != NULL ?
+			ta->preview[0] == '\0' : ta->text.len <= 1) &&
 			ta->placeholder_pct > 0) {
 		int pct = ta->placeholder_pct;
 		colour fg = ta->placeholder_fg;
@@ -2343,6 +2357,23 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 	for (line = line0;
 	     (line <= line1) &&	(y + line * ta->line_height <= r.y1 + ta->scroll_y);
 	     line++) {
+		if (ta->preview != NULL && line == ta->caret_pos.line) {
+			/* typed, but not handled yet */
+			fstyle = ta->fstyle;
+			fstyle.size = fsize;
+			line_y = line * ta->line_height - ta->scroll_y;
+			if (scale != 1.0)
+				line_y *= scale;
+			ctx->plot->clip(ctx, &r);
+			ctx->plot->text(ctx, &fstyle,
+				x + ta->border_width + ta->pad_left -
+					textarea_preview_scroll(ta),
+				y + line_y + text_y_offset_baseline,
+				ta->preview, strlen(ta->preview));
+			b_pos += ta->lines[line].b_length;
+			continue;
+		}
+
 		if (ta->lines[line].b_length == 0) {
 			b_pos++;
 			continue;
@@ -3347,6 +3378,108 @@ bool textarea_clear_selection(struct textarea *ta)
 		ta->callback(ta->data, &msg);
 	}
 
+	return true;
+}
+
+
+/** have all of a textarea redrawn */
+static void textarea_redraw_all(struct textarea *ta)
+{
+	struct textarea_msg msg;
+
+	msg.ta = ta;
+	msg.type = TEXTAREA_MSG_REDRAW_REQUEST;
+	msg.data.redraw.x0 = 0;
+	msg.data.redraw.y0 = 0;
+	msg.data.redraw.x1 = ta->vis_width;
+	msg.data.redraw.y1 = ta->vis_height;
+	ta->callback(ta->data, &msg);
+}
+
+
+/** how far a preview is scrolled so that its caret shows */
+static int textarea_preview_scroll(const struct textarea *ta)
+{
+	int room = ta->vis_width - 2 * ta->border_width -
+			ta->pad_left - ta->pad_right;
+
+	return ta->preview_x > ta->scroll_x + room ?
+			ta->preview_x - room : ta->scroll_x;
+}
+
+
+/* exported interface, documented in textarea.h */
+void textarea_preview_clear(void)
+{
+	struct textarea *ta = textarea_previewing;
+
+	if (ta == NULL)
+		return;
+	textarea_previewing = NULL;
+	free(ta->preview);
+	ta->preview = NULL;
+	textarea_redraw_all(ta);
+}
+
+
+/* exported interface, documented in textarea.h */
+bool textarea_preview(struct textarea *ta, const char *keys, int len,
+		int *x, int *y, int *height)
+{
+	const struct line_info *l;
+	const char *line;
+	char *out;
+	size_t n, tail, rep = 1;
+	int i;
+
+	if ((ta->flags & TEXTAREA_READONLY) || ta->lines == NULL ||
+	    ta->sel_start != -1 || ta->caret_pos.byte_off < 0 ||
+	    ta->caret_pos.line < 0 || ta->caret_pos.line >= ta->line_count)
+		return false;
+
+	if (ta->flags & TEXTAREA_PASSWORD)
+		rep = PASSWORD_REPLACEMENT_W;
+
+	l = &ta->lines[ta->caret_pos.line];
+	line = ta->show->data + l->b_start;
+	n = ta->caret_pos.byte_off;
+	tail = l->b_length > n ? l->b_length - n : 0;
+
+	out = malloc(n + len * rep + tail + 1);
+	if (out == NULL)
+		return false;
+	memcpy(out, line, n);
+	for (i = 0; i < len; i++) {
+		if (keys[i] == '\b') {
+			if (n > 0)
+				n = utf8_prev(out, n);
+		} else if (ta->flags & TEXTAREA_PASSWORD) {
+			memcpy(out + n, PASSWORD_REPLACEMENT, rep);
+			n += rep;
+		} else {
+			out[n++] = keys[i];
+		}
+	}
+	memcpy(out + n, line + ta->caret_pos.byte_off, tail);
+	out[n + tail] = '\0';
+
+	if (textarea_previewing != ta)
+		textarea_preview_clear();
+	if (ta->preview == NULL || strcmp(ta->preview, out) != 0) {
+		free(ta->preview);
+		ta->preview = out;
+		textarea_previewing = ta;
+		ta->preview_x = 0;
+		guit->layout->width(&ta->fstyle, out, n, &ta->preview_x);
+		textarea_redraw_all(ta);
+	} else {
+		free(out);
+	}
+
+	*x = ta->border_width + ta->pad_left + ta->preview_x -
+			textarea_preview_scroll(ta);
+	*y = ta->caret_y - ta->scroll_y;
+	*height = ta->line_height;
 	return true;
 }
 

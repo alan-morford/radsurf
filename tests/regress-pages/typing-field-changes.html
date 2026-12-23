@@ -1,0 +1,4 @@
+<!doctype html><meta name=viewport content="width=device-width"><div id=d><input id=a style="width:300px;font-size:20px"></div><input id=b style="width:300px;font-size:20px">
+<script>var n=0,H=d.innerHTML;function spin(ms){var t=Date.now()+ms;while(Date.now()<t);}
+var acts=[function(){d.innerHTML=''},function(){document.getElementById("a").style.display='none';d.offsetHeight},function(){document.getElementById("a").value='set';d.offsetHeight},function(){b.focus();d.offsetHeight},function(){d.innerHTML=H;d.offsetHeight},function(){document.getElementById("a").type='password';d.offsetHeight},function(){document.body.style.fontSize='30px';d.offsetHeight}];
+function go(k){d.innerHTML=H;b.value='';setTimeout(function(){spin(1200);acts[k]();spin(700);console.log('T act '+k+' done');setTimeout(function(){console.log('T act '+k+' after a='+(document.getElementById("a")?document.getElementById("a").value:'gone')+' b='+b.value)},900)},900)}</script>

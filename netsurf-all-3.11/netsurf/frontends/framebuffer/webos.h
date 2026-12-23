@@ -162,10 +162,17 @@ void webos_gui_reload_start(void);
 /** write the Home page's most visited pages (topsites.js) */
 void webos_write_top_sites(void);
 
-/** the Shift / Ctrl keys held now, as fbtk_modifier_type bits: widgets
- * track them from their own key events, which miss a release when the
- * focus moves while a key is held */
+/** the Shift / Ctrl keys held when the key being handled was pressed, as
+ * fbtk_modifier_type bits: widgets track them from their own key events,
+ * which miss a release when the focus moves while a key is held */
 int webos_key_mods(void);
+
+/** the character the key being handled types, or -1; code is its nsfb code */
+int webos_key_char(int code);
+
+/** the text typed that waits to be handled ('\b' for a backspace), left
+ * queued; returns its length */
+int webos_waiting_keys(char *buf, int max);
 
 struct hlcache_handle;
 /** keep the site's favicon for the Home page (page: the page's url) */

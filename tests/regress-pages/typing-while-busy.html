@@ -1,0 +1,6 @@
+<!doctype html><meta name=viewport content="width=device-width"><body style="font:20px sans-serif">
+<p><input id=a style="width:300px;font-size:20px" placeholder="Name"> <input id=p type=password style="width:300px;font-size:20px"> <input id=s style="width:80px;font-size:20px">
+<p><textarea id=t rows=3 cols=40 style="font-size:20px">one
+two</textarea><p id=o>-</p>
+<script>function busy(ms,n){setTimeout(function(){var t=Date.now()+ms,x=0;while(Date.now()<t)x++;console.log('T busy over '+['a','p','s','t'].map(function(i){return i+'='+document.getElementById(i).value}).join('|'));},50)}
+document.onkeydown=function(e){o.textContent+=e.key}</script>

@@ -202,6 +202,8 @@ static void box_textarea_callback(void *data, struct textarea_msg *msg)
 			 * be redrawn after layout anyway. */
 			break;
 		}
+		if (box == NULL)
+			break;	/* not laid out now */
 
 		box_coords(box, &x, &y);
 

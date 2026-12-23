@@ -719,6 +719,52 @@ int nsfb_webos_peek(SDL_Event *ev)
 }
 #endif
 
+#ifdef __webos__
+/* the key last read, with the modifiers held when it was pressed (not now:
+ * it may have waited in the queue for a busy page) */
+SDL_keysym nsfb_webos_key;
+
+static enum nsfb_key_code_e webos_key_code(const SDL_keysym *ks)
+{
+    enum nsfb_key_code_e code = sdl_key_map(ks);
+
+    /* on screen keyboard characters without their own keysym */
+    if (code == NSFB_KEY_UNKNOWN && ks->unicode >= 32 && ks->unicode < 127)
+        code = ks->unicode;
+    return code;
+}
+
+/* show what was drawn now, without reading an event */
+void nsfb_webos_flush(nsfb_t *nsfb);
+void nsfb_webos_flush(nsfb_t *nsfb)
+{
+    webos_flush(nsfb);
+}
+
+/* the keys pressed that wait in the queue, up to the next touch: their
+ * codes and what SDL says of them.  They stay queued. */
+int nsfb_webos_peek_keys(int *code, SDL_keysym *key, int max);
+int nsfb_webos_peek_keys(int *code, SDL_keysym *key, int max)
+{
+    static SDL_Event ev[128];
+    int i, n, got = 0;
+
+    if (webos_have_pending)
+        return 0;
+    SDL_PumpEvents();
+    n = SDL_PeepEvents(ev, 128, SDL_PEEKEVENT, SDL_ALLEVENTS);
+    for (i = 0; i < n && got < max; i++) {
+        if (ev[i].type == SDL_MOUSEBUTTONDOWN)
+            break;
+        if (ev[i].type != SDL_KEYDOWN)
+            continue;
+        code[got] = webos_key_code(&ev[i].key.keysym);
+        key[got++] = ev[i].key.keysym;
+    }
+    return got;
+}
+#endif
+
 static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
 {
     int got_event;
@@ -870,14 +916,11 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
     switch (sdlevent.type) {
     case SDL_KEYDOWN:
 	event->type = NSFB_EVENT_KEY_DOWN;
-	event->value.keycode = sdl_key_map(&sdlevent.key.keysym);
 #ifdef __webos__
-	/* on screen keyboard characters without their own keysym */
-	if (event->value.keycode == NSFB_KEY_UNKNOWN &&
-	    sdlevent.key.keysym.unicode >= 32 &&
-	    sdlevent.key.keysym.unicode < 127) {
-	    event->value.keycode = sdlevent.key.keysym.unicode;
-	}
+	event->value.keycode = webos_key_code(&sdlevent.key.keysym);
+	nsfb_webos_key = sdlevent.key.keysym;
+#else
+	event->value.keycode = sdl_key_map(&sdlevent.key.keysym);
 #endif
 	break;
 

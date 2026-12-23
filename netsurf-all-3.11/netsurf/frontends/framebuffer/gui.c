@@ -1165,6 +1165,9 @@ static void webos_touch2_event(void);
 /* scripts run from the scheduler: input may be handled in their interrupt
  * checks (see webos_script_input) */
 static bool in_schedule_run = false;
+
+/* how many typed keys show in a text control ahead of being handled */
+static int type_ahead = 0;
 #endif
 
 static void framebuffer_run(void)
@@ -1186,6 +1189,16 @@ static void framebuffer_run(void)
 		timeout = schedule_run();
 #ifdef __webos__
 		in_schedule_run = false;
+		/* the keys shown early are handled now */
+		if (type_ahead > 0) {
+			extern bool browser_window_webos_type_ahead(
+					struct browser_window *bw,
+					const char *keys, int len);
+			type_ahead = 0;
+			if (window_list != NULL)
+				browser_window_webos_type_ahead(
+						window_list->bw, NULL, 0);
+		}
 #endif
 #ifdef __webos__
 		nsfb_webos_stage = "fbtk_event";
@@ -1637,8 +1650,24 @@ static void webos_script_input(void)
 		}
 	}
 	schedule_run_script_safe();
-	if (fbtk_get_redraw_pending(fbtk))
+	/* keys wait for the script, but what they type shows at once */
+	{
+		extern bool browser_window_webos_type_ahead(
+				struct browser_window *bw,
+				const char *keys, int len);
+		char keys[64];
+
+		n = webos_waiting_keys(keys, sizeof keys);
+		if (n > 0 && n != type_ahead &&
+		    browser_window_webos_type_ahead(window_list->bw, keys, n))
+			type_ahead = n;
+		memset(keys, 0, sizeof keys);
+	}
+	if (fbtk_get_redraw_pending(fbtk)) {
+		extern void nsfb_webos_flush(nsfb_t *nsfb);
 		fbtk_redraw(fbtk);
+		nsfb_webos_flush(fbtk_get_nsfb(fbtk));
+	}
 	in_script_input = false;
 	busy = false;
 }
@@ -3041,27 +3070,6 @@ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 				widget_scroll_y(gw, 100, false);
 			break;
 
-		case NSFB_KEY_MINUS:
-			if (modifier & FBTK_MOD_RCTRL ||
-					modifier & FBTK_MOD_LCTRL) {
-				browser_window_set_scale(gw->bw, -0.1, false);
-			}
-			break;
-
-		case NSFB_KEY_EQUALS: /* PLUS */
-			if (modifier & FBTK_MOD_RCTRL ||
-					modifier & FBTK_MOD_LCTRL) {
-				browser_window_set_scale(gw->bw, 0.1, false);
-			}
-			break;
-
-		case NSFB_KEY_0:
-			if (modifier & FBTK_MOD_RCTRL ||
-					modifier & FBTK_MOD_LCTRL) {
-				browser_window_set_scale(gw->bw, 1.0, true);
-			}
-			break;
-
 		case NSFB_KEY_RSHIFT:
 			modifier |= FBTK_MOD_RSHIFT;
 			break;
@@ -3077,6 +3085,23 @@ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		case NSFB_KEY_LCTRL:
 			modifier |= FBTK_MOD_LCTRL;
 			break;
+
+		case NSFB_KEY_MINUS:
+		case NSFB_KEY_EQUALS: /* PLUS */
+		case NSFB_KEY_0:
+			if (modifier & FBTK_MOD_RCTRL ||
+					modifier & FBTK_MOD_LCTRL) {
+				/* zoom with CTRL held */
+				int code = cbi->event->value.keycode;
+				browser_window_set_scale(gw->bw,
+						code == NSFB_KEY_0 ? 1.0 :
+						code == NSFB_KEY_MINUS ?
+							-0.1 : 0.1,
+						code == NSFB_KEY_0);
+				break;
+			}
+			/* typed without it: a character like any other */
+			/* Fall through */
 
 		case NSFB_KEY_y:
 		case NSFB_KEY_z:
@@ -3107,8 +3132,12 @@ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 			/* Fall through */
 
 		default:
+#ifdef __webos__
+			ucs4 = webos_key_char(cbi->event->value.keycode);
+#else
 			ucs4 = fbtk_keycode_to_ucs4(cbi->event->value.keycode,
 						    modifier);
+#endif
 			if (ucs4 != -1 &&
 			    !browser_window_key_press(gw->bw, ucs4)) {
 #ifdef __webos__

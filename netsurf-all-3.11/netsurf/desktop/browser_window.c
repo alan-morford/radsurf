@@ -4948,6 +4948,32 @@ nserror browser_window_show_certificates(struct browser_window *bw)
 
 #ifdef __webos__
 /* DEBUG: the window tree's contents and their load state */
+/* show text typed while a script runs in the focused control; keys NULL:
+ * they are about to be handled */
+bool browser_window_webos_type_ahead(struct browser_window *bw,
+		const char *keys, int len);
+bool browser_window_webos_type_ahead(struct browser_window *bw,
+		const char *keys, int len)
+{
+	extern bool html_webos_type_ahead(struct content *, const char *, int);
+	extern void html_webos_caret_restore(struct content *);
+	extern void textarea_preview_clear(void);
+	struct hlcache_handle *h;
+
+	if (bw->focus != NULL)
+		bw = bw->focus;
+	h = bw->current_content;
+	if (keys == NULL)
+		textarea_preview_clear();
+	if (h == NULL || content_get_type(h) != CONTENT_HTML)
+		return false;
+	if (keys == NULL) {
+		html_webos_caret_restore(hlcache_handle_get_content(h));
+		return true;
+	}
+	return html_webos_type_ahead(hlcache_handle_get_content(h), keys, len);
+}
+
 void html_webos_debug_content(FILE *f, struct content *cc);
 void browser_window_debug_state(FILE *f, struct browser_window *bw, int depth);
 void browser_window_debug_state(FILE *f, struct browser_window *bw, int depth)
