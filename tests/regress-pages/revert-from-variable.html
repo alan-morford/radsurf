@@ -1,0 +1,4 @@
+<!DOCTYPE html><style>:root{--r:revert}p{color:red;margin:var(--r);color:var(--r)}b{font-weight:var(--none,revert)}#x::before{content:"q";display:var(--r)}</style>
+<p id=a>hello</p><b id=b>bold</b><div id=x>x</div><div style="--q:revert"><h1 id=c style="font-size:var(--q)">h</h1></div>
+<div id=e style="display:revert;color:red">inline</div><p id=f class=late>late</p><script>document.styleSheets[0].insertRule('.late{margin:revert;font-weight:900}',0)</script>
+<x-h id=h></x-h><script>h.attachShadow({mode:'open'}).innerHTML='<style>:host{--z:revert}i{font-style:var(--z);color:green}</style><i>s</i>'</script>

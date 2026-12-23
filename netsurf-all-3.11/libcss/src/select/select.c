@@ -1291,6 +1291,42 @@ failed:
 	return error;
 }
 
+/** keep the styles as they are after an origin's rules, for revert */
+static css_error css__select_keep_origin(css_select_state *state,
+		css_origin origin)
+{
+	css_error error;
+	uint32_t j;
+
+	for (j = 0; j < CSS_PSEUDO_ELEMENT_COUNT; j++) {
+		if (state->results->styles[j] == NULL)
+			continue;
+		error = css__computed_style_clone(state->results->styles[j],
+				&state->revert[origin].style[j]);
+		if (error != CSS_OK)
+			return error;
+	}
+	memcpy(state->revert[origin].props, state->props,
+			sizeof(state->props));
+	return CSS_OK;
+}
+
+/** does any property have the value revert? */
+static bool css__select_has_revert(const css_select_state *state)
+{
+	uint32_t i, j;
+
+	for (j = 0; j < CSS_PSEUDO_ELEMENT_COUNT; j++) {
+		if (state->results->styles[j] == NULL)
+			continue;
+		for (i = 0; i < CSS_N_PROPERTIES; i++)
+			if (state->props[i][j].explicit_default ==
+					FLAG_VALUE_REVERT)
+				return true;
+	}
+	return false;
+}
+
 static css_error css__select_revert_property_to_origin(
 		css_select_state *select_state,
 		prop_state *prop_state,
@@ -1525,7 +1561,7 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 	css_hint *hints = NULL;
 	void *parent = NULL;
 	struct css_node_data *share;
-	bool inner_scopes = false;
+	bool inner_scopes = false, again = false;
 
 	if (ctx == NULL || node == NULL || result == NULL || handler == NULL ||
 	    handler->handler_version != CSS_SELECT_HANDLER_VERSION_1)
@@ -1646,29 +1682,19 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 	for (i = 0; i < ctx->n_sheets; i++) {
 		const css_select_sheet s = ctx->sheets[i];
 
+		if (state.revert != NULL && s.origin != origin) {
+			error = css__select_keep_origin(&state, origin);
+			if (error != CSS_OK)
+				goto cleanup;
+			origin = s.origin;
+		}
+
 		/* inner shadow trees' rules: below the author's here */
 		if (inner_scopes && s.origin == CSS_ORIGIN_AUTHOR) {
 			error = select_from_inner_scopes(ctx, &state);
 			if (error != CSS_OK)
 				goto cleanup;
 			inner_scopes = false;
-		}
-
-		if (state.revert != NULL && s.origin != origin) {
-			for (j = 0; j < CSS_PSEUDO_ELEMENT_COUNT; j++) {
-				if (state.results->styles[j] == NULL) {
-					continue;
-				}
-				error = css__computed_style_clone(
-						state.results->styles[j],
-						&state.revert[origin].style[j]);
-				if (error != CSS_OK) {
-					goto cleanup;
-				}
-				memcpy(state.revert[origin].props,
-				       state.props, sizeof(state.props));
-			}
-			origin = s.origin;
 		}
 
 		if (mq__list_match(s.media, unit_ctx, media, &ctx->str) &&
@@ -1678,6 +1704,13 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 			if (error != CSS_OK)
 				goto cleanup;
 		}
+	}
+
+	/* (no author sheet: revert may come from what follows) */
+	if (state.revert != NULL && origin != CSS_ORIGIN_AUTHOR) {
+		error = css__select_keep_origin(&state, origin);
+		if (error != CSS_OK)
+			goto cleanup;
 	}
 
 	if (inner_scopes) {
@@ -1722,6 +1755,15 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 		error = css__vars_apply(&state, ps);
 		if (error != CSS_OK)
 			goto cleanup;
+	}
+
+	/* A sheet says so when it uses revert, but one can also come from a
+	 * variable's value or a rule added later.  The styles to go back to
+	 * were not kept then: start over, keeping them from now on. */
+	if (state.revert == NULL && css__select_has_revert(&state)) {
+		ctx->uses_revert = true;
+		again = true;
+		goto cleanup;
 	}
 
 	if (css__cq_in_select)
@@ -1850,6 +1892,10 @@ complete:
 
 cleanup:
 	css_select__finalise_selection_state(&state);
+
+	if (again)	/* once: uses_revert is set now */
+		return css_select_style(ctx, node, unit_ctx, media,
+				inline_style, handler, pw, result);
 
 	return error;
 }

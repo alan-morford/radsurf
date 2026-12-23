@@ -8,7 +8,8 @@
 - **Real shadow DOM:** sites built from web components (Reddit, principal.com) now keep their formatting. Shadow trees, slots, `:host`, `::slotted()`, `::part()`, `adoptedStyleSheets`, `<template shadowrootmode>` and `slotchange` work; `exportparts` and `:host-context()` are only partly supported.
 
 ### Fixes
-- **A crash when leaving a page** built with `async` functions, as most big sites are now (seen on Reddit; probably also Amazon's sign-in). The JavaScript engine freed values that were still in use.
+- **A crash when leaving a page** built with `async` functions, as most big sites are now (seen on Reddit). The JavaScript engine freed values that were still in use.
+- **The crash after entering your email at Amazon's sign-in:** a CSS variable with the value `revert` brought RadSurf down, on any site.
 - **Two more crashes:** when a script looked at the page while a group of elements was being inserted, and when a page with shadow trees was closed.
 - **Pop-ups and dialogs** (`position: fixed`) are centred on the screen instead of the whole page, and are drawn above the dark layer behind them (Reddit's log-in box).
 - **Menus and accordions that slide open** work: `scrollHeight` of a closed box was 0 (principal.com).
