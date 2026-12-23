@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### New
-- **Saved passwords:** after a login RadSurf offers to save the password; tapping the login box later offers to fill it in. webOS's Key Manager keeps them encrypted, for RadSurf only. They are offered only on the exact same site, over https, never inside frames, and only when you tap. Preferences has a list to look at and delete them, and a switch to stop the offers.
+- **Saved passwords:** after a login RadSurf offers to save the password; tapping the login box later offers to fill it in. webOS's Key Manager keeps them encrypted, for RadSurf only. They are offered only on the exact same site, over https, never inside frames, and only when you tap. Preferences has a list to look at and delete them, and a switch to stop the offers. The saved user name is also offered on sites that ask for it on a page of its own (Amazon).
 - **Cookies and sites' stored data moved** from the USB drive, where any computer could read them, to RadSurf's own encrypted folder. You stay signed in.
 - **Real shadow DOM:** sites built from web components (Reddit, principal.com) now keep their formatting. Shadow trees, slots, `:host`, `::slotted()`, `::part()`, `adoptedStyleSheets`, `<template shadowrootmode>` and `slotchange` work; `exportparts` and `:host-context()` are only partly supported.
 

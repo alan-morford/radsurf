@@ -176,6 +176,8 @@ static void login_find(html_content *html, const void *form,
 {
 	struct form *f;
 	struct form_control *c, *text = NULL, *named = NULL, *hidden = NULL;
+	struct form_control *passkey = NULL;
+	bool later = false;
 
 	memset(l, 0, sizeof *l);
 	for (f = html->forms; f != NULL; f = f->prev) {
@@ -188,6 +190,8 @@ static void login_find(html_content *html, const void *form,
 			    login_form_of(c) != form)
 				continue;
 			if (c->type == GADGET_HIDDEN || !login_visible(c)) {
+				if (c->type == GADGET_PASSWORD)
+					later = true;
 				/* the name given a page earlier is often
 				 * passed on out of sight */
 				if (hidden == NULL && login_has_text(c) &&
@@ -209,6 +213,8 @@ static void login_find(html_content *html, const void *form,
 			} else {
 				if (login_autocomplete(c, "username", false))
 					named = c;
+				if (login_autocomplete(c, "webauthn", false))
+					passkey = c;
 				if (l->npass == 0)
 					text = c;
 			}
@@ -216,8 +222,11 @@ static void login_find(html_content *html, const void *form,
 	}
 	if (l->npass > 1)
 		l->new_pass = true;
-	/* without a password only a field marked as a user name counts */
-	l->user = named != NULL ? named : l->npass > 0 ? text : NULL;
+	/* without a password to see, a field counts that is marked as a user
+	 * name, that takes passkeys, or whose form has the password out of
+	 * sight (pages that ask for the name first) */
+	l->user = named != NULL ? named : l->npass > 0 ? text :
+			passkey != NULL ? passkey : later ? text : NULL;
 	if (l->user == NULL && l->npass > 0)
 		l->user = hidden;
 }
