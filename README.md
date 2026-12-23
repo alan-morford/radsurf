@@ -2,11 +2,36 @@
 
 A fast, light web browser for the **HP TouchPad** (webOS 3.0.5 and webOS Community Edition 3.x), built on the [NetSurf](https://www.netsurf-browser.org/) 3.11 engine with a modern JavaScript engine ([QuickJS-ng](https://github.com/quickjs-ng/quickjs)).
 
-**Status: 0.3.1 alpha.** See [CHANGELOG.md](CHANGELOG.md) for what's new. It is usable for everyday browsing and stable in testing, but expect rough edges on some sites. Please report pages that break: use **Report** in the app menu, or open an issue here.
+**Status: 0.4.0 alpha.** See [CHANGELOG.md](CHANGELOG.md) for what's new. It is usable for everyday browsing and stable in testing, but expect rough edges on some sites. Please report pages that break: use **Report** in the app menu, or open an issue here.
 
 ## Why
 
 The TouchPad's built-in browser is from 2011 and can no longer open much of the web. The newer WebKit-based browsers for webOS are heavy on its 1 GB of RAM. RadSurf aims to be compatible with the modern web while staying fast, light and stable.
+
+## Screenshots
+
+Taken on an HP TouchPad.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/home.png" alt="Home"><br><b>Home:</b> your most visited sites, or a page you choose</td>
+<td width="50%"><img src="docs/screenshots/find-in-page.png" alt="Find in Page"><br><b>Find in Page:</b> every match marked, with next and previous</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/reader-view.png" alt="Reader View"><br><b>Reader View:</b> the article text alone</td>
+<td width="50%"><img src="docs/screenshots/private-card.png" alt="Private card"><br><b>Private card:</b> keeps no history, cookies or passwords</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/select-text.png" alt="Select and copy"><br><b>Select and copy:</b> tap and hold a word, drag the arrows</td>
+<td width="50%"><img src="docs/screenshots/link-menu.png" alt="Tap and hold a link"><br><b>Tap and hold a link:</b> open in a new card, share, copy or bookmark</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/upload.png" alt="Upload files"><br><b>Upload files:</b> photos, documents, videos and music</td>
+<td width="50%"><img src="docs/screenshots/preferences.png" alt="Preferences"><br><b>Preferences:</b> search engine, home page, ad blocking and more</td>
+</tr>
+</table>
+
+<sub>Article shown: <a href="https://en.wikipedia.org/wiki/HP_TouchPad">HP TouchPad</a> on Wikipedia, CC BY-SA 4.0.</sub>
 
 ## Features and highlights
 
@@ -20,7 +45,7 @@ The TouchPad's built-in browser is from 2011 and can no longer open much of the 
 
 ### Browsing and touch
 - Drag to scroll, flick for momentum, and stock-style scroll indicators.
-- Pinch to zoom with re-layout, so text reflows at the new size.
+- Pinch to zoom. Each page starts at its normal size, and Back returns to the zoom you left a page at.
 - Tap and hold a word to select it, then drag the arrows at either end to change the selection; a **Copy** button appears when you let go.
 - Tap a CSS rollover (hover) menu to open it.
 - Tap and hold a link to **Open In New Card**, **Share Link** or **Copy URL**.
@@ -98,10 +123,10 @@ The TouchPad's built-in browser is from 2011 and can no longer open much of the 
 
 ## Install
 
-1. Download `com.radsurf.browser_0.3.1_all.ipk` from [Releases](https://github.com/alan-morford/radsurf/releases).
+1. Download `com.radsurf.browser_0.4.0_all.ipk` from [Releases](https://github.com/alan-morford/radsurf/releases).
 2. Install it with Preware, WebOS Quick Install, or from a shell on the device:
 
-       luna-send -n 1 palm://com.palm.appinstaller/installNoVerify '{"subscribe":true,"target":"/media/internal/com.radsurf.browser_0.3.1_all.ipk"}'
+       luna-send -n 1 palm://com.palm.appinstaller/installNoVerify '{"subscribe":true,"target":"/media/internal/com.radsurf.browser_0.4.0_all.ipk"}'
 
 RadSurf installs as its own app. It does not replace the stock browser or earlier NetSurf test builds.
 
