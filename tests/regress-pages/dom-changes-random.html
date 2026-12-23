@@ -1,0 +1,18 @@
+<!DOCTYPE html><meta charset=utf-8><style>:root{--r:revert}.a{margin:var(--r)}.b::before{content:"x" attr(id);display:var(--r)}.c{font-family:"Foo",Arial;cursor:var(--r)}.d{counter-reset:k 2;content:var(--r)}</style>
+<div id=root></div><script>
+var s=7;function R(n){s=(s*1103515245+12345)&0x7fffffff;return (s>>8)%n}
+var T=['div','p','span','ul','li','a','button','img','input','table','slot','form','details','select'];var pool=[];var root=document.getElementById('root');
+function mk(){var e=document.createElement(T[R(T.length)]);e.className='abcd'.charAt(R(4));e.id='i'+R(50);if(R(3)==0)e.textContent='t'+R(9);if(R(12)==0&&/DIV|P|SPAN/.test(e.tagName))try{e.attachShadow({mode:'open'}).innerHTML='<style>:host{--r:revert}</style><b>s<slot></slot></b>'}catch(x){}return e}
+function any(){var l=root.querySelectorAll('*');return l.length?l[R(l.length)]:root}
+var obs=new MutationObserver(function(m){if(R(3)==0&&m[0].addedNodes[0]&&m[0].addedNodes[0].parentNode&&R(2))m[0].addedNodes[0].remove()});obs.observe(root,{childList:true,subtree:true});
+function step(){try{switch(R(14)){
+case 0:case 1:any().appendChild(mk());break;case 2:var a=any();if(a.parentNode)a.parentNode.insertBefore(mk(),a);break;
+case 3:var f=document.createDocumentFragment();for(var i=0;i<R(5);i++)f.appendChild(mk());any().appendChild(f);break;
+case 4:var a=any();if(a!=root)a.remove();break;case 5:var a=any(),b=any();if(a!=root&&!a.contains(b))b.appendChild(a);break;
+case 6:var a=any();if(a!=root)a.parentNode.replaceChild(mk(),a);break;case 7:var a=any();if(a!=root){var f=document.createDocumentFragment();if(R(2)){f.appendChild(mk());f.appendChild(mk())}a.parentNode.replaceChild(f,a)}break;
+case 8:var a=any();if(a!=root||R(9)==0)a.innerHTML='<p class=a>q<b id=i3>w</b></p><span class=b>e</span>';break;case 9:var c=any().cloneNode(true);any().appendChild(c);break;
+case 10:pool.push(any());if(pool.length>20)pool.shift().remove();break;case 11:if(pool.length)any().appendChild(pool[R(pool.length)]);break;
+case 12:any().normalize();break;case 13:any().className='abcd'.charAt(R(4));any().style.color='var(--r)'}}catch(e){}
+if(root.querySelectorAll('*').length>250)root.innerHTML=''}
+var n=0;(function go(){for(var i=0;i<120;i++)step();n++;if(n%10==0)console.log('T fz '+n+' els '+root.querySelectorAll('*').length);if(n<60)setTimeout(go,350);else console.log('T fz done')})();
+</script>

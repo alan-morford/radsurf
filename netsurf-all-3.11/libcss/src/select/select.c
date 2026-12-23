@@ -1137,6 +1137,8 @@ static void css_select__finalise_selection_state(
 	}
 
 	if (state->node_data != NULL) {
+		/* until css__set_node_data() this is the parent's filter */
+		state->node_data->bloom = NULL;
 		css__destroy_node_data(state->node_data);
 	}
 

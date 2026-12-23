@@ -1,0 +1,4 @@
+<!DOCTYPE html><meta charset=utf-8><title>revert from a variable, page rebuilt after</title>
+<style>:where(.p .b .t){font-weight:var(--w,revert);text-transform:var(--c,revert)}</style>
+<div class=p><span class=b><button class=t id=t>one <b>two</b></button></span><div id=d></div></div>
+<script>var n=0;(function g(){d.innerHTML='<span class=b><a class=t>'+(++n)+'</a></span>';if(n<30)setTimeout(g,300)})()</script>
