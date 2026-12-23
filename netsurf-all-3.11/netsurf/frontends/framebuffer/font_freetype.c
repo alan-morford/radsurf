@@ -584,6 +584,15 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
         FT_Error error;
         fb_faceid_t *fb_face; 
 
+	/* default ignorable characters show nothing: zero width space and
+	 * joiners, direction marks, soft hyphen, variation selectors */
+	if (ucs4 == 0xad || (ucs4 >= 0x200b && (ucs4 <= 0x200f ||
+			(ucs4 >= 0x202a && ucs4 <= 0x202e) ||
+			(ucs4 >= 0x2060 && ucs4 <= 0x206f) ||
+			(ucs4 >= 0xfe00 && ucs4 <= 0xfe0f) ||
+			ucs4 == 0xfeff)))
+		return NULL;
+
 	/* font-size: 0 shows nothing */
 	if (fstyle->size <= 0)
 		return NULL;

@@ -49,6 +49,7 @@
 
 #include "html/html.h"
 #include "html/private.h"
+#include "html/shadow.h"
 #include "html/object.h"
 #include "html/box.h"
 #include "html/box_manipulate.h"
@@ -2091,7 +2092,7 @@ static const css_computed_style *svg_parent_style(dom_node *n)
 	const css_computed_style *pst = NULL;
 	dom_node *par = NULL;
 	struct box *pb = NULL;
-	if (dom_node_get_parent_node(n, &par) == DOM_NO_ERR && par != NULL) {
+	if (html_flat_parent(n, &par) == DOM_NO_ERR && par != NULL) {
 		if (dom_node_get_user_data(par,
 				corestring_dom___ns_key_box_node_data,
 				(void *) &pb) == DOM_NO_ERR && pb != NULL &&
@@ -2199,7 +2200,7 @@ box_svg(dom_node *n,
 		const css_computed_style *pst = NULL;
 		dom_node *par = NULL;
 		struct box *pb = NULL;
-		if (dom_node_get_parent_node(n, &par) == DOM_NO_ERR &&
+		if (html_flat_parent(n, &par) == DOM_NO_ERR &&
 		    par != NULL) {
 			if (dom_node_get_user_data(par,
 				corestring_dom___ns_key_box_node_data,

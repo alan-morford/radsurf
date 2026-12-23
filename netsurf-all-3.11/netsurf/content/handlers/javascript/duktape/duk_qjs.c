@@ -77,7 +77,6 @@ struct dq_obj {			/* opaque of objects made by duk_push_object */
 	duk_context *thr;	/* thread objects */
 };
 
-/* DEBUG: on an engine abort, save the source being compiled */
 #include <signal.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -101,24 +100,6 @@ void duk_qjs_dump_compiling(void)
 		(void)!write(fd, dq_cur_src, dq_cur_len);
 		close(fd);
 	}
-}
-
-static void dq_abort_handler(int sig)
-{
-	int fd = open("/media/internal/.netsurf/abort-src.js",
-		      O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	if (fd >= 0) {
-		if (dq_cur_name) {
-			(void)!write(fd, "// ", 3);
-			(void)!write(fd, dq_cur_name, strlen(dq_cur_name));
-			(void)!write(fd, "\n", 1);
-		}
-		if (dq_cur_src)
-			(void)!write(fd, dq_cur_src, dq_cur_len);
-		close(fd);
-	}
-	signal(sig, SIG_DFL);
-	raise(sig);
 }
 
 struct dq_mod {
@@ -930,12 +911,8 @@ static JSValue dq_compile(JSContext *q, const char *src, size_t len,
 			return r;
 		}
 	}
-	/* what an engine assertion was compiling (dq_abort_handler) */
-	{
-		static int inst;
-		if (!inst) { inst = 1; signal(SIGABRT, dq_abort_handler); }
-		dq_cur_name = name; dq_cur_src = src; dq_cur_len = len;
-	}
+	/* what was compiled when it crashed (duk_qjs_dump_compiling) */
+	dq_cur_name = name; dq_cur_src = src; dq_cur_len = len;
 	r = JS_Eval(q, src, len, name, type | JS_EVAL_FLAG_COMPILE_ONLY);
 	dq_cur_name = NULL; dq_cur_src = NULL; dq_cur_len = 0;
 	clock_gettime(CLOCK_MONOTONIC, &t1);
@@ -947,6 +924,33 @@ static JSValue dq_compile(JSContext *q, const char *src, size_t len,
 	if (use && !JS_IsException(r))
 		dq_cache_write(q, r, name, src, len, hsh,
 			       dq_keep_source(src, len));
+	return r;
+}
+
+/* a global that is not defined: an element with that id or name?
+ * (window.__nsNamed in modern.js) */
+static JSValue dq_named_global(JSContext *q, JSAtom name)
+{
+	static bool busy;	/* not for names the search itself uses */
+	JSValue g, f, a, r = JS_UNDEFINED;
+
+	if (busy)
+		return r;
+	busy = true;
+	g = JS_GetGlobalObject(q);
+	f = JS_GetPropertyStr(q, g, "__nsNamed");
+	if (JS_IsFunction(q, f)) {
+		a = JS_AtomToString(q, name);
+		r = JS_Call(q, f, g, 1, &a);
+		JS_FreeValue(q, a);
+		if (JS_IsException(r)) {
+			JS_FreeValue(q, JS_GetException(q));
+			r = JS_UNDEFINED;
+		}
+	}
+	JS_FreeValue(q, f);
+	JS_FreeValue(q, g);
+	busy = false;
 	return r;
 }
 
@@ -1450,6 +1454,7 @@ duk_context *duk_qjs_create_heap(duk_alloc_function a, duk_realloc_function r,
 	JS_SetInterruptHandler(h->rt, dq_interrupt, h);
 	JS_SetModuleLoaderFunc(h->rt, dq_mod_normalize, dq_mod_load, h);
 	JS_NetSurfSetDynImport(dq_dynimport);
+	JS_NetSurfSetNamedGlobal(dq_named_global);
 	JS_SetHostPromiseRejectionTracker(h->rt, dq_rej_tracker, h);
 	h->q = JS_NewContext(h->rt);
 	if (h->q == NULL) {
@@ -1711,11 +1716,7 @@ duk_int_t duk_qjs_pcompile(duk_context *ctx, duk_uint_t flags,
 	fname = strndup(fn ? fn : "?", fl);
 	if (src_on_stack)
 		src = duk_safe_to_lstring(ctx, -2, &len);
-	{
-		static int inst;
-		if (!inst) { inst = 1; signal(SIGABRT, dq_abort_handler); }
-		dq_cur_name = fname; dq_cur_src = src; dq_cur_len = len;
-	}
+	dq_cur_name = fname; dq_cur_src = src; dq_cur_len = len;
 
 	if (flags & DUK_COMPILE_FUNCTION) {
 		/* function expression */

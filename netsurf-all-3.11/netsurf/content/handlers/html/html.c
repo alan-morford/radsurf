@@ -59,6 +59,7 @@
 
 #include "html/html.h"
 #include "html/private.h"
+#include "html/shadow.h"
 #include "html/html_cq.h"
 #include "desktop/browser_private.h"
 #include "html/site_js.h"
@@ -1454,6 +1455,8 @@ html_begin_conversion(html_content *htmlc)
 
 	/* Conversion begins proper at this point */
 	htmlc->conversion_begun = true;
+
+	html_shadow_templates(htmlc);
 
 	/* complete script execution, including deferred scripts */
 	if (htmlc->jsthread != NULL)

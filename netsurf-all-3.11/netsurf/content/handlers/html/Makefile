@@ -17,6 +17,7 @@ S_HTML := box_construct.c	\
 	imagemap.c		\
 	interaction.c		\
 	layout.c		\
+	shadow.c		\
 	layout_flex.c		\
 	layout_grid.c		\
 	login.c			\

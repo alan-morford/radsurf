@@ -43,6 +43,11 @@ struct dom_event {
 
 	bool custom;	/**< Whether this is a custom event */
 
+	bool composed_set;	/**< Whether composed was given */
+	bool composed;	/**< Whether it leaves the shadow tree */
+	dom_event_target *origin;	/**< In dispatch: the innermost target
+					 * (target is as seen from current) */
+
 	uint32_t refcnt;	/**< The reference count of this object */
 
 	const struct dom_event_private_vtable *vtable;

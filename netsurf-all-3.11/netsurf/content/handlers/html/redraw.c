@@ -2203,6 +2203,8 @@ static bool redraw_layer_floats(const html_content *html, struct box *box,
 	for (f = box->layer_floats; f != NULL; f = f->next_layer_float) {
 		struct box *p;
 		int ox = 0, oy = 0;
+		if (f->type != BOX_FLOAT_LEFT && f->type != BOX_FLOAT_RIGHT)
+			continue;	/* see redraw_lifted_fixed() */
 		/* floats have coordinates in their formatting context */
 		for (p = box; p != NULL && p != f->float_container;
 				p = p->parent) {
@@ -2220,6 +2222,32 @@ static bool redraw_layer_floats(const html_content *html, struct box *box,
 	if (box->layer_floats != NULL &&
 	    ctx->plot->clip(ctx, clip) != NSERROR_OK)
 		return false;
+	return true;
+}
+
+/* paint the fixed boxes listed with a plain child (layout_lift_fixed() in
+ * layout.c); x, y: the position of the child's parent */
+static bool redraw_lifted_fixed(const html_content *html, struct box *child,
+		int x, int y, const struct rect *clip, float scale,
+		colour current_background_color,
+		const struct redraw_context *ctx)
+{
+	struct box *f, *p;
+
+	for (f = child->layer_floats; f != NULL; f = f->next_layer_float) {
+		int ox = x, oy = y;
+		if (f->type == BOX_FLOAT_LEFT || f->type == BOX_FLOAT_RIGHT)
+			continue;
+		for (p = f->parent; p != NULL && p != child->parent;
+				p = p->parent) {
+			ox += p->x - scrollbar_get_offset(p->scroll_x);
+			oy += p->y - scrollbar_get_offset(p->scroll_y);
+		}
+		if (ctx->plot->clip(ctx, clip) != NSERROR_OK ||
+		    !html_redraw_box(html, f, ox, oy, clip, scale,
+				current_background_color, ctx))
+			return false;
+	}
 	return true;
 }
 
@@ -2278,9 +2306,17 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
 					int cz = 0;
 					bool pos;
 					if (c->type == BOX_FLOAT_LEFT ||
-							c->type == BOX_FLOAT_RIGHT)
+							c->type == BOX_FLOAT_RIGHT ||
+							(c->flags & FLOAT_IN_LAYER))
 						continue;
 					pos = redraw_child_layer(c, &cz);
+					if (pass == 3 && !pos &&
+					    c->layer_floats != NULL &&
+					    !redraw_lifted_fixed(html, c,
+							dx, dy, clip, scale,
+							current_background_color,
+							ctx))
+						return false;
 					if (pass == 1 ? pos :
 							(!pos || (pass == 3 ?
 							cz != 0 : cz != z))) {
@@ -2299,6 +2335,12 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
 							current_background_color,
 							ctx))
 						return false;
+					if (pass != 1 && c->layer_floats != NULL &&
+					    !redraw_lifted_fixed(html, c,
+							dx, dy, clip, scale,
+							current_background_color,
+							ctx))
+						return false;
 				}
 				if (pass == 1 || pass == 3 || !have_next)
 					break;
@@ -2310,7 +2352,8 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
 
 	for (c = box->children; c; c = c->next) {
 
-		if (c->type != BOX_FLOAT_LEFT && c->type != BOX_FLOAT_RIGHT)
+		if (c->type != BOX_FLOAT_LEFT && c->type != BOX_FLOAT_RIGHT &&
+				!(c->flags & FLOAT_IN_LAYER))
 			if (!html_redraw_box(html, c,
 					x_parent + box->x -
 					scrollbar_get_offset(box->scroll_x),
@@ -2898,6 +2941,8 @@ bool html_redraw_box(const html_content *html, struct box *box,
 				x + padding_width + border_right : r.x1;
 		p.y1 = y + padding_height + border_bottom < r.y1 ?
 				y + padding_height + border_bottom : r.y1;
+		if ((box->flags & FILLS_VIEW) && bg_box == box)
+			p.y1 = r.y1;
 		if (!box->parent) {
 			/* Root element, special case:
 			 * background covers margins too */

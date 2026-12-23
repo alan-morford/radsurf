@@ -49,12 +49,13 @@
  * below it resident.  This drops the whole pages inside the large free
  * chunks; they stay part of the heap and read as zeroes when used again
  * (the allocator keeps nothing in the inside of a free chunk).
+ * \param least  size of the free chunks worth a look, 12 kB or more
  * Returns the number of bytes dropped.
  */
-size_t ns_malloc_release(void);
-size_t ns_malloc_release(void)
+size_t ns_malloc_release(size_t least);
+size_t ns_malloc_release(size_t least)
 {
-	const size_t page = 4096, least = 64 * 1024;
+	const size_t page = 4096;
 	size_t dropped = 0;
 	msegmentptr s;
 

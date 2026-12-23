@@ -5,14 +5,25 @@
 ### New
 - **Saved passwords:** after a login RadSurf offers to save the password; tapping the login box later offers to fill it in. webOS's Key Manager keeps them encrypted, for RadSurf only. They are offered only on the exact same site, over https, never inside frames, and only when you tap. Preferences has a list to look at and delete them, and a switch to stop the offers.
 - **Cookies and sites' stored data moved** from the USB drive, where any computer could read them, to RadSurf's own encrypted folder. You stay signed in.
+- **Real shadow DOM:** sites built from web components (Reddit, principal.com) now keep their formatting. Shadow trees, slots, `:host`, `::slotted()`, `::part()`, `adoptedStyleSheets`, `<template shadowrootmode>` and `slotchange` work; `exportparts` and `:host-context()` are only partly supported.
 
 ### Fixes
+- **A crash when leaving a page** built with `async` functions, as most big sites are now (seen on Reddit; probably also Amazon's sign-in). The JavaScript engine freed values that were still in use.
+- **Two more crashes:** when a script looked at the page while a group of elements was being inserted, and when a page with shadow trees was closed.
+- **Pop-ups and dialogs** (`position: fixed`) are centred on the screen instead of the whole page, and are drawn above the dark layer behind them (Reddit's log-in box).
+- **Menus and accordions that slide open** work: `scrollHeight` of a closed box was 0 (principal.com).
+- Page-wide overlays no longer stretch the menu entry they belong to.
+- Text in `<button>`s with a set height is centred. Buttons and text boxes have no outer margin of their own, as in other browsers.
+- Spaces between inline elements are not counted twice; rows no longer wrap one item too early.
+- Tabs in preformatted text line up after coloured words (code listings). `aspect-ratio` counts the padding of a picture sized by its border box.
+- Invisible characters (direction marks, zero-width joiners) no longer show as squares.
+- **For scripts:** `focus()` on any element, element ids as global names, `nonce`, `isSameNode()`, `data:` module scripts, templates made with Lit, `ToggleEvent`, `SubmitEvent`, `ClipboardEvent`.
 - **Reader View switches back:** tapping it again returns to the normal page; the menu says "Exit Reader View" there.
 - **The keyboard stays up** when a page redraws itself while you type (Amazon's sign-in). If you close it yourself, it stays closed until you tap a box.
 - **`href="#"` and `page?query#part` links** no longer reload the page, which undid what the tap had just done (menus on mazzinia.ddns.net).
 - **`pointer-events: none`:** taps go through invisible overlays, and disabled links stay dead.
 - **Amazon's browser check** before sign-in finishes: a page's own start-up script may run up to 40 seconds instead of 15.
-- **Memory is given back** to webOS after leaving a big page; it was kept, and webOS could then close RadSurf.
+- **Memory is given back** to webOS after leaving a big page; it was kept, and webOS could then close RadSurf. Small gaps are given back too, a little later.
 - **`calc()`, `min()`, `max()` and `clamp()` that mix a percentage with a length** (`calc(100% - 40px)`) are exact in sizes, margins, padding, offsets and translations. They were worked out for a 1024-pixel-wide container, so narrow columns came out wrong.
 - **`translate`, `rotate` and `scale`** as properties of their own, and **`@property`** (its initial value and `inherits`). Sites made with Tailwind 4 rely on all of them.
 - **`aspect-ratio`** works on flex and grid boxes: photo cards had no height (nfl.com).

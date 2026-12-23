@@ -231,6 +231,8 @@ typedef struct html_content {
 	struct html_stylesheet *stylesheets;
 	/**< Style selection context */
 	css_select_ctx *select_ctx;
+	/** shadow trees' stylesheets, or NULL (see html/shadow.h) */
+	struct html_shadow *shadow;
 	/**< Style selection media specification */
 	css_media media;
 	/** CSS length conversion context for document. */

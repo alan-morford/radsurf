@@ -40,6 +40,7 @@ typedef struct {
 	lwc_string *before;
 	lwc_string *after;
 	lwc_string *placeholder;
+	lwc_string *part;
 
 	lwc_string *width;
 	lwc_string *height;

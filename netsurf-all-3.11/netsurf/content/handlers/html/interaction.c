@@ -60,6 +60,7 @@
 #include "html/login.h"
 #include <nsutils/time.h>
 #include "html/private.h"
+#include "html/shadow.h"
 #include "html/webos_sel.h"
 #include "html/imagemap.h"
 #include "html/interaction.h"
@@ -1325,7 +1326,7 @@ static void html_summary_activate(dom_node *node)
 			break;
 		}
 		up = NULL;
-		dom_node_get_parent_node(n, &up);
+		html_composed_parent(n, &up);
 		dom_node_unref(n);
 		n = up;
 	}
@@ -1693,7 +1694,7 @@ static unsigned int touch_hover_chain(dom_node *n, dom_node **chain)
 		} else {
 			dom_node_unref(n);
 		}
-		if (dom_node_get_parent_node(n, &parent) != DOM_NO_ERR)
+		if (html_flat_parent(n, &parent) != DOM_NO_ERR)
 			parent = NULL;
 		n = parent;
 	}

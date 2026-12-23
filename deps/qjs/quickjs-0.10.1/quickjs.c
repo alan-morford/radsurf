@@ -6019,10 +6019,58 @@ static void gc_decref(JSRuntime *rt)
     }
 }
 
+/* NetSurf: a closure made in an async function or generator that is
+   suspended refers to its variables in that function's frame, which the
+   collector does not see. When the frame goes and the closure stays, the
+   closure takes over the values (close_var_refs), so they must not be
+   collected with the frame: keep them, and what they refer to. No
+   reference is counted here: the frame's own ones are restored later. */
+static void gc_keep_captured(JSRuntime *rt, JSVarRef *var_ref)
+{
+    JSValue v;
+    JSGCObjectHeader *q;
+
+    if (var_ref == NULL || var_ref->is_detached)
+        return;
+    v = *var_ref->pvalue;
+    if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT &&
+        JS_VALUE_GET_TAG(v) != JS_TAG_FUNCTION_BYTECODE)
+        return;
+    q = JS_VALUE_GET_PTR(v);
+    if (q->ref_count == 0 && q->mark == 1) {
+        list_del(&q->link);
+        list_add_tail(&q->link, &rt->gc_obj_list);
+        q->mark = 0;
+    }
+}
+
+static void gc_scan_captured(JSRuntime *rt, JSGCObjectHeader *gp)
+{
+    JSObject *p = (JSObject *)gp;
+    JSShapeProperty *prs;
+    int i;
+
+    if (gp->gc_obj_type != JS_GC_OBJ_TYPE_JS_OBJECT)
+        return;
+    if (js_class_has_bytecode(p->class_id)) {
+        JSFunctionBytecode *b = p->u.func.function_bytecode;
+        if (b != NULL && p->u.func.var_refs != NULL)
+            for(i = 0; i < b->closure_var_count; i++)
+                gc_keep_captured(rt, p->u.func.var_refs[i]);
+    } else if (p->class_id == JS_CLASS_MAPPED_ARGUMENTS) {
+        prs = get_shape_prop(p->shape);
+        for(i = 0; i < p->shape->prop_count; i++, prs++)
+            if (prs->atom != JS_ATOM_NULL &&
+                (prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF)
+                gc_keep_captured(rt, p->prop[i].u.var_ref);
+    }
+}
+
 static void gc_scan_incref_child(JSRuntime *rt, JSGCObjectHeader *p)
 {
     p->ref_count++;
-    if (p->ref_count == 1) {
+    /* (mark is 0 already for what gc_keep_captured() moved) */
+    if (p->ref_count == 1 && p->mark == 1) {
         /* ref_count was 0: remove from tmp_obj_list and add at the
            end of gc_obj_list */
         list_del(&p->link);
@@ -6044,9 +6092,9 @@ static void gc_scan(JSRuntime *rt)
     /* keep the objects with a refcount > 0 and their children. */
     list_for_each(el, &rt->gc_obj_list) {
         p = list_entry(el, JSGCObjectHeader, link);
-        assert(p->ref_count > 0);
         p->mark = 0; /* reset the mark for the next GC call */
         mark_children(rt, p, gc_scan_incref_child);
+        gc_scan_captured(rt, p);
     }
 
     /* restore the refcount of the objects to be deleted. */
@@ -6631,9 +6679,50 @@ JSValue JS_NetSurfGetGlobalVar(JSContext *ctx)
 }
 
 /* WARNING: obj is freed */
+/* debugging aid (netsurf): when set, every exception thrown is logged */
+int js_log_throws;
+static void js_log_throw(JSContext *ctx, JSValueConst obj)
+{
+    static int busy;
+    static char last[200];
+    char line[400];
+    const char *m = NULL, *st = NULL;
+    JSValue v1 = JS_UNDEFINED, v2 = JS_UNDEFINED, saved;
+    if (busy) return;
+    busy = 1;
+    saved = ctx->rt->current_exception;
+    ctx->rt->current_exception = JS_UNINITIALIZED;
+    if (JS_IsError(ctx, obj)) {
+        v1 = JS_GetPropertyStr(ctx, obj, "message");
+        {   /* the stack where it is thrown */
+            JSValue e = JS_NewError(ctx);
+            v2 = JS_GetPropertyStr(ctx, e, "stack");
+            JS_FreeValue(ctx, e);
+        }
+        m = JS_ToCString(ctx, v1);
+        st = JS_ToCString(ctx, v2);
+    } else {
+        m = JS_ToCString(ctx, obj);
+    }
+    snprintf(line, sizeof line, "%s @ %s", m ? m : "?", st ? st : "");
+    for (char *c = line; *c; c++) if (*c == '\n') *c = ' ';
+    if (strncmp(line, last, sizeof last - 1) != 0) {
+        fprintf(stderr, "QJSTHROW %.380s\n", line);
+        snprintf(last, sizeof last, "%s", line);
+    }
+    if (m) JS_FreeCString(ctx, m);
+    if (st) JS_FreeCString(ctx, st);
+    JS_FreeValue(ctx, v1); JS_FreeValue(ctx, v2);
+    if (!JS_IsUninitialized(ctx->rt->current_exception))
+        JS_FreeValue(ctx, ctx->rt->current_exception);
+    ctx->rt->current_exception = saved;
+    busy = 0;
+}
+
 JSValue JS_Throw(JSContext *ctx, JSValue obj)
 {
     JSRuntime *rt = ctx->rt;
+    if (js_log_throws) js_log_throw(ctx, obj);
     JS_FreeValue(ctx, rt->current_exception);
     rt->current_exception = obj;
     return JS_EXCEPTION;
@@ -7664,6 +7753,13 @@ static int JS_AutoInitProperty(JSContext *ctx, JSObject *p, JSAtom prop,
         return -1;
     pr->u.value = val;
     return 0;
+}
+
+/* netsurf: asked for the value of a global that does not exist */
+static JSValue (*js_named_global)(JSContext *ctx, JSAtom name);
+void JS_NetSurfSetNamedGlobal(JSValue (*f)(JSContext *ctx, JSAtom name))
+{
+    js_named_global = f;
 }
 
 static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
@@ -10152,6 +10248,19 @@ static JSValue JS_GetGlobalVar(JSContext *ctx, JSAtom prop,
         if (unlikely(JS_IsUninitialized(pr->u.value)))
             return JS_ThrowReferenceErrorUninitialized(ctx, prs->atom);
         return js_dup(pr->u.value);
+    }
+    /* netsurf: a name that is not defined may be that of an element
+     * (named access on the Window object) */
+    if (throw_ref_error && js_named_global != NULL) {
+        JSValue v = JS_GetPropertyInternal(ctx, ctx->global_obj, prop,
+                                           ctx->global_obj, false);
+        /* (one that exists may be undefined; so is "undefined") */
+        if (likely(!JS_IsUndefined(v)) ||
+            JS_HasProperty(ctx, ctx->global_obj, prop) != 0)
+            return v;
+        v = js_named_global(ctx, prop);
+        if (!JS_IsUndefined(v))
+            return v;
     }
     return JS_GetPropertyInternal(ctx, ctx->global_obj, prop,
                                  ctx->global_obj, throw_ref_error);
@@ -57518,7 +57627,8 @@ static double js__now_ms(void)
 
 static JSValue js_perf_now(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
-    return js_float64(js__now_ms() - ctx->time_origin);
+    /* netsurf: coarsened to 100 us, as browsers do */
+    return js_float64(floor((js__now_ms() - ctx->time_origin) * 10) / 10);
 }
 
 static const JSCFunctionListEntry js_perf_proto_funcs[] = {
@@ -57531,8 +57641,10 @@ void JS_AddPerformance(JSContext *ctx)
 
     JSValue performance = JS_NewObject(ctx);
     JS_SetPropertyFunctionList(ctx, performance, js_perf_proto_funcs, countof(js_perf_proto_funcs));
+    /* netsurf: timeOrigin is the origin in Unix time (ms), per High
+     * Resolution Time; now() still counts on the monotonic clock */
     JS_DefinePropertyValueStr(ctx, performance, "timeOrigin",
-                           js_float64(ctx->time_origin),
+                           js_float64(floor(js__gettimeofday_us() / 100.0) / 10),
                            JS_PROP_ENUMERABLE);
     JS_DefinePropertyValueStr(ctx, ctx->global_obj, "performance",
                            js_dup(performance),

@@ -76,7 +76,10 @@ struct css_select_ctx {
 
 /* css_select_state.current_layer: rank of a layer, or */
 #define LAYER_HINT 0		/* presentational hints, below any rule */
-#define LAYER_NONE 0xffe	/* rules in no layer beat those in layers */
+/* 1 to LAYER_SCOPES: inner shadow trees' :host and ::slotted() rules */
+#define LAYER_SCOPES 16
+#define LAYER_NONE 0xffd	/* rules in no layer beat those in layers */
+#define LAYER_PART 0xffe	/* ::part() rules from outside a shadow tree */
 #define LAYER_INLINE 0xfff	/* style attributes */
 
 /** rank the layers inside one, in order, then that one itself */
@@ -99,7 +102,7 @@ static css_error css_select__rank_layers(css_select_ctx *ctx)
 {
 	struct css_layer *all;
 	uint32_t i, n = 0;
-	uint16_t next = 0;
+	uint16_t next = LAYER_SCOPES;
 
 	free(ctx->layer_rank);
 	ctx->layer_rank = NULL;
@@ -840,6 +843,10 @@ static css_error css_select_style__get_sharable_node_data_for_candidate(
 		return error;
 	}
 
+	/* styled in another shadow tree's context, or by several */
+	if (node_data->replay_ctx != ctx->serial)
+		return CSS_OK;
+
 	/* a cousin may be in another container, of another size */
 	if (type == CANDIDATE_COUSIN &&
 	    (node_data->flags & CSS_NODE_FLAGS_TAINT_CONTAINER))
@@ -1220,6 +1227,8 @@ static css_error css_select__initialise_selection_state(
 		goto failed;
 	}
 
+	state->bloom = state->node_data->bloom;
+
 	/* Get node's name */
 	error = handler->node_name(pw, node, &state->element);
 	if (error != CSS_OK){
@@ -1424,9 +1433,10 @@ void css__mq_cache_update(const css_unit_ctx *unit_ctx,
 	static css_media last_media;
 	static css_fixed last_u[5];
 	static const css_computed_style *last_root;
-	static const css_select_strings *last_str;
 	css_fixed u[5];
 
+	/* (str is the same strings in every context) */
+	(void) str;
 	u[0] = unit_ctx->viewport_width;
 	u[1] = unit_ctx->viewport_height;
 	u[2] = unit_ctx->font_size_default;
@@ -1434,14 +1444,72 @@ void css__mq_cache_update(const css_unit_ctx *unit_ctx,
 	u[4] = unit_ctx->device_dpi;
 	if (memcmp(&last_media, media, sizeof last_media) != 0 ||
 	    memcmp(last_u, u, sizeof u) != 0 ||
-	    last_root != unit_ctx->root_style || last_str != str) {
+	    last_root != unit_ctx->root_style) {
 		memcpy(&last_media, media, sizeof last_media);
 		memcpy(last_u, u, sizeof u);
 		last_root = unit_ctx->root_style;
-		last_str = str;
 		if (++css__mq_gen == 0)
 			css__mq_gen = 1;
 	}
+}
+
+/**
+ * Apply the :host and ::slotted() rules of the shadow trees that the node is
+ * the host of or slotted into; then go back to the node's own scope.
+ */
+static css_error select_from_inner_scopes(css_select_ctx *ctx,
+		css_select_state *state)
+{
+	css_select_handler *h = state->handler;
+	struct css_select_scope scope;
+	css_bloom *own_bloom = state->bloom;
+	css_error error;
+	uint32_t i, k;
+
+	(void) ctx;
+	state->no_share = true;
+	for (k = 0; ; k++) {
+		memset(&scope, 0, sizeof(scope));
+		error = h->node_scope(state->pw, state->node, k, &scope);
+		if (error != CSS_OK || scope.ctx == NULL)
+			break;
+		state->scope_host = scope.host;
+		state->scope_kind = scope.part ? CSS_SCOPE_PART :
+				scope.slot != NULL ? CSS_SCOPE_SLOTTED :
+				CSS_SCOPE_HOST;
+		state->scope_layer = scope.part ? LAYER_PART :
+				k + 1 < LAYER_SCOPES ? k + 1 : LAYER_SCOPES;
+		state->next_reject = state->reject_cache +
+				(N_ELEMENTS(state->reject_cache) - 1);
+		if (scope.slot != NULL) {
+			error = css__get_parent_bloom(scope.slot, h, state->pw,
+					&state->bloom);
+			if (error != CSS_OK)
+				break;
+		}
+		for (i = 0; i < scope.ctx->n_sheets; i++) {
+			const css_select_sheet *s = &scope.ctx->sheets[i];
+			if (s->origin != CSS_ORIGIN_AUTHOR ||
+			    s->sheet->disabled ||
+			    !mq__list_match(s->media, state->unit_ctx,
+					state->media, &scope.ctx->str))
+				continue;
+			error = select_from_sheet(scope.ctx, s->sheet,
+					s->origin, state);
+			if (error != CSS_OK)
+				break;
+		}
+		state->bloom = own_bloom;
+		if (error != CSS_OK)
+			break;
+	}
+	state->bloom = own_bloom;
+	state->scope_host = scope.host;
+	state->scope_kind = CSS_SCOPE_OWN;
+	state->scope_layer = 0;
+	state->next_reject = state->reject_cache +
+			(N_ELEMENTS(state->reject_cache) - 1);
+	return error;
 }
 
 css_error css_select_style(css_select_ctx *ctx, void *node,
@@ -1457,6 +1525,7 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 	css_hint *hints = NULL;
 	void *parent = NULL;
 	struct css_node_data *share;
+	bool inner_scopes = false;
 
 	if (ctx == NULL || node == NULL || result == NULL || handler == NULL ||
 	    handler->handler_version != CSS_SELECT_HANDLER_VERSION_1)
@@ -1485,8 +1554,22 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 		state.node_data->flags |= CSS_NODE_FLAGS_HAS_INLINE_STYLE;
 	}
 
+	/* Is it in a shadow tree, a host or slotted? */
+	if (handler->node_scope != NULL) {
+		struct css_select_scope scope = { NULL, NULL, NULL, false };
+		error = handler->node_scope(pw, node, 0, &scope);
+		if (error != CSS_OK)
+			goto cleanup;
+		if (scope.ctx != NULL)
+			inner_scopes = true;
+		else
+			state.scope_host = scope.host;
+	}
+
 	/* Check if we can share another node's style */
-	error = css_select_style__get_sharable_node_data(ctx, node, &state,
+	share = NULL;
+	error = inner_scopes ? CSS_OK :
+		css_select_style__get_sharable_node_data(ctx, node, &state,
 			&share);
 	if (error != CSS_OK) {
 		goto cleanup;
@@ -1563,6 +1646,14 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 	for (i = 0; i < ctx->n_sheets; i++) {
 		const css_select_sheet s = ctx->sheets[i];
 
+		/* inner shadow trees' rules: below the author's here */
+		if (inner_scopes && s.origin == CSS_ORIGIN_AUTHOR) {
+			error = select_from_inner_scopes(ctx, &state);
+			if (error != CSS_OK)
+				goto cleanup;
+			inner_scopes = false;
+		}
+
 		if (state.revert != NULL && s.origin != origin) {
 			for (j = 0; j < CSS_PSEUDO_ELEMENT_COUNT; j++) {
 				if (state.results->styles[j] == NULL) {
@@ -1587,6 +1678,12 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 			if (error != CSS_OK)
 				goto cleanup;
 		}
+	}
+
+	if (inner_scopes) {
+		error = select_from_inner_scopes(ctx, &state);
+		if (error != CSS_OK)
+			goto cleanup;
 	}
 
 	/* Consider any inline style for the node */
@@ -1634,7 +1731,7 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 	state.node_data->replay_overflow = state.rp_overflow;
 	state.node_data->replay = state.rp_overflow ? NULL :
 			css_select__intern_replay(ctx, &state);
-	state.node_data->replay_ctx = ctx->serial;
+	state.node_data->replay_ctx = state.no_share ? 0 : ctx->serial;
 
 	/* Fix up any remaining unset properties. */
 
@@ -2252,7 +2349,7 @@ css_error match_selectors_in_sheet(css_select_ctx *ctx,
 	/* Set up general selector chain requirments */
 	req.media = state->media;
 	req.unit_ctx = state->unit_ctx;
-	req.node_bloom = state->node_data->bloom;
+	req.node_bloom = state->bloom;
 	req.str = &ctx->str;
 	req.node = state->node;
 	req.handler = state->handler;
@@ -2479,6 +2576,20 @@ static css_error chain_matches(css_select_ctx *ctx,
 	css_error error;
 
 	*matched = false;
+	if (state->scope_kind != CSS_SCOPE_OWN) {
+		/* only rules about the host, or about what is slotted */
+		const css_selector_detail *d = detail;
+		const unsigned int want =
+				state->scope_kind == CSS_SCOPE_HOST ?
+				CSS_SELECTOR_HOST :
+				state->scope_kind == CSS_SCOPE_PART ?
+				CSS_SELECTOR_PART : CSS_SELECTOR_SLOTTED;
+		while (d->type != want) {
+			if (d->next == 0)
+				return CSS_OK;
+			d++;
+		}
+	}
 	error = match_details(ctx, node, detail, state, &match, &pseudo);
 	if (error != CSS_OK || match == false)
 		return error;
@@ -2534,6 +2645,8 @@ css_error match_selector_chain(css_select_ctx *ctx,
 	if (selector->rule->layer != 0 && ctx->layer_rank != NULL &&
 	    ctx->layer_rank[selector->rule->layer] != 0)
 		state->current_layer = ctx->layer_rank[selector->rule->layer];
+	if (state->scope_layer != 0)
+		state->current_layer = state->scope_layer;
 
 	/* Ensure that the appropriate computed style exists */
 	if (state->results->styles[pseudo] == NULL) {
@@ -2736,6 +2849,19 @@ css_error match_details(css_select_ctx *ctx, void *node,
 {
 	css_error error;
 	css_pseudo_element pseudo = CSS_PSEUDO_ELEMENT_NONE;
+
+	/* seen from inside, only :host selects the host */
+	if (node == state->scope_host && node != NULL &&
+	    state->in_host == false) {
+		const css_selector_detail *d = detail;
+		while (d->type != CSS_SELECTOR_HOST) {
+			if (d->next == 0) {
+				*match = false;
+				return CSS_OK;
+			}
+			d++;
+		}
+	}
 
 	/* Skip the element selector detail, which is always first.
 	 * (Named elements are handled by match_named_combinator, so the
@@ -3302,6 +3428,36 @@ css_error match_detail(css_select_ctx *ctx, void *node,
 	case CSS_SELECTOR_IS:
 		error = match_is(ctx, state, detail, node, match);
 		break;
+	case CSS_SELECTOR_HOST:
+		*match = node != NULL && node == state->scope_host;
+		if (*match && detail->value.has != NULL) {
+			bool was = state->in_host;
+			void *n = node;
+			state->in_host = true;
+			error = match_is(ctx, state, detail, n, match);
+			state->in_host = was;
+		}
+		add_node_flags(node, state, CSS_NODE_FLAGS_TAINT_PSEUDO_CLASS);
+		break;
+	case CSS_SELECTOR_SLOTTED:
+		*match = false;
+		if (state->scope_kind == CSS_SCOPE_SLOTTED &&
+		    node == state->node && detail->value.has != NULL)
+			error = match_is(ctx, state, detail, node, match);
+		break;
+	case CSS_SELECTOR_PART: {
+		css_qname part = { NULL, ctx->str.part };
+		*match = false;
+		if (state->scope_kind != CSS_SCOPE_PART || node != state->node)
+			break;
+		error = state->handler->node_has_attribute_includes(state->pw,
+				node, &part, detail->qname.name, match);
+		if (error == CSS_OK && *match && detail->value.string != NULL)
+			error = state->handler->node_has_attribute_includes(
+					state->pw, node, &part,
+					detail->value.string, match);
+		break;
+	}
 	case CSS_SELECTOR_HAS:
 		error = match_has(ctx, state, detail, node, match);
 		add_node_flags(node, state, CSS_NODE_FLAGS_TAINT_PSEUDO_CLASS);

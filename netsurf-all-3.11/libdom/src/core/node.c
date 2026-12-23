@@ -809,8 +809,12 @@ dom_exception _dom_node_insert_before(dom_node_internal *node,
 				return DOM_HIERARCHY_REQUEST_ERR;
 
 		if (new_child->first_child != NULL) {
-			err = _dom_node_attach_range(new_child->first_child,
-					new_child->last_child, 
+			dom_node_internal *first = new_child->first_child;
+			dom_node_internal *last = new_child->last_child;
+
+			new_child->first_child = NULL;
+			new_child->last_child = NULL;
+			err = _dom_node_attach_range(first, last,
 					node, 
 					ref_child == NULL ? node->last_child 
 							  : ref_child->previous,
@@ -818,9 +822,6 @@ dom_exception _dom_node_insert_before(dom_node_internal *node,
 							  : ref_child);
 			if (err != DOM_NO_ERR)
 				return err;
-
-			new_child->first_child = NULL;
-			new_child->last_child = NULL;
 			_dom_tree_changed();
 		}
 	} else {
@@ -2130,11 +2131,18 @@ dom_exception _dom_node_attach_range(dom_node_internal *first,
 	else
 		parent->last_child = last;
 
-	for (n = first; n != last->next; n = n->next) {
+	/* The tree is whole before anybody is told: handlers look at it */
+	for (n = first; n != next; n = n->next)
 		n->parent = parent;
+
+	for (n = first; n != NULL && n != next && n->parent == parent; ) {
+		dom_node_internal *done = n;
 		/* Dispatch a DOMNodeInserted event */
+		dom_node_ref(done);
 		err = dom_node_dispatch_node_change_event(parent->owner, 
 				n, parent, DOM_MUTATION_ADDITION, &success);
+		n = n->next;	/* NULL if the handler took the node out */
+		dom_node_unref(done);
 		if (err != DOM_NO_ERR)
 			return err;
 	}
@@ -2231,9 +2239,13 @@ void _dom_node_replace(dom_node_internal *old,
 		/* All we're doing is removing old */
 		if (old->previous == NULL) {
 			old->parent->first_child = old->next;
+		} else {
+			old->previous->next = old->next;
 		}
 		if (old->next == NULL) {
 			old->parent->last_child = old->previous;
+		} else {
+			old->next->previous = old->previous;
 		}
 		old->previous = old->next = old->parent = NULL;
 		return;
@@ -2435,6 +2447,42 @@ static inline dom_exception _dom_event_targets_expand(
 	return DOM_NO_ERR;
 }
 
+/* where an event goes from n: composed, it leaves shadow trees; raw, it
+ * doesn't visit slots.  seen_as: the event's target, as known there. */
+static dom_node_internal *_dom_event_parent(dom_node_internal *n,
+		bool composed, bool raw, dom_node_internal **seen_as)
+{
+	dom_node_internal *p = n->parent, *host;
+
+	if (!_dom_shadow_used)
+		return p;
+	if (p == NULL) {
+		dom_node_internal *t = *seen_as;
+
+		host = (dom_node_internal *) dom_node_shadow_host(n);
+		if (host == NULL)
+			return NULL;
+		/* the target may be the host's own child, slotted into this
+		 * tree; if it is of the tree, only composed events leave,
+		 * and from now on it is the host */
+		while (t->parent != NULL)
+			t = t->parent;
+		if (t == n) {
+			if (!composed)
+				return NULL;
+			if (!raw)
+				*seen_as = host;
+		}
+		return host;
+	}
+	if (!raw && dom_node_shadow_root(p) != NULL) {
+		host = (dom_node_internal *) dom_node_assigned_slot(n);
+		if (host != NULL)
+			return host;
+	}
+	return p;
+}
+
 /**
  * Dispatch an event into the implementation's event model
  *
@@ -2463,6 +2511,8 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 	dom_event_target **targets;
 	uint32_t ntargets, ntargets_allocated, targetnr;
 	void *pw;
+	bool mutation, composed = false;
+	dom_node_internal *seen_as;
 
 	assert(et != NULL);
 	assert(evt != NULL);
@@ -2495,8 +2545,20 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 
 	/* Add interested event listeners to array: ancestors only, the
 	 * target itself is handled by the at-target phase (webOS port fix:
-	 * listeners used to run twice) */
-	for (target = target->parent; target != NULL; target = target->parent) {
+	 * listeners used to run twice).  With shadow trees, on from a slotted
+	 * node to its slot, and from a shadow root to the host if the event
+	 * is composed; seen from there, the host is the target.  Mutation
+	 * events are only listened for by the browser: they keep theirs. */
+	mutation = dom_string_byte_length(evt->type) > 6 &&
+			memcmp(dom_string_data(evt->type), "DOM", 3) == 0;
+	if (_dom_shadow_used)
+		dom_event_get_composed(evt, &composed);
+	seen_as = target;
+	for (target = _dom_event_parent(target, mutation || composed, mutation,
+				&seen_as);
+	     target != NULL;
+	     target = _dom_event_parent(target, mutation || composed, mutation,
+				&seen_as)) {
 		struct listener_entry *le = target->eti.listeners;
 		bool target_has_listener = false;
 
@@ -2520,8 +2582,8 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 		}
 
 		/* The event target is listening for this event type,
-		 * so add it to the array. */
-		if (ntargets == ntargets_allocated) {
+		 * so add it to the array, then what it knows as target. */
+		if (ntargets + 2 > ntargets_allocated) {
 			err = _dom_event_targets_expand(&ntargets_allocated,
 					&targets);
 			if (err != DOM_NO_ERR) {
@@ -2530,7 +2592,9 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 			}
 		}
 		targets[ntargets++] = (dom_event_target *)dom_node_ref(target);
+		targets[ntargets++] = (dom_event_target *)dom_node_ref(seen_as);
 	}
+	evt->origin = et;
 
 	/* Fill the target of the event (holding a reference: scripts can
 	 * keep the event after the node is gone) */
@@ -2551,12 +2615,16 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 	}
 
 	/* The capture phase */
-	for (targetnr = ntargets; targetnr > 0; --targetnr) {
+	for (targetnr = ntargets; targetnr > 0; targetnr -= 2) {
 		dom_node_internal *node =
-			(dom_node_internal *) targets[targetnr - 1];
+			(dom_node_internal *) targets[targetnr - 2];
 
-		err = _dom_event_target_dispatch(targets[targetnr - 1],
+		evt->target = targets[targetnr - 1];
+		evt->phase = evt->target == targets[targetnr - 2] ?
+				DOM_AT_TARGET : DOM_CAPTURING_PHASE;
+		err = _dom_event_target_dispatch(targets[targetnr - 2],
 				&node->eti, evt, DOM_CAPTURING_PHASE, success);
+		evt->target = et;
 		if (err != DOM_NO_ERR) {
 			ret = err;
 			goto cleanup;
@@ -2579,14 +2647,19 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 	if (evt->stop_now == true || evt->stop == true)
 		goto cleanup;
 
-	/* Bubbling phase, only for events that bubble */
-	evt->phase = DOM_BUBBLING_PHASE;
-
-	for (targetnr = 0; evt->bubble && targetnr < ntargets; ++targetnr) {
+	/* Bubbling phase, only for events that bubble (or at a host) */
+	for (targetnr = 0; targetnr < ntargets; targetnr += 2) {
 		dom_node_internal *node =
 			(dom_node_internal *) targets[targetnr];
+		bool host = targets[targetnr] == targets[targetnr + 1];
+
+		if (!evt->bubble && !host)
+			continue;
+		evt->target = targets[targetnr + 1];
+		evt->phase = host ? DOM_AT_TARGET : DOM_BUBBLING_PHASE;
 		err = _dom_event_target_dispatch(targets[targetnr],
 				&node->eti, evt, DOM_BUBBLING_PHASE, success);
+		evt->target = et;
 		if (err != DOM_NO_ERR) {
 			ret = err;
 			goto cleanup;
@@ -2634,7 +2707,21 @@ cleanup:
 	/* after dispatch: no current target, and it may be dispatched again */
 	evt->current = NULL;
 	evt->phase = 0;
+	evt->origin = NULL;
 	evt->in_dispatch = false;
+	/* outside, a node of a shadow tree is known as the host */
+	if (_dom_shadow_used && !mutation && evt->target != NULL) {
+		dom_document_fragment *root;
+		dom_event_target *t = evt->target;
+		while (composed &&
+		       (root = dom_node_containing_shadow(t)) != NULL)
+			t = (dom_event_target *) dom_node_shadow_host(root);
+		if (t != evt->target) {
+			dom_node_ref(t);
+			dom_node_unref(evt->target);
+			evt->target = t;
+		}
+	}
 
 	return ret;
 }

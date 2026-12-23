@@ -25,6 +25,7 @@
 #include "utils/utils.h"
 #include "css/css_flatten.h"
 #include "html/private.h"
+#include "html/shadow.h"
 #include "html/box.h"
 #include "html/box_construct.h"
 #include "html/html_cq.h"
@@ -162,7 +163,7 @@ static void cq_find_chain(html_content *html, dom_node *node)
 	dom_node *p = NULL, *up;
 	int w, h, i;
 
-	if (dom_node_get_parent_node(node, &p) != DOM_NO_ERR || p == NULL) {
+	if (html_flat_parent(node, &p) != DOM_NO_ERR || p == NULL) {
 		html_cq_invalidate();
 		return;
 	}
@@ -194,7 +195,7 @@ static void cq_find_chain(html_content *html, dom_node *node)
 			}
 		}
 		up = NULL;
-		if (dom_node_get_parent_node(p, &up) != DOM_NO_ERR)
+		if (html_flat_parent(p, &up) != DOM_NO_ERR)
 			up = NULL;
 		dom_node_unref(p);
 		p = up;

@@ -120,6 +120,16 @@ typedef struct css_select_state {
 	reject_item *next_reject;	/* Next free slot in reject cache */
 
 	struct css_node_data *node_data;	/* Data we'll store on node */
+	css_bloom *bloom;		/* Bloom filter of the ancestors, in
+					 * the scope being selected from */
+
+	/* shadow trees */
+	void *scope_host;		/* host of the scope, NULL: document */
+	enum { CSS_SCOPE_OWN, CSS_SCOPE_HOST, CSS_SCOPE_SLOTTED,
+		CSS_SCOPE_PART } scope_kind;
+	uint16_t scope_layer;		/* rank of an inner scope, else 0 */
+	bool in_host;			/* matching what is in :host() */
+	bool no_share;			/* siblings can't have its style */
 
 	/* chains whose result depended on the node's attributes, pseudo
 	 * classes or siblings (interned into node_data->replay) */

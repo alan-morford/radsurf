@@ -15,12 +15,14 @@
 #include "core/node.h"
 #include "utils/utils.h"
 
-/**
- * A DOM document fragment
- */
-struct dom_document_fragment {
-	dom_node_internal base;		/**< Base node */
-};
+static void _dom_document_fragment_init_shadow(dom_document_fragment *f)
+{
+	f->host = NULL;
+	f->slots = NULL;
+	f->n_slots = f->a_slots = f->slots_gen = 0;
+	f->data = NULL;
+	f->data_free = NULL;
+}
 
 static const struct dom_node_vtable df_vtable = {
 	{
@@ -69,6 +71,7 @@ dom_exception _dom_document_fragment_create(dom_document *doc,
 		return err;
 	}
 
+	_dom_document_fragment_init_shadow(f);
 	*result = f;
 
 	return DOM_NO_ERR;
@@ -83,6 +86,10 @@ dom_exception _dom_document_fragment_create(dom_document *doc,
  */
 void _dom_document_fragment_destroy(dom_document_fragment *frag)
 {
+	free(frag->slots);
+	if (frag->data != NULL && frag->data_free != NULL)
+		frag->data_free(frag->data);
+
 	/* Finalise base class */
 	_dom_document_fragment_finalise(&frag->base);
 
@@ -116,6 +123,7 @@ dom_exception _dom_df_copy(dom_node_internal *old, dom_node_internal **copy)
 		return err;
 	}
 
+	_dom_document_fragment_init_shadow(new_f);
 	*copy = (dom_node_internal *) new_f;
 
 	return DOM_NO_ERR;

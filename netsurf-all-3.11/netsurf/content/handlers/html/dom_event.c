@@ -37,6 +37,7 @@
 #include "netsurf/bitmap.h"
 
 #include "html/private.h"
+#include "html/shadow.h"
 #include "html/box_special.h"
 #include "html/object.h"
 #include "html/css.h"
@@ -293,7 +294,7 @@ dom_SCRIPT_showed_up(html_content *htmlc, dom_html_script_element *script)
 		return;
 	}
 
-	exc = dom_node_contains(htmlc->document, script, &within);
+	exc = html_shadow_in_document(htmlc, (dom_node *) script, &within);
 	if (exc != DOM_NO_ERR) {
 		NSLOG(netsurf, DEBUG, "Unable to determine if script was within document, ignoring");
 		return;
@@ -684,6 +685,7 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
 			break;
 
 		default:
+			html_shadow_template_seen(htmlc, (dom_node *)node);
 			break;
 		}
 

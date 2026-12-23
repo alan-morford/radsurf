@@ -929,6 +929,8 @@ static void webos_install_stage_dump(void)
 
 	signal(SIGUSR1, stage_dump);
 	atexit(webos_exit_note);
+	/* "free(): invalid pointer" and the like go to the log */
+	setenv("LIBC_FATAL_STDERR_", "1", 1);
 
 	/* where the main stack ends, for the crash handler's walk */
 	{
@@ -1649,16 +1651,16 @@ void webos_js_init(void)
 }
 
 /* free memory inside the heap goes back to the system (nsmalloc.c) */
-size_t ns_malloc_release(void);
+size_t ns_malloc_release(size_t least);
 static void webos_release(void *p)
 {
 	uint64_t t0 = 0, t1 = 0;
 	size_t n;
 
-	(void) p;
 	nsu_getmonotonic_ms(&t0);
 	malloc_trim(0);
-	n = ns_malloc_release();
+	/* later (p set): also the small gaps between what is in use */
+	n = ns_malloc_release((p != NULL ? 12 : 64) * 1024);
 	nsu_getmonotonic_ms(&t1);
 	if (n > 1024 * 1024)
 		fprintf(stderr, "released %u kB in %d ms\n",
@@ -1669,7 +1671,10 @@ static void webos_release(void *p)
 void webos_release_later(void);
 void webos_release_later(void)
 {
+	static int later;
 	framebuffer_schedule(2500, webos_release, NULL);
+	/* parts of a big page go only after a while */
+	framebuffer_schedule(20000, webos_release, &later);
 }
 
 /* The card has been out of sight a while: give memory back.  webOS
@@ -1694,7 +1699,7 @@ static void webos_bg_trim(void *p)
 	duk_qjs_gc_all();
 	framebuffer_layer_release();
 	malloc_trim(0);
-	ns_malloc_release();
+	ns_malloc_release(12 * 1024);
 	m1 = mallinfo();
 	fprintf(stderr, "bg trim: heap %d -> %d kB\n",
 	      (int)(m0.arena + m0.hblkhd) / 1024,
@@ -1735,7 +1740,7 @@ static void webos_mem_watch(void *p)
 		duk_qjs_gc_all();
 		framebuffer_layer_release();
 		malloc_trim(0);
-		ns_malloc_release();
+		ns_malloc_release(12 * 1024);
 	}
 	last = level;
 	framebuffer_schedule(level > 0 ? 5000 : 10000, webos_mem_watch, NULL);

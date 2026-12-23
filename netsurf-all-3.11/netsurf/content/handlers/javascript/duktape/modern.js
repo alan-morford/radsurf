@@ -297,6 +297,7 @@
         case 'popover-open': if (!el.hasAttribute('data-ns-popover-open')) return false; break;
         case 'open': if (!/^(details|dialog)$/i.test(el.nodeName) || !el.hasAttribute('open')) return false; break;
         case 'modal': if (!el.hasAttribute('data-ns-modal')) return false; break;
+        case 'defined': { var dn = String(el.localName || '').toLowerCase(); if (dn.indexOf('-') >= 0 && !(win.customElements && win.customElements.get(dn))) return false; } break;
         case 'focus': case 'focus-visible': {
           var fa = typeof win.__nsactive === 'function' ? win.__nsactive() : null;
           if (fa !== el) return false;
@@ -340,6 +341,34 @@
       if (groups[g].length && matchChain(el, groups[g], groups[g].length - 1)) return true;
     return false;
   }
+  /* Shadow trees: real document fragments held by their hosts, laid out
+   * and styled by the engine (html/shadow.c).  __nsflat(op, node):
+   * 0 assigned slot, 1 assigned nodes, 2 connected (also through hosts),
+   * 3 shadow roots in and below node, 4 in the document's own tree,
+   * 5 composed path, 6 shadow root, 7 host, 8 template to root,
+   * 9 elements in and below node, shadow trees too, called name (3rd
+   * argument; '': custom elements) */
+  var NSFLAT = typeof win.__nsflat === 'function' ? win.__nsflat : function (op, n) {
+    if (op === 1 || op === 3 || op === 9) return [];
+    if (op !== 2 && op !== 4) return null;
+    while (n.parentNode) n = n.parentNode;
+    return n.nodeType === 9;
+  };
+  function connected(n) { return NSFLAT(2, n); }
+  /* the innermost target of an event (target is the host, outside) */
+  function origin(e) { return (typeof win.__nsevent === 'function' && win.__nsevent(e)) || e.target; }
+  /* up from a node, through slots and hosts */
+  function flatUp(n) { return (n.nodeType === 11 ? NSFLAT(7, n) : NSFLAT(0, n)) || n.parentNode; }
+  /* a node as seen from the tree of root: the host it is in there */
+  function retarget(n, root) {
+    while (n) {
+      var t = n.getRootNode();
+      if (t === root || t.nodeType !== 11 || !t.host) return n;
+      if (root.nodeType !== 9) { for (var x = root; x && x !== t; x = x.host && x.host.getRootNode()); if (x === t) return n; }
+      n = t.host;
+    }
+    return n;
+  }
   function walk(root, fn) {
     /* document order, elements only; fn returns true to stop */
     var stack = [], c = root.firstChild;
@@ -368,7 +397,7 @@
    * or child combinators can only match inside that element */
   /* getElementById only sees the live document: detached elements and
    * fragments (templates, Lit/React render trees) must be walked */
-  function docRooted(r) { return r.nodeType === 9 || (r.nodeType === 1 && r.isConnected); }
+  function docRooted(r) { return r.nodeType === 9 || (r.nodeType === 1 && NSFLAT(4, r)); }
   function narrowRoot(root, g) {
     if (g.length < 2 || !g[0].id || !doc.getElementById || !docRooted(root)) return root;
     for (var i = 1; i < g.length; i++) if (g[i].comb !== ' ' && g[i].comb !== '>') return root;
@@ -622,7 +651,8 @@
         x = +x; y = +y;
         var v = view();
         if (!(x >= 0 && y >= 0 && x < v[0] && y < v[1])) return null;
-        return win.__nselementFromPoint(this, x, y) || this.documentElement || null;
+        var hit = win.__nselementFromPoint(this, x, y);
+        return (hit && retarget(hit, this)) || this.documentElement || null;
       });
       def(DP, 'elementsFromPoint', function (x, y) {
         var out = [];
@@ -728,14 +758,15 @@
       var ce = el.getAttribute('contenteditable');
       return ce !== null && ce !== 'false';
     }
-    force(EP, 'focus', function () {
+    /* (HTMLElement has its own, unimplemented ones) */
+    var FOP = protoWith(doc.createElement('div'), 'focus') || EP;
+    force(FOP, 'focus', function () {
       if (typeof win.__nsfocus === 'function' && focusable(this)) win.__nsfocus(this, true);
     });
-    force(EP, 'blur', function () {
+    force(FOP, 'blur', function () {
       if (typeof win.__nsfocus === 'function') win.__nsfocus(this, false);
     });
-    def(EP, 'attachShadow', function () { return this; });
-    getter(EP, 'isConnected', function () { var n = this; while (n.parentNode) n = n.parentNode; return n.nodeType === 9; });
+    getter(EP, 'isConnected', function () { return connected(this); });
     /* innerText: the text as rendered, approximated without layout or
      * computed style (cheap): no script/style/template/hidden subtrees,
      * line breaks at blocks and <br>, whitespace collapsed outside <pre> */
@@ -746,6 +777,7 @@
         var out = [], last = '\n';
         function put(t) { if (t) { out.push(t); last = t.charAt(t.length - 1); } }
         (function walk(n, pre) {
+          var host = NSFLAT(6, n);	/* its children show in slots only */
           for (var c = n.firstChild; c; c = c.nextSibling) {
             if (c.nodeType === 3) {
               if (pre) put(c.data);
@@ -753,7 +785,7 @@
             }
             else if (c.nodeType === 1) {
               var nm = String(c.nodeName).toUpperCase();
-              if (ITSKIP[nm] || c.hasAttribute('hidden')) continue;
+              if (ITSKIP[nm] || c.hasAttribute('hidden') || (host && !NSFLAT(0, c))) continue;
               if (nm === 'BR') { put('\n'); continue; }
               var blk = ITBLOCK.test(nm), br = nm === 'P' ? '\n\n' : '\n';
               if (blk) put(br);
@@ -779,11 +811,17 @@
         set: function (v) { var p = this.parentNode; if (!p) return; var t = doc.createTextNode(v == null ? '' : String(v)); p.replaceChild(t, this); } });
     }
   }
-  /* getRootNode: shadow trees are light DOM here, so the root is the
-   * document or the top of a detached subtree */
+  /* getRootNode: the document, a shadow root, or the top of a detached
+   * subtree; { composed: true } goes on from shadow roots */
   (function () {
     var NP = win.Node && win.Node.prototype;
-    var getRoot = function () { var n = this; while (n.parentNode) n = n.parentNode; return n; };
+    var getRoot = function (o) {
+      for (var n = this; ;) {
+        while (n.parentNode) n = n.parentNode;
+        if (!(o && o.composed && n.nodeType === 11 && n.host)) return n;
+        n = n.host;
+      }
+    };
     if (NP && typeof NP.getRootNode !== 'function') def(NP, 'getRootNode', getRoot);
     else if (EP && typeof EP.getRootNode !== 'function') def(EP, 'getRootNode', getRoot);
   })();
@@ -987,7 +1025,7 @@
     forceGetter(DP, 'defaultView', function () { return win; });
     forceGetter(DP, 'activeElement', function () {
       var a = typeof win.__nsactive === 'function' ? win.__nsactive() : null;
-      if (a && a.ownerDocument === this && a.isConnected) return a;
+      if (a && a.ownerDocument === this && a.isConnected) return retarget(a, this);
       return this.body || this.documentElement;
     });
     forceGetter(DP, 'forms', function () { return this.getElementsByTagName('form'); });
@@ -1852,6 +1890,7 @@
         get: function () { var k = '__nsTL_' + prop; if (!this[k]) Object.defineProperty(this, k, { value: AttrTL(this, attr), configurable: true }); return this[k]; },
         set: function (v) { this.setAttribute(attr, String(v)); } });
     }
+    tl('Element', 'div', 'part', 'part');
     tl('HTMLIFrameElement', 'iframe', 'sandbox', 'sandbox');
     tl('HTMLAnchorElement', 'a', 'relList', 'rel');
     tl('HTMLAreaElement', 'area', 'relList', 'rel');
@@ -2192,10 +2231,11 @@
         /* script, style...: the fragment parser's context is their raw
          * text, kept as is ("a<b" in code is not a tag) */
         if (RAW_EL.test(String(this.nodeName).toLowerCase())) { this.textContent = v; return; }
-        /* the fragment parser drops comments and whitespace before any
+        /* the fragment parser drops comments, whitespace and what goes
+         * in a <head> (style, link...) before any
          * content (browsers keep both: jQuery tests for the whitespace):
          * lead with a marker character and strip it again */
-        if (!/^(\s|<!--)/.test(v)) { d.set.call(this, v); return; }
+        if (!/^(\s|<[!?]|<(style|link|meta|script|title|base|template|noscript)\b)/i.test(v)) { d.set.call(this, v); return; }
         d.set.call(this, '\u2060' + v);
         var f = this.firstChild;
         if (f && f.nodeType === 3) {
@@ -2252,6 +2292,8 @@
         if (!obs.length) return;
         var n = e.target;
         if (!n) return;
+        /* (events in shadow trees below come by too) */
+        if (n !== target && target.nodeType !== 9 ? !target.contains(n) : n.nodeType !== 9 && n.getRootNode() !== target && target.nodeType === 9) return;
         for (var i = 0; i < obs.length; i++) {
           var o = obs[i].o, mo = obs[i].mo, sub = !!o.subtree;
           if (type === 'DOMNodeInserted' || type === 'DOMNodeRemoved') {
@@ -2309,6 +2351,7 @@
       init = init || {};
       var e = doc.createEvent('Event');
       e.initEvent(String(type), !!init.bubbles, !!init.cancelable);
+      if (win.__nsevent) win.__nsevent(e, !!init.composed);
       if (extra) extra(e, init);
       /* a subclass (class X extends Event) gets its own prototype */
       var nt = new.target, want = nt && nt !== C ? nt.prototype : (name !== 'Event' ? C.prototype : null);
@@ -2322,19 +2365,25 @@
     try { Object.defineProperty(C, 'name', { value: name }); } catch (e) { /* ignore */ }
     force(win, name, C);
   }
-  /* composedPath(): target and its ancestors up to the window (shadow
-   * roots are the light-DOM host here); empty outside dispatch */
+  /* composedPath(): the innermost target and what the event visits, up to
+   * the window; empty outside dispatch.  composed: does it leave shadow
+   * trees (closed ones are not hidden) */
   (function () {
     var EvP = doc ? protoWith(doc.createEvent('Event'), 'preventDefault') : null;
-    if (!EvP || 'composedPath' in EvP) return;
-    Object.defineProperty(EvP, 'composedPath', { configurable: true, writable: true, value: function () {
-      var t = this.target, p = [];
-      if (!t || this.eventPhase === 0) return p;
-      if (t === win) return [win];
-      for (var n = t; n; n = n.parentNode) p.push(n);
+    if (!EvP) return;
+    if (typeof win.__nscomposed === 'function') forceGetter(EvP, 'composed', function () { return win.__nscomposed(this); });
+    force(EvP, 'composedPath', function () {
+      if (!this.target || this.eventPhase === 0) return [];
+      if (this.target === win) return [win];
+      var t = origin(this), p = NSFLAT(5, t);
+      if (!p) for (p = []; t; t = t.parentNode) p.push(t);
+      else if (!this.composed) {
+        var top = t.getRootNode();
+        if (top.nodeType === 11) p = p.slice(0, p.indexOf(top) + 1);
+      }
       if (p[p.length - 1].nodeType === 9) p.push(win);
       return p;
-    } });
+    });
   })();
   function copyInit(keys) {
     return function (e, init) {
@@ -2389,6 +2438,9 @@
     eventCtor('DragEvent', copyInit(['dataTransfer', 'clientX', 'clientY']));
     eventCtor('PageTransitionEvent', copyInit(['persisted']));
     eventCtor('CloseEvent', copyInit(['code', 'reason', 'wasClean']));
+    eventCtor('ToggleEvent', copyInit(['oldState', 'newState', 'source']));
+    eventCtor('SubmitEvent', copyInit(['submitter']));
+    eventCtor('ClipboardEvent', copyInit(['clipboardData']));
     eventCtor('TrackEvent', copyInit(['track']));
     function animInit(nameKey) {
       return function (e, init) {
@@ -3142,28 +3194,24 @@
       }
     });
   })();
-  /* <slot>: shadow roots are light DOM here (attachShadow returns the host),
-   * so a slot's assigned nodes are the host's children naming it */
+  /* <slot>, ShadowRoot, attachShadow */
   (function () {
     var HE = win.HTMLElement;
     if (typeof HE !== 'function' || win.HTMLSlotElement) return;
+    function isSlot(el) { return !!el && el.nodeType === 1 && String(el.localName || el.nodeName).toLowerCase() === 'slot'; }
     function HTMLSlotElement() { throw new TypeError('Illegal constructor'); }
     HTMLSlotElement.prototype = Object.create(HE.prototype);
-    Object.defineProperty(HTMLSlotElement, Symbol.hasInstance, { value: function (o) { return !!o && o.nodeType === 1 && String(o.localName || o.nodeName).toLowerCase() === 'slot'; } });
-    function host(slot) { for (var p = slot.parentNode; p && p.nodeType === 1; p = p.parentNode) if (p.__nsShadowHost) return p; return null; }
-    function assigned(slot, elementsOnly) {
-      var h = host(slot), name = slot.getAttribute('name') || '', out = [];
-      if (!h) return out;
-      for (var c = h.firstChild; c; c = c.nextSibling) {
-        if (c === slot || c.contains && c.contains(slot)) continue;
-        if (c.nodeType === 1) { if ((c.getAttribute('slot') || '') === name && String(c.localName).toLowerCase() !== 'slot') out.push(c); }
-        else if (!elementsOnly && !name && c.nodeType === 3 && /\S/.test(c.data)) out.push(c);
-      }
+    Object.defineProperty(HTMLSlotElement, Symbol.hasInstance, { value: isSlot });
+    function assigned(slot, o) {
+      var a = NSFLAT(1, slot) || [], out = [], k;
+      if (!(o && o.flatten)) return a;
+      if (!a.length) { if (!NSFLAT(2, slot) || slot.getRootNode().nodeType !== 11) return a; for (k = slot.firstChild; k; k = k.nextSibling) if (k.nodeType === 1 || k.nodeType === 3) a.push(k); }
+      a.forEach(function (n) { if (isSlot(n) && n.getRootNode().nodeType === 11) out.push.apply(out, assigned(n, o)); else out.push(n); });
       return out;
     }
     var SP = HTMLSlotElement.prototype;
-    SP.assignedNodes = function () { return assigned(this, false); };
-    SP.assignedElements = function () { return assigned(this, true); };
+    SP.assignedNodes = function (o) { return assigned(this, o); };
+    SP.assignedElements = function (o) { return assigned(this, o).filter(function (n) { return n.nodeType === 1; }); };
     SP.assign = function () {};
     /* parsed <slot>s are not instances of this prototype: give every
      * element the methods (non-slots assign nothing) */
@@ -3179,130 +3227,141 @@
       Object.defineProperty(CDS, Symbol.hasInstance, { value: function (o) { return !!o && o.nodeType === 4; } });
       def(win, 'CDATASection', CDS);
     }
-    if (!win.ShadowRoot) {
-      var SR = function ShadowRoot() { throw new TypeError('Illegal constructor'); };
-      SR.prototype = Object.create(win.DocumentFragment ? win.DocumentFragment.prototype : Object.prototype);
-      def(win, 'ShadowRoot', SR);
-    }
-    /* the host stands in for its shadow root: it is one for instanceof
-     * (Turnstile drops its widget when its shadow is not a ShadowRoot) */
-    if (typeof win.ShadowRoot === 'function') try {
-      var SRP = win.ShadowRoot.prototype;
-      Object.defineProperty(win.ShadowRoot, Symbol.hasInstance, { configurable: true, value: function (o) {
-        if (o === null || (typeof o !== 'object' && typeof o !== 'function')) return false;
-        try { if (o.__nsShadowHost) return true; } catch (e) { /* ignore */ }
-        return !!SRP && Object.prototype.isPrototypeOf.call(SRP, o);
-      } });
-    } catch (e) { /* ignore */ }
-    function srGetById(id) {
-      id = String(id);
-      if (!id) return null;
-      var n = this.firstElementChild || null, root = this;
-      while (n) {
-        if (n.id === id) return n;
-        if (n.firstElementChild) { n = n.firstElementChild; continue; }
-        while (n && n !== root && !n.nextElementSibling) n = n.parentNode;
-        if (!n || n === root) return null;
-        n = n.nextElementSibling;
+    var SR = function ShadowRoot() { throw new TypeError('Illegal constructor'); };
+    var FPr = doc ? Object.getPrototypeOf(doc.createDocumentFragment()) : Object.prototype;
+    var SRP = SR.prototype = Object.create(FPr);
+    Object.defineProperty(SRP, 'constructor', { value: SR, configurable: true, writable: true });
+    def(win, 'ShadowRoot', SR);
+    if (!EP || typeof win.__nsshadow !== 'function') return;
+    /* the engine gives roots it made itself (<template shadowrootmode>)
+     * this prototype */
+    Object.defineProperty(win, '__nsShadowProto', { value: SRP });
+    var opts = new WeakMap(), NAMES = /^(article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/;
+    function err(n, m) { return win.DOMException ? new win.DOMException(m, n) : new Error(m); }
+    force(EP, 'attachShadow', function (init) {
+      var nm = String(this.localName || this.nodeName).toLowerCase(), mode = init && init.mode, had = NSFLAT(6, this);
+      if (mode !== 'open' && mode !== 'closed') throw new TypeError("Failed to execute 'attachShadow' on 'Element': The provided value is not a valid enum value of type ShadowRootMode.");
+      if (nm.indexOf('-') < 0 && !NAMES.test(nm)) throw err('NotSupportedError', "Failed to execute 'attachShadow' on 'Element': This element does not support attachShadow");
+      if (had) {
+        /* the page's <template shadowrootmode> made it: taken over, empty */
+        if (opts.has(had)) throw err('NotSupportedError', "Failed to execute 'attachShadow' on 'Element': Shadow root cannot be created on a host which already hosts a shadow tree.");
+        while (had.firstChild) had.removeChild(had.firstChild);
+        opts.set(had, init);
+        return had;
       }
-      return null;
-    }
-    if (EP && EP.attachShadow) {
-      var oa = EP.attachShadow;
-      force(EP, 'attachShadow', function (init) {
-        var r = oa.apply(this, arguments);
-        try { Object.defineProperty(this, '__nsShadowHost', { value: init && init.mode === 'closed' ? 'closed' : 'open', configurable: true }); } catch (e) { /* ignore */ }
-        /* as a ShadowRoot: a host and mode.  The host is its own shadow
-         * root here, so "host" is its parent: walks up through shadow
-         * roots (n = n instanceof ShadowRoot ? n.host : n.parentNode)
-         * then go on upwards instead of looping on the element */
-        var self = this, mode = init && init.mode === 'closed' ? 'closed' : 'open';
-        try { if (!Object.prototype.hasOwnProperty.call(this, 'host')) Object.defineProperty(this, 'host', { configurable: true, get: function () { return self.parentNode; } }); } catch (e) { /* ignore */ }
-        try { if (!Object.prototype.hasOwnProperty.call(this, 'mode')) Object.defineProperty(this, 'mode', { configurable: true, value: mode }); } catch (e) { /* ignore */ }
-        /* the host stands in for the shadow root, a DocumentFragment:
-         * give it getElementById over its subtree */
-        if (!('getElementById' in this)) try { Object.defineProperty(this, 'getElementById', { configurable: true, writable: true, value: srGetById }); } catch (e) { /* ignore */ }
-        /* its children now are light content: box construction puts
-         * them in its slots */
-        if (typeof win.__nsshadow === 'function') try { win.__nsshadow(this); } catch (e) { /* ignore */ }
-        return r;
-      });
-    }
-    /* the host stands in for its open shadow root */
-    if (EP) forceGetter(EP, 'shadowRoot', function () { return this.__nsShadowHost === 'open' ? this : null; });
-    if (EP) Object.defineProperty(EP, 'assignedSlot', { configurable: true, get: function () { return null; } });
-    function isSlot(el) { return el && el.nodeType === 1 && el.localName === 'slot'; }
-    /* a hidden slot (or one inside a hidden element of the shadow tree)
-     * hides what is assigned to it: elements by an attribute the UA sheet
-     * hides, text by a native flag */
-    function syncSlot(slot) {
-      var h = host(slot);
-      if (!h) return;
-      var hide = false;
-      for (var p = slot; p && p !== h; p = p.parentNode) if (p.nodeType === 1 && p.hasAttribute('hidden')) { hide = true; break; }
-      assigned(slot, false).forEach(function (n) {
-        if (n.nodeType === 1) {
-          if (hide !== n.hasAttribute('data-ns-slot-hidden')) {
-            if (hide) n.setAttribute('data-ns-slot-hidden', ''); else n.removeAttribute('data-ns-slot-hidden');
-          }
-        } else if (typeof win.__nshide === 'function') win.__nshide(n, hide);
-      });
-    }
-    function syncSlotsIn(el) {
-      if (!el || el.nodeType !== 1) return;
-      if (isSlot(el)) { syncSlot(el); return; }
-      if (!el.firstElementChild || !el.querySelectorAll) return;
-      var l = el.querySelectorAll('slot');
-      for (var i = 0; i < l.length; i++) syncSlot(l[i]);
-    }
-    Object.defineProperty(win, '__nsSyncSlots', { configurable: true, writable: true, value: syncSlotsIn });
-    ['setAttribute', 'removeAttribute', 'toggleAttribute'].forEach(function (m) {
-      var P = protoWith(EP, m), f = P && P[m];
-      if (typeof f !== 'function') return;
-      force(P, m, function (name) {
-        var r = f.apply(this, arguments);
-        if (name === 'hidden' && this.nodeType === 1) syncSlotsIn(this);
-        return r;
-      });
+      var f = (this.ownerDocument || doc).createDocumentFragment();
+      Object.setPrototypeOf(f, SRP);
+      opts.set(f, init);
+      if (!win.__nsshadow(this, f)) throw err('NotSupportedError', "Failed to execute 'attachShadow' on 'Element'");
+      return f;
     });
-    /* listeners on a slot hear events from its assigned nodes (they are
-     * not inside it here) */
+    forceGetter(EP, 'shadowRoot', function () { var f = NSFLAT(6, this); return f && f.mode === 'open' ? f : null; });
+    forceGetter(EP, 'assignedSlot', function () { var x = NSFLAT(0, this); return x && x.getRootNode().mode === 'open' ? x : null; });
+    var TP = protoWith(doc.createTextNode(''), 'splitText');
+    if (TP) forceGetter(TP, 'assignedSlot', function () { var x = NSFLAT(0, this); return x && x.getRootNode().mode === 'open' ? x : null; });
+    forceGetter(SRP, 'host', function () { return NSFLAT(7, this); });
+    forceGetter(SRP, 'mode', function () { var o = opts.get(this); return o && o.mode === 'closed' ? 'closed' : 'open'; });
+    forceGetter(SRP, 'delegatesFocus', function () { var o = opts.get(this); return !!(o && o.delegatesFocus); });
+    forceGetter(SRP, 'slotAssignment', function () { return 'named'; });
+    ['clonable', 'serializable'].forEach(function (k) { forceGetter(SRP, k, function () { var o = opts.get(this); return !!(o && o[k]); }); });
+    forceGetter(SRP, 'activeElement', function () {
+      var a = typeof win.__nsactive === 'function' ? win.__nsactive() : null;
+      a = a && a.isConnected ? retarget(a, this) : null;
+      return a && a.getRootNode() === this ? a : null;
+    });
+    force(SRP, 'elementFromPoint', function (x, y) {
+      var v = win.__nselementFromPoint && +x >= 0 && +y >= 0 ? win.__nselementFromPoint(this.ownerDocument || doc, +x, +y) : null;
+      return v && retarget(v, this);
+    });
+    force(SRP, 'elementsFromPoint', function (x, y) { var e = this.elementFromPoint(x, y); return e ? [e] : []; });
+    force(SRP, 'getSelection', function () { return win.getSelection(); });
+    force(SRP, 'getAnimations', function () { return []; });
+    force(SRP, 'cloneNode', function () { throw err('NotSupportedError', "Failed to execute 'cloneNode' on 'Node': ShadowRoot nodes are not clonable."); });
+    Object.defineProperty(SRP, 'innerHTML', { configurable: true, enumerable: true,
+      get: function () { return serializeChildren(this, false); },
+      set: function (v) { var f = htmlNodes(v === null ? '' : String(v)); while (this.firstChild) this.removeChild(this.firstChild); this.appendChild(f); } });
+    force(SRP, 'getHTML', function () { return this.innerHTML; });
+    /* setHTMLUnsafe: as innerHTML, but <template shadowrootmode> makes
+     * shadow roots */
+    function unsafe(v) {
+      this.innerHTML = v;
+      var l = this.querySelectorAll('template[shadowrootmode]');
+      for (var i = 0; i < l.length; i++) NSFLAT(8, l[i]);
+    }
+    force(SRP, 'setHTMLUnsafe', unsafe);
+    Object.defineProperty(EP, 'nonce', { configurable: true, enumerable: true,
+      get: function () { return this.__nsNonce !== undefined ? this.__nsNonce : this.getAttribute('nonce') || ''; },
+      set: function (v) { Object.defineProperty(this, '__nsNonce', { configurable: true, writable: true, value: String(v) }); } });
+    Object.defineProperty(EP, 'slot', { configurable: true, enumerable: true,
+      get: function () { return this.getAttribute('slot') || ''; }, set: function (v) { this.setAttribute('slot', String(v)); } });
+    force(EP, 'setHTMLUnsafe', unsafe);
+    if (win.HTMLTemplateElement && win.HTMLTemplateElement.prototype)
+      forceGetter(win.HTMLTemplateElement.prototype, 'shadowRootMode', function () { var m = String(this.getAttribute('shadowrootmode') || '').toLowerCase(); return m === 'open' || m === 'closed' ? m : ''; });
+    forceGetter(SRP, 'styleSheets', function () {
+      var a = [];
+      this.querySelectorAll('style, link[rel]').forEach(function (e) { if (e.sheet) a.push(e.sheet); });
+      a.item = function (i) { return a[i] || null; };
+      return a;
+    });
+    /* a click on a host that delegates focus */
+    var FOP = protoWith(doc.createElement('div'), 'focus') || EP, foc = FOP.focus;
+    force(FOP, 'focus', function (o) {
+      var f = NSFLAT(6, this), t;
+      if (f && f.delegatesFocus && (t = f.querySelector('input:not([disabled]),textarea:not([disabled]),select:not([disabled]),button:not([disabled]),a[href],[tabindex]'))) return t.focus(o);
+      return foc.apply(this, arguments);
+    });
+    /* slotchange: worked out only where something listens for it */
+    var watched = new WeakMap();
+    function watch(root) {
+      if (watched.has(root)) return;
+      var w = { last: new WeakMap() };
+      watched.set(root, w);
+      function check() {
+        root.querySelectorAll('slot').forEach(function (s) {
+          var a = assigned(s), b = w.last.get(s) || [], same = a.length === b.length;
+          for (var i = 0; same && i < a.length; i++) same = a[i] === b[i];
+          if (same) return;
+          w.last.set(s, a);
+          s.dispatchEvent(new win.Event('slotchange', { bubbles: true }));
+        });
+      }
+      Promise.resolve().then(check);
+      var mo = new win.MutationObserver(check);
+      if (root.host) mo.observe(root.host, { childList: true });
+      mo.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['name', 'slot'] });
+    }
+    function watchFor(n) {
+      Promise.resolve().then(function () { var t = n.getRootNode(); if (t.nodeType === 11 && t.host) watch(t); });
+    }
     var ETP = protoWith(EP, 'addEventListener');
     if (ETP) {
-      var oadd = ETP.addEventListener, orem = ETP.removeEventListener, relays = [];
-      force(ETP, 'addEventListener', function (type, l, o) {
-        var r = oadd.apply(this, arguments), slot = this, h;
-        if (l && isSlot(slot) && (h = host(slot))) {
-          var cap = typeof o === 'boolean' ? o : !!(o && o.capture);
-          var relay = function (e) {
-            var t = e.target;
-            if (!t || t === slot) return;
-            var a = assigned(slot, false);
-            for (var i = 0; i < a.length; i++) {
-              if (a[i] === t || (a[i].contains && a[i].contains(t))) {
-                if (typeof l === 'function') l.call(slot, e); else if (l.handleEvent) l.handleEvent(e);
-                return;
-              }
-            }
-          };
-          relays.push({ s: slot, t: type, l: l, c: cap, h: h, r: relay });
-          oadd.call(h, type, relay, cap);
-        }
-        return r;
-      });
-      force(ETP, 'removeEventListener', function (type, l, o) {
-        var r = orem.apply(this, arguments);
-        if (isSlot(this)) {
-          var cap = typeof o === 'boolean' ? o : !!(o && o.capture);
-          for (var i = 0; i < relays.length; i++) {
-            var x = relays[i];
-            if (x.s === this && x.t === type && x.l === l && x.c === cap) { orem.call(x.h, type, x.r, cap); relays.splice(i, 1); break; }
-          }
-        }
-        return r;
+      var oadd = ETP.addEventListener;
+      force(ETP, 'addEventListener', function (type) {
+        if (type === 'slotchange' && this && this.nodeType) watchFor(this);
+        return oadd.apply(this, arguments);
       });
     }
+    Object.defineProperty(EP, 'onslotchange', { configurable: true,
+      get: function () { return this.__nsOnSlot || null; },
+      set: function (f) {
+        if (this.__nsOnSlot) this.removeEventListener('slotchange', this.__nsOnSlot);
+        Object.defineProperty(this, '__nsOnSlot', { value: typeof f === 'function' ? f : null, configurable: true });
+        if (typeof f === 'function') this.addEventListener('slotchange', f);
+      } });
   })();
+  /* named access on the window: the engine asks here for a global that
+   * does not exist, instead of a ReferenceError.  (Not for window.x or
+   * typeof x, which pages use to look for features.) */
+  Object.defineProperty(win, '__nsNamed', { configurable: true, value: function (name) {
+    if (!doc || !name) return undefined;
+    var e = doc.getElementById(name);
+    if (!e && /^[\w$-]+$/.test(name)) {
+      var l = qsa(doc, '[name="' + name + '"]');
+      for (var i = 0; i < l.length && !e; i++) if (/^(embed|form|iframe|img|object)$/i.test(l[i].localName)) e = l[i];
+      if (e && /^iframe$/i.test(e.localName)) return e.contentWindow || undefined;
+    }
+    return e || undefined;
+  } });
   force(win, 'Image', function (w, h) {
     var i = doc.createElement('img');
     if (w !== undefined) i.setAttribute('width', w);
@@ -3927,6 +3986,8 @@
       return new Proxy(l, { get: function (t, k) {
         if (typeof k === 'string' && /^\d+$/.test(k)) return at(k);
         return t[k];
+      }, has: function (t, k) {	/* ([].map and the like ask) */
+        return typeof k === 'string' && /^\d+$/.test(k) ? +k < t.length : k in t;
       } });
     }
     function Sheet(el) {
@@ -3946,6 +4007,10 @@
       get cssRules() { return this._list; },
       get rules() { return this._list; },
       _load: function () {
+        if (this._pend !== undefined) {
+          var me = this, p = this._pend; this._pend = undefined;
+          splitTop(p).forEach(function (x) { if (x[0].slice(0, 7).toLowerCase() !== '@import') me._rules.push(new Lazy(null, x)); });
+        }
         if (!this._el || tag(this._el) !== 'style') return;
         /* the text can only have changed if the document did: scripts
          * walking cssRules[i] would otherwise copy it per rule */
@@ -3974,9 +4039,10 @@
       removeRule: function (i) { this.deleteRule(i === undefined ? 0 : i); },
       replaceSync: function (t) {
         if (this._el) { this._el.textContent = String(t); return; }
-        var self = this; this._rules = [];
-        splitTop(String(t)).forEach(function (x) { if (x[0].slice(0, 7).toLowerCase() !== '@import') self._rules.push(new Lazy(null, x)); });
+        /* split into rules only if the page looks at them */
+        this._rules = []; this._pend = String(t);
         touch(this);
+        this._raw = this._pend; this._rawV = this._ver;
       },
       replace: function (t) { this.replaceSync(t); return Promise.resolve(this); }
     };
@@ -3991,9 +4057,9 @@
     function flush() {
       queued = false;
       var d = dirty; dirty = [];
-      var adopted = false;
+      var adopted = [];
       d.forEach(function (sh) {
-        if (!sh._el) { adopted = true; return; }
+        if (!sh._el) { adopted.push(sh); return; }
         if (tag(sh._el) !== 'style') return;
         var t = sh._rules.map(function (r) { return r.cssText; }).join('\n');
         sh._text = t;
@@ -4004,201 +4070,78 @@
         sh._text = el.textContent;
         sh._gen = sheetGen(el);
       });
-      if (adopted) refreshAdopted();
+      if (adopted.length) adoptedChanged(adopted);
     }
-    /* adoptedStyleSheets (document and the emulated shadow roots): all
-     * adopted sheets go into one <style> at the end of <head> */
+    /* adoptedStyleSheets.  A shadow root's go to the engine as they are
+     * (__nssheet, __nsadopt: parsed when used, and once for equal texts);
+     * the document's become <style>s at the end of <head>. */
     var owners = new Set();
-    /* shadow roots are light DOM here: a component's sheet is scoped to its
-     * tag (:host -> x-tag, :host(.a) -> x-tag.a, other selectors -> x-tag sel)
-     * so it cannot style the rest of the page */
-    function splitSel(t) {
-      var out = [], d = 0, st = 0, q = null;
-      for (var i = 0; i < t.length; i++) {
-        var c = t[i];
-        if (q) { if (c === '\\') i++; else if (c === q) q = null; continue; }
-        if (c === '"' || c === "'") q = c;
-        else if (c === '(' || c === '[') d++;
-        else if (c === ')' || c === ']') d--;
-        else if (c === ',' && d === 0) { out.push(t.slice(st, i)); st = i + 1; }
-      }
-      out.push(t.slice(st));
-      return out;
+    /* a sheet's text, kept per version */
+    function rawOf(sh) {
+      var v = sh._ver || 0;
+      if (sh._rawV !== v || sh._raw === undefined) { sh._load(); sh._raw = sh._rules.map(function (r) { return r.cssText; }).join('\n'); sh._rawV = v; }
+      return sh._raw;
     }
-    function parenEnd(t, i) { for (var d = 0; i < t.length; i++) { if (t[i] === '(') d++; else if (t[i] === ')' && --d === 0) return i; } return -1; }
-    function scopeSel(sel, tagn) { return selTpl(sel)(tagn); }
-    /* a selector's scoping, worked out once: then each tag is a concat */
-    function selTpl(sel) {
-      sel = sel.trim();
-      if (!sel) return function () { return sel; };
-      var m = /^:host-context\(/i.exec(sel), e, a, b;
-      if (m) { e = parenEnd(sel, m[0].length - 1); if (e > 0) { a = sel.slice(m[0].length, e) + ' '; b = sel.slice(e + 1); return function (t) { return a + t + b; }; } }
-      if (/^:host\(/i.test(sel)) { e = parenEnd(sel, 5); if (e > 0) { a = sel.slice(6, e) + sel.slice(e + 1); return function (t) { return t + a; }; } }
-      if (/^:host(?![\w-])/i.test(sel)) { a = sel.slice(5); return function (t) { return t + a; }; }
-      a = ' ' + sel.replace(/::slotted\(([^()]*)\)/gi, '$1');
-      return function (t) { return t + a; };
-    }
-    /* parsed form of a sheet's text, memoized (components share sheets,
-     * and each new host tag used to re-split the whole text) */
-    var parseMemo = new Map();
-    function parseScoped(text) {
-      return splitTop(text).map(function (x) {
-        var pre = x[0], body = x[1];
-        if (body === null) return { k: 0, pre: pre };
-        if (/^@(media|supports|layer|container)\b/i.test(pre)) return { k: 1, pre: pre, nested: parseScoped(body) };
-        if (pre.charAt(0) === '@') return { k: 2, pre: pre, body: body };
-        return { k: 3, body: body, sels: splitSel(pre).map(function (s1) {
-          var f = selTpl(s1), probe = f('\u0001');
-          var sm = /\s+slot\[name=["']?([\w-]+)["']?\]\s*$/.exec(probe);
-          return { f: f, slot: sm ? [probe.slice(0, sm.index), ' > [slot="' + sm[1] + '"]'] : null };
-        }) };
-      });
-    }
-    function parsedOf(text) {
-      var p = parseMemo.get(text);
-      if (!p) { if (parseMemo.size > 48) parseMemo.clear(); p = parseScoped(text); parseMemo.set(text, p); }
-      return p;
-    }
-    function emitScoped(parsed, tags) {
-      return parsed.map(function (r) {
-        if (r.k === 0) return r.pre + ';';
-        if (r.k === 1) return r.pre + '{' + emitScoped(r.nested, tags) + '}';
-        if (r.k === 2) return r.pre + '{' + r.body + '}';
-        var out = [];
-        for (var i = 0; i < r.sels.length; i++) {
-          var sl = r.sels[i];
-          for (var j = 0; j < tags.length; j++) {
-            out.push(sl.f(tags[j]));
-            if (sl.slot) out.push(sl.slot[0].split('\u0001').join(tags[j]) + sl.slot[1]);
-          }
+    function adoptIn(root) {
+      var ids = [];
+      (root.__nsAdopted || []).forEach(function (sh) {
+        if (sh._dis) return;
+        var v = sh._ver || 0;
+        if (sh._idV !== v || !sh._id) {
+          var t = rawOf(sh), m = sh.media.mediaText;
+          sh._id = win.__nssheet(root, m && m !== 'all' ? '@media ' + m + '{' + t + '}' : t); sh._idV = v;
         }
-        return out.join(',') + '{' + r.body + '}';
-      }).join('\n');
+        if (sh._id) ids.push(sh._id);
+      });
+      win.__nsadopt(root, ids);
     }
-    /* tagn: one tag, or a list of tags (the rule is emitted once, its
-     * selectors scoped to each tag: declarations are parsed once) */
-    function scopeCss(text, tagn) {
-      return emitScoped(parsedOf(text), Array.isArray(tagn) ? tagn : [tagn]);
-    }
-    Object.defineProperty(win, '__nsScopeCss', { configurable: true, writable: true, enumerable: false, value: scopeCss });
-    /* batched: every component adopting its sheet would otherwise make
-     * NetSurf re-parse the combined sheet and restyle the page */
-    var adoptQueued = false;
+    var adoptQueued = false, docEls = [];
     function refreshAdopted() {
       if (adoptQueued) return;
       adoptQueued = true;
       Promise.resolve().then(function () { adoptQueued = false; refreshAdoptedNow(); });
     }
-    /* adopted sheets become <style> elements that are only ever added:
-     * each refresh emits, per sheet, the scopes (host tags) not yet
-     * emitted, so NetSurf parses each new piece once instead of the whole
-     * combined text again.  A changed or dropped sheet rebuilds all. */
-    var emitted = [];	/* { sh, raw, keys: {key: 1}, els: [] } */
-    /* a sheet's text, kept per version */
-    function rawOf(sh) {
-      var v = sh._ver || 0;
-      if (sh._rawV !== v || sh._raw === undefined) { sh._raw = sh._rules.map(function (r) { return r.cssText; }).join('\n'); sh._rawV = v; }
-      return sh._raw;
-    }
-    /* a big sheet shared by many components (a design system's base sheet)
-     * scoped per tag was emitted once per tag: 4.6 MB of CSS on Reddit.
-     * Scope it once to an attribute its hosts carry instead */
-    var BIG_SHEET = 8192, adoptIds = 0;
-    /* a design system's utility sheet adopted into every component is a
-     * copy of what the page already has as a document <style>.  Here
-     * shadow trees are light DOM, so the page's copy already styles them;
-     * scoped again it would also beat the page's own media-query variants
-     * (.hidden over s:flex) on content the host merely contains */
-    var docCssText = null, docCssLen = -1;
-    function docCss() {
-      var l = doc.querySelectorAll('style'), t = '', i;
-      for (i = 0; i < l.length; i++) if (!l[i].hasAttribute('data-ns-adopted')) t += l[i].textContent;
-      return t;
-    }
-    function dupOfDoc(sh) {
-      var nst = doc.querySelectorAll('style').length;
-      if (sh._dupV === (sh._ver || 0) && (sh._dup || sh._dupN === nst)) return sh._dup;
-      sh._dupN = nst;
-      var raw = rawOf(sh), parts = raw.split('}'), step = Math.max(1, (parts.length / 24) | 0), n = 0, hit = 0;
-      if (docCssText === null || docCssLen !== nst) { docCssText = docCss(); docCssLen = nst; }
-      for (var i = 0; i < parts.length; i += step) {
-        var p = parts[i], k = p.indexOf('{');
-        if (k < 0) continue;
-        var sel = p.slice(0, k).trim(), body = p.slice(k + 1);
-        if (!sel || sel.charAt(0) === '@' || !body) continue;
-        n++;
-        if (docCssText.indexOf(body) >= 0 && docCssText.indexOf(sel.split(',')[0].trim()) >= 0) hit++;
-      }
-      sh._dupV = sh._ver || 0;
-      sh._dup = n >= 8 && hit >= n * 0.9;
-      return sh._dup;
-    }
-    function attrOf(sh) { if (!sh._nsid) sh._nsid = ++adoptIds; return 'data-nsa-' + sh._nsid; }
+    /* only changed positions are made again, so that NetSurf parses each
+     * new sheet once */
     function refreshAdoptedNow() {
-      var want = [], i, j;
-      owners.forEach(function (o) {
-        var tagn = o.nodeType === 1 ? String(o.localName || o.nodeName).toLowerCase() : null;
-        (o.__nsAdopted || []).forEach(function (sh) {
-          if (sh._dis) return;
-          var key = tagn || '#document';
-          if (tagn && rawOf(sh).length > BIG_SHEET) {
-            if (dupOfDoc(sh)) return;
-            var an = attrOf(sh);
-            if (!o.hasAttribute(an)) o.setAttribute(an, '');
-            key = '@attr';
-          }
-          for (var k = 0; k < want.length; k++) {
-            if (want[k].sh === sh) { if (want[k].keys.indexOf(key) < 0) want[k].keys.push(key); return; }
-          }
-          want.push({ sh: sh, keys: [key] });
-        });
-      });
-      var rebuild = false;
-      for (i = 0; i < emitted.length && !rebuild; i++) {
-        var e = emitted[i], w = null;
-        for (j = 0; j < want.length; j++) if (want[j].sh === e.sh) { w = want[j]; break; }
-        if (!w) { rebuild = true; break; }
-        if (e.ver !== (e.sh._ver || 0)) { rebuild = true; break; }
-        for (var key in e.keys) if (key !== '@attr' && w.keys.indexOf(key) < 0) { rebuild = true; break; }
-      }
-      if (rebuild) {
-        emitted.forEach(function (e) { e.els.forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); });
-        emitted = [];
-      }
-      var parent = doc.head || doc.documentElement;
-      want.forEach(function (w) {
-        var e = null;
-        for (j = 0; j < emitted.length; j++) if (emitted[j].sh === w.sh) { e = emitted[j]; break; }
-        if (!e) {
-          e = { sh: w.sh, ver: w.sh._ver || 0, raw: rawOf(w.sh), keys: {}, els: [] };
-          emitted.push(e);
-        }
-        var fresh = w.keys.filter(function (k) { return !e.keys[k]; });
-        if (!fresh.length) return;
-        var txt = '', tags = [];
-        fresh.forEach(function (k) { e.keys[k] = 1; if (k === '#document') txt += e.raw + '\n'; else if (k === '@attr') tags.push('[' + attrOf(w.sh) + ']'); else tags.push(k); });
-        if (tags.length) txt += scopeCss(e.raw, tags);
-        if (!txt) return;
+      var want = (doc && doc.__nsAdopted || []).filter(function (sh) { return !sh._dis; }), i = 0;
+      while (i < want.length && i < docEls.length && docEls[i].sh === want[i] && docEls[i].v === (want[i]._ver || 0)) i++;
+      docEls.splice(i).forEach(function (e) { if (e.el.parentNode) e.el.parentNode.removeChild(e.el); });
+      for (; i < want.length; i++) {
         var st = doc.createElement('style');
         st.setAttribute('data-ns-adopted', '');
-        st.textContent = txt;
-        parent.appendChild(st);
-        e.els.push(st);
+        st.textContent = rawOf(want[i]);
+        (doc.head || doc.documentElement).appendChild(st);
+        docEls.push({ sh: want[i], v: want[i]._ver || 0, el: st });
+      }
+    }
+    /* sheets changed after they were adopted */
+    function adoptedChanged(list) {
+      owners.forEach(function (o) {
+        if (!o.__nsAdopted.some(function (sh) { return list.indexOf(sh) >= 0; })) return;
+        if (o.nodeType === 11) adoptIn(o); else refreshAdopted();
       });
     }
     function adoptProp(P) {
       if (!P) return;
+      function set(o, a) {
+        a.forEach(function (sh) { if (!(sh instanceof Sheet) || sh._el) throw win.__nsDOMErr('NotAllowedError'); });
+        Object.defineProperty(o, '__nsAdopted', { value: a, configurable: true, writable: true });
+        owners.add(o);
+        if (o.nodeType === 11) { if (o.host) adoptIn(o); } else refreshAdopted();
+      }
       Object.defineProperty(P, 'adoptedStyleSheets', { configurable: true,
-        get: function () { return this.__nsAdopted ? this.__nsAdopted.slice() : []; },
-        set: function (v) {
-          var a = Array.prototype.slice.call(v || []);
-          a.forEach(function (sh) { if (!(sh instanceof Sheet) || sh._el) throw win.__nsDOMErr('NotAllowedError'); });
-          Object.defineProperty(this, '__nsAdopted', { value: a, configurable: true, writable: true });
-          owners.add(this);
-          refreshAdopted();
-        } });
+        get: function () {
+          /* root.adoptedStyleSheets.push(sheet) works too */
+          var o = this, a = o.__nsAdopted ? o.__nsAdopted.slice() : [];
+          ['push', 'pop', 'shift', 'unshift', 'splice', 'reverse', 'sort'].forEach(function (k) {
+            Object.defineProperty(a, k, { value: function () { var r = Array.prototype[k].apply(a, arguments); set(o, a.slice()); return r; } });
+          });
+          return a;
+        },
+        set: function (v) { set(this, Array.prototype.slice.call(v || [])); } });
     }
-    adoptProp(DP); adoptProp(EP);
+    adoptProp(DP); adoptProp(win.ShadowRoot && win.ShadowRoot.prototype);
     function tag(e) { return e && e.nodeName ? String(e.nodeName).toLowerCase() : ''; }
     function sheetOf(el) {
       var t = tag(el);
@@ -4822,6 +4765,9 @@
     var PROTO = { mark: cls('PerformanceMark', PE).prototype, measure: cls('PerformanceMeasure', PE).prototype,
       navigation: cls('PerformanceNavigationTiming', PRT).prototype, resource: PRT.prototype, paint: cls('PerformancePaintTiming', PE).prototype };
     cls('PerformanceObserverEntryList');
+    var PNV = cls('PerformanceNavigation');
+    [['TYPE_NAVIGATE', 0], ['TYPE_RELOAD', 1], ['TYPE_BACK_FORWARD', 2], ['TYPE_RESERVED', 255]].forEach(function (c) { if (!(c[0] in PNV)) PNV[c[0]] = PNV.prototype[c[0]] = c[1]; });
+    cls('PerformanceTiming');
     function entry(name, type, start, dur, detail) {
       var e = Object.create(PROTO[type] || PE.prototype);
       e.name = String(name); e.entryType = type; e.startTime = start; e.duration = dur; e.detail = detail === undefined ? null : detail;
@@ -5231,7 +5177,8 @@
         return;
       }
       /* activation behaviour of the nearest activatable ancestor */
-      for (var n = el; n && n.nodeType === 1; n = n.parentNode) {
+      for (var n = el; n && n.nodeType !== 9; n = flatUp(n)) {
+        if (n.nodeType !== 1) continue;
         var nt = tag(n), ty = String(n.type || '').toLowerCase();
         if ((nt === 'a' || nt === 'area') && n.getAttribute('href') !== null) {
           var href = n.href || n.getAttribute('href');
@@ -5265,11 +5212,11 @@
 
   /* Custom elements: constructible HTMLElement (and HTML*Element), with
    * upgrades and lifecycle callbacks driven by libdom's mutation events.
-   * Shadow roots stay light DOM (attachShadow returns the host). */
+   */
   (function () {
     var HE = win.HTMLElement;
     if (typeof HE !== 'function' || !HE.prototype || !doc) return;
-    var reg = {}, byCtor = new Map(), waiting = {}, done = new WeakSet(), stack = [], count = 0, NAMES = '';
+    var reg = {}, byCtor = new Map(), waiting = {}, done = new WeakSet(), stack = [], count = 0;
     var nativeCE = doc.createElement;
     var VALID = /^[a-z][.0-9_a-z·À-￿-]*-[.0-9_a-z·À-￿-]*$/;
     var RESERVED = /^(annotation-xml|color-profile|font-face|font-face-src|font-face-uri|font-face-format|font-face-name|missing-glyph)$/;
@@ -5302,13 +5249,11 @@
         }
       if (el.isConnected) call(el, 'connectedCallback');
     }
-    function each(root, fn, names) {
+    function each(root, fn, name) {
       if (!count || !root || (root.nodeType !== 1 && root.nodeType !== 9 && root.nodeType !== 11)) return;
-      if (root.nodeType === 1 && defOf(root)) fn(root);
-      if (root.querySelectorAll && root.firstChild) {
-        var l = root.querySelectorAll(names || NAMES);
-        for (var i = 0; i < l.length; i++) fn(l[i]);
-      }
+      /* one native walk, through shadow trees; not into templates */
+      var l = NSFLAT(9, root, name || '');
+      for (var i = 0; i < l.length; i++) if (name || defOf(l[i])) fn(l[i]);
     }
     /* an element made by `new` or createElement: the constructor builds it */
     function makeCtor(Base, tagFor) {
@@ -5345,18 +5290,8 @@
       if (ok) return;
       ok = true;
       doc.addEventListener('DOMNodeInserted', function (e) {
-        var t = e.target, p = t && t.parentNode;
-        /* a <style> put straight into an (emulated) shadow root: scope it */
-        if (t && t.nodeType === 1 && p && p.__nsShadowHost && String(t.nodeName).toUpperCase() === 'STYLE' && !t.__nsScopedStyle && win.__nsScopeCss) {
-          try {
-            Object.defineProperty(t, '__nsScopedStyle', { value: true, configurable: true });
-            t.textContent = win.__nsScopeCss(t.textContent || '', String(p.localName || p.nodeName).toLowerCase());
-          } catch (x) { /* ignore */ }
-        }
+        var t = e.target;
         each(t, function (el) { if (done.has(el)) { if (el.isConnected) call(el, 'connectedCallback'); } else upgrade(el); });
-        /* shadow content rendered into a host: its slots decide what of
-         * the host's own children shows */
-        if (t && t.nodeType === 1 && p && p.__nsShadowHost && win.__nsSyncSlots) win.__nsSyncSlots(t);
       }, true);
       doc.addEventListener('DOMNodeRemoved', function (e) {
         each(e.target, function (el) { if (done.has(el)) call(el, 'disconnectedCallback'); });
@@ -5381,11 +5316,9 @@
         reg[name] = d;
         byCtor.set(ctor, d);
         count++;
-        NAMES = Object.keys(reg).map(function (n) { var x = reg[n]; return x.ext ? x.ext + '[is="' + n + '"]' : n; }).join(',');
         listen();
-        /* only elements of this name can upgrade now: one selector, so no
-         * document-order sort of every defined element */
-        each(doc, upgrade, d.ext ? d.ext + '[is="' + name + '"]' : name);
+        /* only elements of this name can upgrade now */
+        each(doc, upgrade, d.ext ? '' : name);
         if (waiting[name]) { waiting[name].res(ctor); delete waiting[name]; }
       },
       get: function (name) { var d = reg[String(name)]; return d ? d.ctor : undefined; },
@@ -6565,8 +6498,8 @@
        * location and hashchange listeners see it */
       doc.addEventListener('click', function (e) {
         if (e.defaultPrevented || e.button) return;
-        var a = e.target;
-        while (a && !(a.nodeType === 1 && /^(a|area)$/i.test(a.nodeName) && a.hasAttribute('href'))) a = a.parentNode;
+        var a = origin(e);
+        while (a && !(a.nodeType === 1 && /^(a|area)$/i.test(a.nodeName) && a.hasAttribute('href'))) a = flatUp(a);
         if (!a || (a.getAttribute('target') && a.getAttribute('target') !== '_self') || a.hasAttribute('download')) return;
         var h = a.getAttribute('href');
         if (!h || h.indexOf('#') < 0) return;
@@ -6587,6 +6520,7 @@
   (function () {
     var NP = win.Node && win.Node.prototype ? win.Node.prototype : protoWith(doc, 'contains');
     if (!NP) return;
+    if (typeof NP.isSameNode !== 'function') force(NP, 'isSameNode', function (o) { return o === this; });
     force(NP, 'contains', function (o) { return o != null && contains(this, o); });
     function chain(n) { var a = []; while (n) { a.unshift(n); n = n.parentNode; } return a; }
     force(NP, 'compareDocumentPosition', function (o) {
@@ -7249,7 +7183,7 @@
       this.timeline = doc.timeline || null;
       this.playbackRate = 1;
       this.onfinish = null; this.oncancel = null; this.onremove = null;
-      this.replaceState = 'active';
+      this._rs = 'active';
       this._state = 'idle'; this._start = null; this._hold = null; this._timer = 0; this._kept = null;
       this._newPromises();
     }
@@ -7260,6 +7194,7 @@
     Object.defineProperties(Animation.prototype, {
       playState: { get: function () { return this._state; }, configurable: true },
       pending: { get: function () { return false; }, configurable: true },
+      replaceState: { get: function () { return this._rs; }, configurable: true },
       startTime: { get: function () { return this._start; }, set: function (v) { this._start = v === null ? null : +v; }, configurable: true },
       currentTime: {
         get: function () {
@@ -7347,7 +7282,7 @@
       reverse: { value: function () { this.playbackRate = -this.playbackRate; if (this._state === 'finished' || this._state === 'idle') { this._state = 'idle'; this.play(); } else this._arm(); }, writable: true, configurable: true },
       updatePlaybackRate: { value: function (r) { this.playbackRate = +r; this._arm(); }, writable: true, configurable: true },
       commitStyles: { value: function () { var ef = this.effect; if (ef && ef.target) apply(ef.target, endValues(ef._kf, this.playbackRate < 0)); }, writable: true, configurable: true },
-      persist: { value: function () { this.replaceState = 'persisted'; }, writable: true, configurable: true }
+      persist: { value: function () { this._rs = 'persisted'; }, writable: true, configurable: true }
     });
     try { Object.defineProperty(Animation.prototype, Symbol.toStringTag, { value: 'Animation' }); } catch (x) { /* ignore */ }
     force(win, 'KeyframeEffect', KeyframeEffect);
@@ -7590,7 +7525,10 @@
      * inline module may call what an earlier module defines) */
     var chain = Promise.resolve();
     function noop() {}
+    var dataMods = 0;
     Object.defineProperty(win, '__nsRunModule', { configurable: true, value: function (url, text) {
+      /* <script type="module" src="data:...">: a short name of its own */
+      if (/^data:/i.test(url)) url = String(win.location.href).replace(/#.*/, '') + '#data-module-' + (++dataMods);
       pending++;
       var loaded = graph(url, text);
       loaded.then(null, noop);
@@ -7975,9 +7913,9 @@
     });
     /* popovertarget buttons, and light dismiss of auto popovers */
     doc.addEventListener('click', function (e) {
-      var t = e.target, btn = null;
-      for (var n = t; n && n.nodeType === 1; n = n.parentNode)
-        if (/^(button|input)$/i.test(n.nodeName) && (n.hasAttribute('popovertarget') || n.__nsPopTarget)) { btn = n; break; }
+      var t = origin(e), btn = null;
+      for (var n = t; n && n.nodeType !== 9; n = flatUp(n))
+        if (n.nodeType === 1 && /^(button|input)$/i.test(n.nodeName) && (n.hasAttribute('popovertarget') || n.__nsPopTarget)) { btn = n; break; }
       if (btn && !e.defaultPrevented && !btn.disabled) {
         var pop = btn.popoverTargetElement, act = btn.popoverTargetAction;
         if (pop && state(pop) !== null) {

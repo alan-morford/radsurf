@@ -95,6 +95,9 @@ typedef enum {
 	IS_CONTENTS = 1 << 13,	/* display: contents: not in the tree; only
 				 * passes its style on to its children */
 	HOIST_Z_DONE = 1 << 15,	/* hoist_z is computed */
+	FILLS_VIEW  = 1 << 19,	/* position: fixed over the whole viewport: its
+				 * background goes on down the page, as fixed
+				 * boxes scroll with it here */
 	UNPLACED    = 1 << 18,	/* flex or grid item whose height came from
 				 * its last measuring: contents not laid out
 				 * in this pass yet */
@@ -287,7 +290,9 @@ struct box {
 	 */
 	struct box *layer_floats;
 
-	/** Next in the layer_floats list. */
+	/** Next in the layer_floats list. On a box that is not positioned the
+	 * list holds position: fixed boxes inside it, painted after it
+	 * among its parent's positioned children (see layout.c). */
 	struct box *next_layer_float;
 
 	/**

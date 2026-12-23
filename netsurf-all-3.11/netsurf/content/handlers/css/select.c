@@ -34,6 +34,8 @@
 #include "css/css.h"
 #include "css/css_flatten.h"
 #include "css/select.h"
+#include "html/private.h"
+#include "html/shadow.h"
 
 static css_error node_name(void *pw, void *node, css_qname *qname);
 static css_error node_classes(void *pw, void *node,
@@ -97,6 +99,8 @@ static css_error parent_style(void *pw, void *node,
 		const css_computed_style **parent);
 static css_error first_child_node(void *pw, void *node, void **child);
 static css_error next_sibling_node(void *pw, void *node, void **sibling);
+static css_error node_scope(void *pw, void *node, uint32_t index,
+		struct css_select_scope *scope);
 
 /**
  * Selection callback table for libcss
@@ -142,7 +146,8 @@ static css_select_handler selection_handler = {
 	get_libcss_node_data,
 	parent_style,
 	first_child_node,
-	next_sibling_node
+	next_sibling_node,
+	node_scope
 };
 
 /** n (a reference) or the first element after it; none is kept */
@@ -338,6 +343,102 @@ static void nscss_dom_user_data_handler(dom_node_operation operation,
 	}
 }
 
+/** note where a node is: in which shadow tree, and slotted into which */
+static void nscss_scope_begin(nscss_select_ctx *ctx, dom_node *n)
+{
+	dom_node *slot;
+
+	ctx->node = n;
+	ctx->host = ctx->slot = NULL;
+	ctx->n_slots = 0;
+	if (!dom_shadow_used())
+		return;
+	ctx->host = dom_node_shadow_host(dom_node_containing_shadow(n));
+	if (ctx->html == NULL)
+		return;
+	if (ctx->host != NULL) {
+		css_select_ctx *own = html_shadow_select_ctx(ctx->html,
+				dom_node_containing_shadow(n));
+		if (own != NULL)
+			ctx->ctx = own;
+	}
+	for (slot = dom_node_assigned_slot(n);
+	     slot != NULL && ctx->n_slots < NSCSS_SLOTS;
+	     slot = dom_node_assigned_slot(slot))
+		ctx->slots[ctx->n_slots++] = slot;
+}
+
+/** the slot a node is in, as seen from the scope being selected from */
+static dom_node *nscss_slot_of(void *pw, void *node)
+{
+	const nscss_select_ctx *ctx = pw;
+
+	if (!dom_shadow_used() || ctx == NULL || node != ctx->node)
+		return NULL;
+	return ctx->slot;
+}
+
+/** the scopes with rules for a node: see css_select_handler */
+static css_error node_scope(void *pw, void *node, uint32_t index,
+		struct css_select_scope *scope)
+{
+	nscss_select_ctx *ctx = pw;
+	dom_document_fragment *root = NULL;
+
+	scope->ctx = NULL;
+	scope->slot = NULL;
+	scope->part = false;
+	if (dom_shadow_used() && ctx->html != NULL) {
+		/* lowest first: its own shadow tree's :host rules, then
+		 * the innermost slot's */
+		root = dom_node_shadow_root(node);
+		if (root != NULL && index-- == 0) {
+			ctx->host = node;
+			ctx->slot = NULL;
+			scope->host = node;
+			scope->ctx = html_shadow_select_ctx(ctx->html, root);
+			if (scope->ctx != NULL)
+				return CSS_OK;
+			index = ctx->n_slots + 1;	/* no memory: go on */
+		}
+		if (index < ctx->n_slots) {
+			ctx->slot = ctx->slots[ctx->n_slots - 1 - index];
+			root = dom_node_containing_shadow(ctx->slot);
+			ctx->host = dom_node_shadow_host(root);
+			scope->host = ctx->host;
+			scope->slot = ctx->slot;
+			scope->ctx = html_shadow_select_ctx(ctx->html, root);
+			if (scope->ctx != NULL)
+				return CSS_OK;
+		} else if (index == ctx->n_slots &&
+			   (root = dom_node_containing_shadow(node)) != NULL) {
+			/* a part of a shadow tree, from the scope outside */
+			bool part = false;
+			dom_element_has_attribute((dom_element *) node,
+					corestring_dom_part, &part);
+			if (part) {
+				ctx->slot = dom_node_shadow_host(root);
+				root = dom_node_containing_shadow(ctx->slot);
+				ctx->host = dom_node_shadow_host(root);
+				scope->host = ctx->host;
+				scope->slot = ctx->slot;
+				scope->part = true;
+				scope->ctx = root == NULL ?
+					ctx->html->select_ctx :
+					html_shadow_select_ctx(ctx->html, root);
+				if (scope->ctx != NULL)
+					return CSS_OK;
+			}
+		}
+	}
+	/* its own scope */
+	ctx->slot = NULL;
+	ctx->host = dom_node_shadow_host(dom_node_containing_shadow(node));
+	scope->slot = NULL;
+	scope->host = ctx->host;
+	return CSS_OK;
+}
+
 /**
  * Get style selection results for an element
  *
@@ -358,6 +459,8 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
 	css_select_results *styles;
 	int pseudo_element;
 	css_error error;
+
+	nscss_scope_begin(ctx, n);
 
 	/* Select style for node */
 	error = css_select_style(ctx->ctx, n, unit_len_ctx, media, inline_style,
@@ -746,9 +849,19 @@ css_error node_id(void *pw, void *node, lwc_string **id)
 css_error named_ancestor_node(void *pw, void *node,
 		const css_qname *qname, void **ancestor)
 {
+	dom_node *slot = nscss_slot_of(pw, node);
+
+	if (slot != NULL) {
+		bool match = false;
+		*ancestor = slot;
+		if (node_has_name(pw, slot, qname, &match) == CSS_OK && match)
+			return CSS_OK;
+		node = slot;
+	}
 	dom_element_named_ancestor_node(node, qname->name,
 			(struct dom_element **)ancestor);
 	dom_node_unref(*ancestor);
+	/* (by its name, nothing selects the host from in its shadow tree) */
 
 	return CSS_OK;
 }
@@ -767,6 +880,14 @@ css_error named_ancestor_node(void *pw, void *node,
 css_error named_parent_node(void *pw, void *node,
 		const css_qname *qname, void **parent)
 {
+	dom_node *slot = nscss_slot_of(pw, node);
+
+	if (slot != NULL) {
+		bool match = false;
+		css_error error = node_has_name(pw, slot, qname, &match);
+		*parent = match ? slot : NULL;
+		return error;
+	}
 	dom_element_named_parent_node(node, qname->name,
 			(struct dom_element **)parent);
 	dom_node_unref(*parent);
@@ -918,7 +1039,26 @@ css_error named_generic_sibling_node(void *pw, void *node,
  */
 css_error parent_node(void *pw, void *node, void **parent)
 {
+	const nscss_select_ctx *ctx = pw;
+
+	if (dom_shadow_used() && ctx != NULL) {
+		dom_node *slot = nscss_slot_of(pw, node);
+		if (slot != NULL) {
+			*parent = slot;
+			return CSS_OK;
+		}
+		if (node == ctx->host) {
+			*parent = NULL;
+			return CSS_OK;
+		}
+	}
 	dom_element_parent_node(node, (struct dom_element **)parent);
+	if (*parent == NULL) {
+		if (dom_shadow_used())	/* the top of a shadow tree */
+			*parent = dom_node_shadow_host(
+					dom_node_containing_shadow(node));
+		return CSS_OK;
+	}
 	dom_node_unref(*parent);
 
 	return CSS_OK;
@@ -1868,7 +2008,7 @@ void nscss_hover_set(const void *owner, dom_node *node)
 		} else {
 			dom_node_unref(node);
 		}
-		if (dom_node_get_parent_node(node, &parent) != DOM_NO_ERR)
+		if (html_flat_parent(node, &parent) != DOM_NO_ERR)
 			parent = NULL;
 		node = parent;
 	}
@@ -2149,6 +2289,9 @@ void nscss_webos_clear_node_data(struct dom_node *root)
 	n = dom_node_ref(root);
 	while (n != NULL) {
 		dom_node_type type;
+		if (dom_node_shadow_root(n) != NULL)
+			nscss_webos_clear_node_data((struct dom_node *)
+					dom_node_shadow_root(n));
 		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
 		    type == DOM_ELEMENT_NODE) {
 			void *old = NULL;

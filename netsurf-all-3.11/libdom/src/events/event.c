@@ -7,6 +7,7 @@
 
 #include <assert.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #include "events/event.h"
@@ -59,6 +60,8 @@ dom_exception _dom_event_initialise(dom_event *evt)
 	evt->target = NULL;
 	evt->current = NULL;
 	evt->phase = 0;
+	evt->composed_set = evt->composed = false;
+	evt->origin = NULL;
 
 	evt->refcnt = 1;
 	evt->in_dispatch = false;
@@ -405,5 +408,51 @@ dom_exception _dom_event_set_is_trusted(dom_event *evt, bool trusted)
 {
 	evt->is_trusted = trusted;
 
+	return DOM_NO_ERR;
+}
+
+/* exported function documented in dom/events/event.h */
+dom_exception _dom_event_set_composed(dom_event *evt, bool composed)
+{
+	evt->composed_set = true;
+	evt->composed = composed;
+	return DOM_NO_ERR;
+}
+
+/* exported function documented in dom/events/event.h */
+dom_exception _dom_event_get_composed(dom_event *evt, bool *composed)
+{
+	/* the events that are composed when a user makes them */
+	static const char *const names[] = {
+		"click", "dblclick", "auxclick", "contextmenu", "mousedown",
+		"mouseup", "mousemove", "mouseover", "mouseout", "touchstart",
+		"touchend", "touchmove", "touchcancel", "pointerdown",
+		"pointerup", "pointermove", "pointerover", "pointerout",
+		"pointercancel", "gotpointercapture", "lostpointercapture",
+		"keydown", "keyup", "keypress", "focus", "blur", "focusin",
+		"focusout", "input", "beforeinput", "wheel", "copy", "cut",
+		"paste", "compositionstart", "compositionupdate",
+		"compositionend", "dragstart", "drag", "dragend", "dragenter",
+		"dragleave", "dragover", "drop", "selectstart"
+	};
+	size_t i, l;
+
+	*composed = evt->composed;
+	if (evt->composed_set || evt->type == NULL)
+		return DOM_NO_ERR;
+	l = dom_string_byte_length(evt->type);
+	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+		if (strlen(names[i]) == l && memcmp(names[i],
+				dom_string_data(evt->type), l) == 0)
+			*composed = true;
+	return DOM_NO_ERR;
+}
+
+/* exported function documented in dom/events/event.h */
+dom_exception _dom_event_get_origin(dom_event *evt, dom_event_target **target)
+{
+	*target = evt->origin != NULL ? evt->origin : evt->target;
+	if (*target != NULL)
+		dom_node_ref(*target);
 	return DOM_NO_ERR;
 }

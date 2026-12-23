@@ -45,6 +45,7 @@
 #include "html/html.h"
 #include "html/private.h"
 #include "html/css.h"
+#include "html/shadow.h"
 
 static nsurl *html_default_stylesheet_url;
 static nsurl *html_adblock_stylesheet_url;
@@ -118,6 +119,7 @@ html_convert_css_callback(hlcache_handle *css,
 		NSLOG(netsurf, INFO, "done stylesheet slot %d '%s'", i,
 		      nsurl_access(hlcache_handle_get_url(css)));
 		if (s->old_sheet != NULL) {
+			html_shadow_flush(parent);
 			hlcache_handle_release(s->old_sheet);
 			s->old_sheet = NULL;
 		}
@@ -301,6 +303,7 @@ html_css_process_modified_style(html_content *c, struct html_stylesheet *s)
 			case CONTENT_STATUS_DONE:
 				/* keep styling with it until the new one is
 				 * done: no unstyled flash while it converts */
+				html_shadow_flush(c);
 				if (s->old_sheet != NULL)
 					hlcache_handle_release(s->old_sheet);
 				s->old_sheet = s->sheet;
@@ -382,6 +385,12 @@ bool html_css_update_style(html_content *c, dom_node *style)
 {
 	unsigned int i;
 	struct html_stylesheet *s;
+
+	/* a shadow tree's: see html/shadow.c */
+	if (dom_node_containing_shadow(style) != NULL) {
+		html_webos_document_changed(c);
+		return true;
+	}
 
 	/* Find sheet */
 	for (i = 0, s = c->stylesheets;	i != c->stylesheet_count; i++, s++) {
@@ -610,6 +619,7 @@ nserror html_css_free_stylesheets(html_content *html)
 	unsigned int i;
 
 	guit->misc->schedule(-1, html_css_process_modified_styles, html);
+	html_shadow_fini(html);
 
 	for (i = 0; i != html->stylesheet_count; i++) {
 		if (html->stylesheets[i].sheet != NULL) {
@@ -822,6 +832,79 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
 	/* return new selection context to caller */
 	*ret_select_ctx = select_ctx;
 	return NSERROR_OK;
+}
+
+
+/** the origin of one of the first STYLESHEET_START stylesheets */
+static css_origin html_css_base_origin(unsigned int i)
+{
+	return i < STYLESHEET_USER && i != STYLESHEET_ADBLOCK ?
+			CSS_ORIGIN_UA : CSS_ORIGIN_USER;
+}
+
+/* exported function documented in html/css.h */
+void html_css_base_sheets(html_content *c, css_stylesheet ***sheets,
+		unsigned int *n)
+{
+	unsigned int i;
+
+	*n = 0;
+	*sheets = calloc(STYLESHEET_START, sizeof(css_stylesheet *));
+	if (*sheets == NULL)
+		return;
+	for (i = STYLESHEET_BASE; i < STYLESHEET_START; i++) {
+		struct html_stylesheet *h = &c->stylesheets[i];
+		if (!h->unused && h->sheet != NULL &&
+		    hlcache_handle_get_content(h->sheet) != NULL &&
+		    nscss_get_stylesheet(h->sheet) != NULL)
+			(*sheets)[(*n)++] = nscss_get_stylesheet(h->sheet);
+	}
+}
+
+/* exported function documented in html/css.h */
+nserror html_css_shadow_context(html_content *c, unsigned int n_base,
+		css_stylesheet **sheets, unsigned int n, css_select_ctx **ctx)
+{
+	unsigned int i, b = STYLESHEET_BASE;
+	css_error error = css_select_ctx_create(ctx);
+
+	for (i = 0; error == CSS_OK && i < n; i++) {
+		css_origin origin = CSS_ORIGIN_AUTHOR;
+		if (i < n_base) {
+			while (c->stylesheets[b].sheet == NULL ||
+			       hlcache_handle_get_content(
+					c->stylesheets[b].sheet) == NULL ||
+			       nscss_get_stylesheet(c->stylesheets[b].sheet) !=
+					sheets[i])
+				b++;
+			origin = html_css_base_origin(b);
+		}
+		error = css_select_ctx_append_sheet(*ctx, sheets[i], origin,
+				"screen");
+		if (error != CSS_OK)
+			css_select_ctx_destroy(*ctx);
+	}
+	return css_error_to_nserror(error);
+}
+
+/* exported function documented in html/css.h */
+css_stylesheet *html_css_shadow_link(html_content *c, dom_node *link)
+{
+	unsigned int i;
+
+	for (i = STYLESHEET_START; i < c->stylesheet_count; i++)
+		if (c->stylesheets[i].node == link)
+			break;
+	if (i == c->stylesheet_count) {
+		/* (not inserted by itself: with what it is in) */
+		html_css_process_link(c, link);
+		if (i >= c->stylesheet_count)
+			return NULL;
+	}
+	if (c->stylesheets[i].sheet == NULL ||
+	    content_get_status(c->stylesheets[i].sheet) != CONTENT_STATUS_DONE)
+		return NULL;
+	return nscss_get_stylesheet(c->stylesheets[i].sheet);
 }
 
 

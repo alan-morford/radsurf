@@ -43,6 +43,7 @@
 
 #include "html/html.h"
 #include "html/private.h"
+#include "html/shadow.h"
 #include <nsutils/time.h>
 #include "desktop/gui_internal.h"
 #include "netsurf/misc.h"
@@ -249,6 +250,7 @@ nserror html_script_exec(html_content *c, bool allow_defer)
 #endif
 				{
 				js_set_current_script(c->jsthread, s->node);
+				html_shadow_templates(c);
 				script_handler(c->jsthread, data, size,
 					       nsurl_access(hlcache_handle_get_url(s->data.handle)));
 				js_set_current_script(c->jsthread, NULL);
@@ -502,6 +504,7 @@ convert_script_sync_cb(hlcache_handle *script,
 			size_t size;
 			data = content_get_source_data(s->data.handle, &size );
 			js_set_current_script(parent->jsthread, s->node);
+			html_shadow_templates(parent);
 			script_handler(parent->jsthread, data, size,
 				       nsurl_access(hlcache_handle_get_url(s->data.handle)));
 			s = &parent->scripts[i];
@@ -801,6 +804,7 @@ exec_inline_script(html_content *c, dom_node *node, dom_string *mimetype)
 		snprintf(iname, sizeof iname, "\001%.*s",
 			 (int)(pl < sizeof iname - 2 ? pl : sizeof iname - 2), pu);
 		js_set_current_script(c->jsthread, node);
+		html_shadow_templates(c);
 		script_handler(c->jsthread,
 			       (const uint8_t *)dom_string_data(script),
 			       dom_string_byte_length(script),

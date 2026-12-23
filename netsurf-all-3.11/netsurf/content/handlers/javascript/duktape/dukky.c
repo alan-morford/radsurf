@@ -523,6 +523,15 @@ static void dukky_node_svg_proto(duk_context *ctx, struct dom_node *node)
 	dom_string *ns = NULL;
 	bool svg;
 
+	if (dom_node_shadow_host(node) != NULL) {
+		/* a shadow root: modern.js's ShadowRoot.prototype */
+		duk_get_global_string(ctx, "__nsShadowProto");
+		if (duk_is_object(ctx, -1))
+			duk_set_prototype(ctx, -2);
+		else
+			duk_pop(ctx);
+		return;
+	}
 	if (dom_node_get_node_type(node, &t) != DOM_NO_ERR ||
 	    t != DOM_ELEMENT_NODE)
 		return;

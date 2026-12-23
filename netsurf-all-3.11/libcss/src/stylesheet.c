@@ -901,7 +901,8 @@ css_error css__stylesheet_selector_destroy(css_stylesheet *sheet,
 			if (detail->qname.ns != NULL)
 				lwc_string_unref(detail->qname.ns);
 			lwc_string_unref(detail->qname.name);
-			if (detail->type >= CSS_SELECTOR_HAS)
+			if (detail->type >= CSS_SELECTOR_HAS &&
+					detail->value.has != NULL)
 				css__stylesheet_has_destroy(sheet,
 						detail->value.has);
 
@@ -924,7 +925,8 @@ css_error css__stylesheet_selector_destroy(css_stylesheet *sheet,
 		if (detail->qname.ns != NULL)
 			lwc_string_unref(detail->qname.ns);
 		lwc_string_unref(detail->qname.name);
-		if (detail->type >= CSS_SELECTOR_HAS)
+		if (detail->type >= CSS_SELECTOR_HAS &&
+				detail->value.has != NULL)
 			css__stylesheet_has_destroy(sheet,
 					detail->value.has);
 
@@ -1044,11 +1046,21 @@ css_error css__stylesheet_selector_append_specific(css_stylesheet *sheet,
 	case CSS_SELECTOR_ATTRIBUTE_SUBSTRING:
 		(*parent)->specificity += CSS_SPECIFICITY_C;
 		break;
+	case CSS_SELECTOR_HOST:
+		(*parent)->specificity += CSS_SPECIFICITY_C;
+		goto most_inside;
+	case CSS_SELECTOR_PART:
+		(*parent)->specificity += CSS_SPECIFICITY_D;
+		break;
+	case CSS_SELECTOR_SLOTTED:
+		(*parent)->specificity += CSS_SPECIFICITY_D;
+		goto most_inside;
 	case CSS_SELECTOR_IS:
 		if (lwc_string_length(detail->qname.name) == 5)
 			break;	/* :where() counts for nothing */
 		/* fall through */
-	case CSS_SELECTOR_HAS: {
+	case CSS_SELECTOR_HAS:
+	most_inside: {
 		/* as the most specific one inside */
 		const struct css_has *h;
 		uint32_t most = 0;

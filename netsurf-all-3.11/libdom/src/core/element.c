@@ -24,6 +24,7 @@
 
 #include "core/attr.h"
 #include "core/document.h"
+#include "core/doc_fragment.h"
 #include "core/element.h"
 #include "core/node.h"
 #include "core/namednodemap.h"
@@ -722,6 +723,7 @@ dom_exception _dom_element_initialise(struct dom_document *doc,
 
 	el->n_classes = 0;
 	el->classes = NULL;
+	el->shadow = NULL;
 
 	return DOM_NO_ERR;
 }
@@ -733,6 +735,8 @@ dom_exception _dom_element_initialise(struct dom_document *doc,
  */
 void _dom_element_finalise(struct dom_element *ele)
 {
+	_dom_element_drop_shadow(ele);
+
 	/* Destroy attributes attached to this node */
 	if (ele->attributes != NULL) {
 		_dom_element_attr_list_destroy(ele->attributes);
@@ -1699,6 +1703,7 @@ dom_exception _dom_element_copy_internal(dom_element *old, dom_element *new)
 
 	new->id_ns = NULL;
 	new->id_name = NULL;
+	new->shadow = NULL;
 
 	/* TODO: deal with dom_type_info, it get no definition ! */
 

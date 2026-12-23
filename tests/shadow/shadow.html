@@ -1,0 +1,62 @@
+<!DOCTYPE html><html><head><meta charset=utf-8><title>shadow</title>
+<style>
+body{margin:0;font:16px Arial} p{margin:0;color:rgb(0,0,255)} .big{font-size:30px}
+#h3{border-top-width:7px} x-item{color:rgb(9,9,9)}
+</style></head><body>
+<div id=h1 style="width:400px"><p id=l1 slot=a>light A</p><p id=l2>light default</p><b id=l3 slot=none>unassigned</b></div>
+<div id=dsd style="width:300px"><template shadowrootmode=open><style>div{height:40px;background:#ccc} ::slotted(span){color:rgb(1,2,3)}</style><div id=in><slot></slot></div></template><span id=dl>declared</span></div>
+<script>window.dsdEarly = !!document.getElementById('dsd').shadowRoot;</script>
+<div id=h3 style="width:200px"></div>
+<div id=btnhost></div>
+<x-wrap id=wrap><x-item id=it1>one</x-item><x-item id=it2>two</x-item></x-wrap>
+<style>x-p::part(lab){color:rgb(7,8,9);width:77px} x-p::part(lab two){height:44px} x-p.k::part(lab)::before{content:'zz'} em{color:rgb(10,0,0)}</style><x-p id=xp></x-p><form id=f><x-field id=xf></x-field></form>
+<script>
+var R=[];function T(n,v){R.push(n+'='+(typeof v==='object'?JSON.stringify(v):v));}
+function $(i){return document.getElementById(i)}
+function rc(e){if(!e)return 'none';var r=e.getBoundingClientRect();return [r.left,r.top,r.width,r.height].map(Math.round).join(',')}
+function cs(e,p){return getComputedStyle(e).getPropertyValue(p)}
+var W=function(){return new Promise(function(r){setTimeout(r,1200)})};
+async function run(){
+ var h=$('h1'),s=h.attachShadow({mode:'open'});
+ s.innerHTML='<style>p{color:rgb(255,0,0);margin:5px} :host{display:block;padding:3px} ::slotted(p){margin-left:20px;text-align:right} .big{font-size:12px}</style><p id=sp class=big>shadow p</p><div style="height:50px" id=w><slot name=a id=sa></slot></div><slot id=sd>fallback</slot><slot name=empty id=se><i id=fb>fb text</i></slot>';
+ T('isSR',s instanceof ShadowRoot); T('isDF',s instanceof DocumentFragment); T('same',h.shadowRoot===s); T('host',s.host===h); T('mode',s.mode);
+ T('kids',h.children.length); T('inner',h.innerHTML.length>0&&h.innerHTML.indexOf('shadow p')<0); T('docfind',document.getElementById('sp')===null&&document.querySelector('#sp')===null);
+ T('find',s.getElementById('sp').textContent+s.querySelector('p').id);
+ T('root',s.getElementById('sp').getRootNode()===s); T('croot',s.getElementById('sp').getRootNode({composed:true})===document); T('conn',s.getElementById('sp').isConnected); T('parent',s.firstChild.parentNode===s); T('srparent',s.parentNode);
+ T('pcolor',cs(s.getElementById('sp'),'color')); T('l1color',cs($('l1'),'color')); T('big',cs(s.getElementById('sp'),'font-size')); T('ml',cs($('l1'),'margin-left')); T('ta',cs($('l1'),'text-align')); T('pad',cs(h,'padding-top'));
+ await W();T('rh1',rc(h));T('rsp',rc(s.getElementById('sp')));T('rl1',rc($('l1')));T('rl2',rc($('l2')));T('rl3',rc($('l3')));T('rfb',rc(s.getElementById('fb')).split(',')[1]);
+ T('assigned',s.getElementById('sa').assignedNodes().map(function(n){return n.id}));T('aflat',s.getElementById('se').assignedNodes({flatten:true}).map(function(n){return n.id}));T('aslot',$('l1').assignedSlot===s.getElementById('sa'));T('aslot3',$('l3').assignedSlot);
+ // declarative
+ var d=$('dsd');T('dsdEarly',dsdEarly);T('dsd',!!d.shadowRoot);T('dsdkids',d.children.length+' '+d.children[0].id);T('dsdh',d.shadowRoot?rc(d):'');T('dsdc',cs($('dl'),'color'));T('nodiv',cs($('h3'),'background-color'));
+ // adopted
+ var h3=$('h3'),s3=h3.attachShadow({mode:'open'}),sh=new CSSStyleSheet();sh.replaceSync(':host{display:flex;border:2px solid;color:rgb(4,5,6)} :host([wide]) i{width:90px} :host(.x) i{height:33px} i{width:50px;height:20px;display:block}');
+ s3.adoptedStyleSheets=[sh];s3.innerHTML='<i></i><i></i>';await W();T('ad1',rc(s3.lastChild));T('bt',cs(h3,'border-top-width')+cs(h3,'border-left-width'));T('adc',cs(s3.firstChild,'color'));
+ h3.setAttribute('wide','');await W();T('ad2',rc(s3.lastChild));h3.className='x';await W();T('ad3',rc(s3.lastChild));sh.insertRule('i{margin-left:11px}',sh.cssRules.length);T('nrules',sh.cssRules.length);
+ // closed
+ var cl=document.createElement('div');cl.attachShadow({mode:'closed'});T('closed',cl.shadowRoot);try{cl.attachShadow({mode:'open'});T('twice','no error')}catch(e){T('twice',e.name)} try{document.createElement('img').attachShadow({mode:'open'});T('img','no')}catch(e){T('img',e.name)}
+ // events
+ var bh=$('btnhost'),bs=bh.attachShadow({mode:'open'});bs.innerHTML='<button id=b><slot></slot></button>';bh.innerHTML='<em id=em>press</em>';
+ var log=[];function L(n,where){n.addEventListener('click',function(e){log.push(where+':'+(e.target.id||e.target.nodeName)+(e.currentTarget===n?'':'?'))})}
+ L($('em'),'em');L(bs.querySelector('slot'),'slot');L(bs.getElementById('b'),'b');L(bs,'root');L(bh,'host');L(document,'doc');
+ var path;document.addEventListener('click',function(e){path=e.composedPath().map(function(n){return n===window?'win':n.id||n.nodeName})},{once:true});
+ $('em').click();T('evslot',log);T('path',path);log=[];bs.getElementById('b').click();T('evbtn',log);log=[];
+ bs.addEventListener('foo',function(){log.push('root')});bh.addEventListener('foo',function(){log.push('host')});
+ bs.getElementById('b').dispatchEvent(new CustomEvent('foo',{bubbles:true}));bs.getElementById('b').dispatchEvent(new CustomEvent('foo',{bubbles:true,composed:true}));T('comp',log);
+ var ps=$('xp').attachShadow({mode:'open'});ps.innerHTML='<style>div{color:red;width:10px;height:5px}</style><div part="lab">a</div><div part="two lab">b</div><div>c</div>';await W();T('parts',cs(ps.children[1],'color')+rc(ps.children[1])+' '+rc(ps.children[2])+' '+rc(ps.children[3]));
+ // slotchange, custom elements, nested
+ var sc=0;s.addEventListener('slotchange',function(e){sc++;T('sc'+sc,e.target.id)});
+ customElements.define('x-item',class extends HTMLElement{constructor(){super();this.attachShadow({mode:'open'}).innerHTML='<style>:host{display:inline-block;width:60px;height:25px}span{font-weight:bold}</style><span><slot></slot></span>'}});
+ customElements.define('x-inner',class extends HTMLElement{connectedCallback(){this.innerHTML='<u>in</u>';window.innerC=(window.innerC||0)+1}});
+ customElements.define('x-wrap',class extends HTMLElement{connectedCallback(){this.attachShadow({mode:'open'}).innerHTML='<style>:host{display:block}div{display:flex;gap:10px}</style><div><x-inner></x-inner><slot></slot></div>'}});
+ await W();T('it',rc($('it1'))+' '+rc($('it2')));T('innerC',window.innerC);T('itc',cs($('it1'),'color'));
+ customElements.define('x-field',class extends HTMLElement{connectedCallback(){var r=this.attachShadow({mode:'open',delegatesFocus:true});r.innerHTML='<input id=i style="width:100px">'}});
+ await W();$('xf').focus();T('act',document.activeElement&&document.activeElement.id);T('sact',$('xf').shadowRoot.activeElement&&$('xf').shadowRoot.activeElement.id);
+ T('formn',$('f').elements.length);
+ var mo=0;new MutationObserver(function(r){mo+=r.length}).observe(document.body,{childList:true,subtree:true});
+ bs.appendChild(document.createElement('hr'));
+ $('l2').slot='a';
+ await W();var ef=document.elementFromPoint(20,rc($('h1')).split(',')[1]*1+15);T('efp',ef&&ef.id);
+ setTimeout(function(){T('ad4',rc(s3.lastChild));T('mo',mo);T('l2now',rc($('l2')));T('text',document.body.innerText.replace(/\s+/g,' ').slice(0,120));R.forEach(function(x){console.log('SH '+x)});window.done=R.join('\n')},1500);
+}
+window.addEventListener('load',function(){setTimeout(run,300)});
+</script></body></html>

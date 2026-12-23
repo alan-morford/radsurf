@@ -39,6 +39,15 @@ typedef struct nscss_select_ctx
 	lwc_string *universal;
 	const css_computed_style *root_style;
 	const css_computed_style *parent_style;
+
+	/* set by nscss_get_style, for shadow trees */
+	struct html_content *html;	/**< set this first, or NULL */
+	dom_node *node;		/**< being selected for */
+	dom_node *host;		/**< of the scope, NULL: the document */
+	dom_node *slot;		/**< node's slot in the scope, or NULL */
+	unsigned int n_slots;	/**< slots it is in, one in the other */
+#define NSCSS_SLOTS 8
+	dom_node *slots[NSCSS_SLOTS];
 } nscss_select_ctx;
 
 /**

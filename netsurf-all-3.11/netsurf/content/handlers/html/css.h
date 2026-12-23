@@ -45,6 +45,19 @@ void html_css_fini(void);
  */
 nserror html_css_new_selection_context(struct html_content *c, css_select_ctx **select_ctx);
 
+/** For a shadow tree: the browser's and the user's stylesheets */
+void html_css_base_sheets(struct html_content *c, css_stylesheet ***sheets,
+		unsigned int *n);
+
+/** Make a selection context of a list of stylesheets, of which the first
+ * n_base are from html_css_base_sheets() and the others the page's */
+nserror html_css_shadow_context(struct html_content *c, unsigned int n_base,
+		css_stylesheet **sheets, unsigned int n, css_select_ctx **ctx);
+
+/** The stylesheet of a <link> in a shadow tree; NULL if there is none (yet:
+ * it is fetched, and the document changes when it is there) */
+css_stylesheet *html_css_shadow_link(struct html_content *c, dom_node *link);
+
 /**
  * Initialise core stylesheets for a content
  *

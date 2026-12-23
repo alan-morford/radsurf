@@ -19,6 +19,10 @@ css_error css_select_strings_intern(css_select_strings *str)
 	if (error != lwc_error_ok)
 		return css_error_from_lwc_error(error);
 
+	error = lwc_intern_string("part", SLEN("part"), &str->part);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
 	/* Pseudo classes */
 	error = lwc_intern_string(
 			"first-child", SLEN("first-child"),
@@ -263,6 +267,8 @@ void css_select_strings_unref(css_select_strings *str)
 	if (str->placeholder != NULL)
 		lwc_string_unref(str->placeholder);
 
+	if (str->part != NULL)
+		lwc_string_unref(str->part);
 	if (str->width != NULL)
 		lwc_string_unref(str->width);
 	if (str->height != NULL)

@@ -929,6 +929,7 @@ JS_EXTERN JSValue JS_EvalThis2(JSContext *ctx, JSValueConst this_obj,
 JS_EXTERN JSValue JS_GetGlobalObject(JSContext *ctx);
 JS_EXTERN void JS_NetSurfSetGlobals(JSContext *ctx, JSValueConst global, JSValueConst var);
 JS_EXTERN JSValue JS_NetSurfGetGlobalVar(JSContext *ctx);
+JS_EXTERN void JS_NetSurfSetNamedGlobal(JSValue (*f)(JSContext *ctx, JSAtom name));
 JS_EXTERN void JS_NetSurfSetDynImport(bool (*f)(JSContext *, const char *,
                                                 const char *, JSValueConst *));
 JS_EXTERN int JS_IsInstanceOf(JSContext *ctx, JSValueConst val, JSValueConst obj);

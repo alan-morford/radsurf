@@ -48,7 +48,13 @@ typedef enum css_selector_type {
 	CSS_SELECTOR_ATTRIBUTE_SUFFIX,
 	CSS_SELECTOR_ATTRIBUTE_SUBSTRING,
 	CSS_SELECTOR_HAS,
-	CSS_SELECTOR_IS			/**< :is() and :where() */
+	CSS_SELECTOR_IS,		/**< :is() and :where() */
+	CSS_SELECTOR_HOST,		/**< :host, :host() and
+					 * :host-context(); what is inside: a
+					 * list as for :is(), or NULL */
+	CSS_SELECTOR_SLOTTED,		/**< ::slotted() */
+	CSS_SELECTOR_PART		/**< ::part(): the name, and a second
+					 * one as value or NULL */
 } css_selector_type;
 
 typedef enum css_combinator {
@@ -90,7 +96,7 @@ typedef struct css_selector_detail {
 	css_qname qname;			/**< Interned name */
 	css_selector_detail_value value;	/**< Detail value */
 
-	unsigned int type       : 4,		/**< Type of selector */
+	unsigned int type       : 5,		/**< Type of selector */
 		     comb       : 3,		/**< Type of combinator */
 		     next       : 1,		/**< Another selector detail
 						 * follows */

@@ -73,6 +73,7 @@
 #include "content/handlers/css/css.h"
 #include "content/handlers/css/css_flatten.h"
 #include "content/handlers/html/html_cq.h"
+#include "content/handlers/html/shadow.h"
 
 /* ---- direct fetches for fetch()/XMLHttpRequest ----
  * These go straight to the fetch layer (not llcache) so that scripts get
@@ -1855,6 +1856,7 @@ static css_select_results *nsweb_select(html_content *c,
 	ctx.universal = c->universal;
 	ctx.root_style = root;
 	ctx.parent_style = parent;
+	ctx.html = c;
 	html_webos_ensure_dims(c);
 	html_cq_begin(c, n);
 	r = nscss_get_style(&ctx, n, &c->media, &c->unit_len_ctx,
@@ -2685,76 +2687,295 @@ static void nsweb_box_page_rect(struct box *b, int *px0, int *py0, int *px1,
 	*px0 = x0; *py0 = y0; *px1 = x1; *py1 = y1;
 }
 
-/* __nshide(node, hidden): a text node that gets no box (the content of a
- * hidden <slot>, which is not inside the slot here) */
-static duk_ret_t nsweb_hide(duk_context *ctx)
+/* __nsshadow(host, fragment): the fragment becomes host's shadow root;
+ * whether it did */
+static duk_ret_t nsweb_shadow(duk_context *ctx)
 {
-	dom_node *n = nsweb_node_arg(ctx, 0);
-	bool hide = duk_to_boolean(ctx, 1);
+	dom_node *n = nsweb_node_arg(ctx, 0), *f = nsweb_node_arg(ctx, 1);
 	html_content *c;
-	void *old = NULL;
 
-	if (n == NULL)
+	if (n == NULL || f == NULL ||
+	    dom_element_attach_shadow((dom_element *) n,
+			(dom_document_fragment *) f) != DOM_NO_ERR)
 		return 0;
-	if (dom_node_get_user_data(n, corestring_dom___ns_key_hidden, &old) !=
-			DOM_NO_ERR || (old != NULL) == hide)
-		return 0;
-	dom_node_set_user_data(n, corestring_dom___ns_key_hidden,
-			hide ? (void *) 1 : NULL, NULL, &old);
 	c = nsweb_node_html(n);
 	if (c != NULL)
 		html_webos_document_changed(c);
+	duk_push_true(ctx);
+	return 1;
+}
+
+/* __nssheet(node, text): a stylesheet for __nsadopt, by number; it is
+ * parsed when used, and once for equal texts */
+static duk_ret_t nsweb_sheet(duk_context *ctx)
+{
+	html_content *c = nsweb_node_html(nsweb_node_arg(ctx, 0));
+	duk_size_t l;
+	const char *t = duk_safe_to_lstring(ctx, 1, &l);
+
+	duk_push_uint(ctx, c == NULL ? 0 : html_shadow_sheet(c, t, l));
+	return 1;
+}
+
+/* __nsadopt(root, [numbers]): a shadow root's adopted stylesheets */
+static duk_ret_t nsweb_adopt(duk_context *ctx)
+{
+	dom_node *f = nsweb_node_arg(ctx, 0);
+	html_content *c = nsweb_node_html(f);
+	unsigned int *a, i, n = duk_get_length(ctx, 1);
+
+	if (c == NULL || dom_node_shadow_host(f) == NULL || n > 4096)
+		return 0;
+	a = calloc(n + 1, sizeof(*a));
+	if (a == NULL)
+		return 0;
+	for (i = 0; i < n; i++) {
+		duk_get_prop_index(ctx, 1, i);
+		a[i] = duk_to_uint(ctx, -1);
+		duk_pop(ctx);
+	}
+	html_shadow_adopt(c, (dom_document_fragment *) f, a, n);
+	free(a);
+	html_webos_document_changed(c);
 	return 0;
 }
 
-/* __nsshadow(host): the host of a shadow root, which is light DOM here.
- * Its children now are its light content (later ones are taken as its
- * shadow tree): box construction puts them in the host's slots */
-static duk_ret_t nsweb_shadow(duk_context *ctx)
+/** add the shadow roots in and below root to the array at the top */
+static void nsweb_push_roots(duk_context *ctx, dom_node *root, unsigned int *i)
 {
-	dom_node *n = nsweb_node_arg(ctx, 0), *c = NULL, *next;
-	void *old = NULL;
+	dom_node *n = dom_node_ref(root);
+
+	while (n != NULL) {
+		dom_node *s = (dom_node *) dom_node_shadow_root(n);
+		if (s != NULL) {
+			dukky_push_node(ctx, s);
+			duk_put_prop_index(ctx, -2, (*i)++);
+			nsweb_push_roots(ctx, s, i);
+		}
+		n = nsweb_next(root, n, true);
+	}
+}
+
+/** add the elements called name (or, if that is empty, those with a "-" in
+ * their name or an is attribute) in and below root, through shadow trees */
+static void nsweb_push_custom(duk_context *ctx, dom_node *root,
+		const char *name, size_t len, unsigned int *i)
+{
+	dom_node *n = dom_node_ref(root);
+
+	while (n != NULL) {
+		dom_node_type t = DOM_TEXT_NODE;
+		dom_string *s = NULL;
+		dom_node *sr;
+		bool descend = true;
+
+		dom_node_get_node_type(n, &t);
+		if (t == DOM_ELEMENT_NODE &&
+		    dom_node_get_node_name(n, &s) == DOM_NO_ERR && s != NULL) {
+			size_t l = dom_string_byte_length(s);
+			const char *d = dom_string_data(s);
+			bool ok;
+			if (len > 0) {
+				ok = l == len && strncasecmp(d, name, l) == 0;
+			} else {
+				ok = memchr(d, '-', l) != NULL;
+				if (!ok)
+					dom_element_has_attribute(
+							(dom_element *) n,
+							corestring_dom_is, &ok);
+			}
+			descend = l != 8 || strncasecmp(d, "template", 8) != 0;
+			dom_string_unref(s);
+			if (ok && dukky_push_node(ctx, n))
+				duk_put_prop_index(ctx, -2, (*i)++);
+		}
+		sr = (dom_node *) dom_node_shadow_root(n);
+		if (sr != NULL)
+			nsweb_push_custom(ctx, sr, name, len, i);
+		n = nsweb_next(root, n, descend);
+	}
+}
+
+/* __nsflat(op, node[, name]): the shadow tree relations of a node
+ * (modern.js) */
+static duk_ret_t nsweb_flat(duk_context *ctx)
+{
+	int op = duk_to_int(ctx, 0);
+	dom_node *n = nsweb_node_arg(ctx, 1), *r = NULL;
+	unsigned int i = 0;
 
 	if (n == NULL)
 		return 0;
-	dom_node_set_user_data(n, corestring_dom___ns_key_shost, (void *) 1,
-			NULL, &old);
-	if (dom_node_get_first_child(n, &c) != DOM_NO_ERR)
-		return 0;
-	while (c != NULL) {
-		dom_node_type t;
-		bool mark = false;
-
-		if (dom_node_get_node_type(c, &t) == DOM_NO_ERR) {
-			if (t == DOM_ELEMENT_NODE)
-				mark = true;
-			else if (t == DOM_TEXT_NODE) {
-				dom_string *d = NULL;
-				if (dom_characterdata_get_data(c, &d) ==
-						DOM_NO_ERR && d != NULL) {
-					const char *s = dom_string_data(d);
-					size_t i, l = dom_string_byte_length(d);
-					for (i = 0; i < l; i++)
-						if (s[i] != ' ' && s[i] != '\n' &&
-							s[i] != '\t' && s[i] != '\r' &&
-							s[i] != '\f') {
-							mark = true;
-							break;
-						}
-					dom_string_unref(d);
-				}
-			}
+	switch (op) {
+	case 0:	/* assignedSlot */
+		r = dom_node_assigned_slot(n);
+		break;
+	case 1:	/* assignedNodes */
+		duk_push_array(ctx);
+		while ((r = dom_slot_next_assigned(n, r)) != NULL) {
+			dukky_push_node(ctx, r);
+			duk_put_prop_index(ctx, -2, i++);
 		}
-		if (mark)
-			dom_node_set_user_data(c, corestring_dom___ns_key_light,
-					(void *) 1, NULL, &old);
-		next = NULL;
-		if (dom_node_get_next_sibling(c, &next) != DOM_NO_ERR)
-			next = NULL;
-		dom_node_unref(c);
-		c = next;
+		return 1;
+	case 2:	/* in a document, also through hosts? */
+		for (r = n; r != NULL; r = dom_node_composed_parent(n))
+			n = r;
+		{
+			dom_node_type t;
+			duk_push_boolean(ctx, dom_node_get_node_type(n, &t) ==
+				DOM_NO_ERR && t == DOM_DOCUMENT_NODE);
+		}
+		return 1;
+	case 3:	/* shadow roots in and below it */
+		duk_push_array(ctx);
+		if (dom_shadow_used())
+			nsweb_push_roots(ctx, n, &i);
+		return 1;
+	case 9:	/* (custom) elements in and below it */
+		{
+			char name[128];
+			duk_size_t l;
+			const char *s = duk_safe_to_lstring(ctx, 2, &l);
+			if (l >= sizeof name)
+				return 0;
+			memcpy(name, s, l);
+			duk_push_array(ctx);
+			nsweb_push_custom(ctx, n, name, l, &i);
+		}
+		return 1;
+	case 4:	/* in a document's own tree? */
+		dom_node_ref(n);
+		while (r = NULL, dom_node_get_parent_node(n, &r) ==
+				DOM_NO_ERR && r != NULL) {
+			dom_node_unref(n);
+			n = r;
+		}
+		{
+			dom_node_type t = DOM_ELEMENT_NODE;
+			dom_node_get_node_type(n, &t);
+			dom_node_unref(n);
+			duk_push_boolean(ctx, t == DOM_DOCUMENT_NODE);
+		}
+		return 1;
+	case 5:	/* composed path */
+		duk_push_array(ctx);
+		while (n != NULL) {
+			dukky_push_node(ctx, n);
+			duk_put_prop_index(ctx, -2, i++);
+			r = dom_node_assigned_slot(n);
+			n = r != NULL ? r : dom_node_composed_parent(n);
+		}
+		return 1;
+	case 6:	/* shadow root */
+		r = (dom_node *) dom_node_shadow_root(n);
+		break;
+	case 7:	/* host */
+		r = dom_node_shadow_host(n);
+		break;
+	case 8:	/* a <template shadowrootmode> becomes its parent's root */
+		{
+			html_content *c = nsweb_node_html(n);
+			duk_push_boolean(ctx, c != NULL &&
+				html_shadow_from_template(c, n));
+		}
+		return 1;
 	}
-	return 0;
+	if (r == NULL) {
+		duk_push_null(ctx);
+		return 1;
+	}
+	return dukky_push_node(ctx, r) ? 1 : 0;
+}
+
+/** the event of an Event object, or NULL */
+static dom_event *nsweb_event_arg(duk_context *ctx, int i)
+{
+	event_private_t *p = NULL;
+
+	if (duk_is_object(ctx, i)) {
+		duk_get_prop_string(ctx, i, dukky_magic_string_private);
+		p = duk_get_pointer(ctx, -1);
+		duk_pop(ctx);
+	}
+	return p == NULL ? NULL : p->evt;
+}
+
+/* __nsevent(event[, composed]): the innermost target; sets composed */
+static duk_ret_t nsweb_event(duk_context *ctx)
+{
+	dom_event *evt = nsweb_event_arg(ctx, 0);
+	dom_event_target *t = NULL;
+	duk_bool_t ok;
+
+	if (evt == NULL)
+		return 0;
+	if (duk_is_boolean(ctx, 1)) {
+		dom_event_set_composed(evt, duk_get_boolean(ctx, 1));
+		return 0;
+	}
+	if (dom_event_get_origin(evt, &t) != DOM_NO_ERR || t == NULL)
+		return 0;
+	ok = dukky_push_node(ctx, (dom_node *) t);
+	dom_node_unref(t);
+	return ok ? 1 : 0;
+}
+
+/* __nscomposed(event): whether it leaves shadow trees */
+static duk_ret_t nsweb_composed(duk_context *ctx)
+{
+	dom_event *evt = nsweb_event_arg(ctx, 0);
+	bool c = false;
+
+	if (evt != NULL)
+		dom_event_get_composed(evt, &c);
+	duk_push_boolean(ctx, c);
+	return 1;
+}
+
+/** make w, h (a box's padding box) cover what is in it: the scrollable
+ * overflow area, also of boxes that clip it */
+static void nsweb_scroll_extent(const struct box *b, int *w, int *h)
+{
+	const struct box *c;
+	int pass, x, y, pr = 0, pb = 0;
+	bool clips = false, rel = b->style == NULL || css_computed_position(b->style) !=
+			CSS_POSITION_STATIC;
+
+	if (b->type == BOX_INLINE || b->type == BOX_TEXT)
+		return;
+	if (b->style != NULL && css_computed_overflow_y(b->style) !=
+			CSS_OVERFLOW_VISIBLE) {
+		clips = true;
+		pr = b->padding[RIGHT];
+		pb = b->padding[BOTTOM];
+	}
+	for (pass = 0; pass < 2; pass++) {
+		for (c = pass == 0 ? b->children : b->float_children; c != NULL;
+		     c = pass == 0 ? c->next : c->next_float) {
+			uint8_t pos = CSS_POSITION_STATIC;
+			if (pass == 0 && (c->type == BOX_FLOAT_LEFT ||
+					c->type == BOX_FLOAT_RIGHT))
+				continue;
+			if (c->style != NULL)
+				pos = css_computed_position(c->style);
+			if (pos == CSS_POSITION_FIXED ||
+			    (pos == CSS_POSITION_ABSOLUTE && !rel))
+				continue;	/* not contained by it */
+			x = c->x + c->descendant_x1;
+			y = c->y + c->descendant_y1;
+			if (pos != CSS_POSITION_ABSOLUTE) {
+				x += pr;
+				y += pb;
+				if (clips && c->type == BOX_BLOCK &&
+				    c->margin[BOTTOM] > 0)
+					y += c->margin[BOTTOM];
+			}
+			if (x > *w)
+				*w = x;
+			if (y > *h)
+				*h = y;
+		}
+	}
 }
 
 /* __nsrect(element): the element's border box in the current layout,
@@ -2791,10 +3012,7 @@ static duk_ret_t nsweb_rect(duk_context *ctx)
 	/* scroll size: the padding box, or the descendants' extent */
 	vals[8] = b->padding[LEFT] + b->width + b->padding[RIGHT];
 	vals[9] = b->padding[TOP] + b->height + b->padding[BOTTOM];
-	if (b->descendant_x1 + b->padding[RIGHT] > vals[8])
-		vals[8] = b->descendant_x1 + b->padding[RIGHT];
-	if (b->descendant_y1 + b->padding[BOTTOM] > vals[9])
-		vals[9] = b->descendant_y1 + b->padding[BOTTOM];
+	nsweb_scroll_extent(b, &vals[8], &vals[9]);
 	vals[10] = (b->type == BOX_INLINE) ? 1 : 0;
 	a = duk_push_array(ctx);
 	for (i = 0; i < 11; i++) {
@@ -2926,7 +3144,7 @@ static duk_ret_t nsweb_offset(duk_context *ctx)
 	 * ancestor, a td/th/table (when itself static), or body */
 	if (b->style == NULL ||
 	    css_computed_position(b->style) != CSS_POSITION_FIXED) {
-		dom_node_get_parent_node(n, &p);
+		html_flat_parent(n, &p);
 		while (p != NULL) {
 			dom_node_type t;
 			struct box *ab = NULL;
@@ -2960,7 +3178,7 @@ static duk_ret_t nsweb_offset(duk_context *ctx)
 				break;
 			}
 			up = NULL;
-			dom_node_get_parent_node(p, &up);
+			html_flat_parent(p, &up);
 			dom_node_unref(p);
 			p = up;
 		}
@@ -3117,7 +3335,7 @@ static css_select_results *nscc_select(html_content *c,
 			break;
 		}
 		chain[depth++] = p;
-		dom_node_get_parent_node(p, &up);
+		html_flat_parent(p, &up);
 		p = up;
 	}
 	if (!top_is_root || depth == 0) {
@@ -3255,7 +3473,7 @@ static duk_ret_t nsweb_computed(duk_context *ctx)
 			break;
 		}
 		chain[depth++] = p;
-		dom_node_get_parent_node(p, &up);
+		html_flat_parent(p, &up);
 		p = up;
 	}
 	for (i = 0; i < depth; i++)
@@ -4207,12 +4425,28 @@ void nsweb_install(duk_context *ctx)
 	duk_push_c_function(ctx, nsweb_parsing, 1);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
-	duk_push_string(ctx, "__nshide");
-	duk_push_c_function(ctx, nsweb_hide, 2);
+	duk_push_string(ctx, "__nsshadow");
+	duk_push_c_function(ctx, nsweb_shadow, 2);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
-	duk_push_string(ctx, "__nsshadow");
-	duk_push_c_function(ctx, nsweb_shadow, 1);
+	duk_push_string(ctx, "__nssheet");
+	duk_push_c_function(ctx, nsweb_sheet, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsadopt");
+	duk_push_c_function(ctx, nsweb_adopt, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsflat");
+	duk_push_c_function(ctx, nsweb_flat, 3);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsevent");
+	duk_push_c_function(ctx, nsweb_event, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nscomposed");
+	duk_push_c_function(ctx, nsweb_composed, 1);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 	duk_push_string(ctx, "__nsgen");

@@ -218,7 +218,9 @@ layout_get_object_dimensions(struct box *box, int available_width,
 			     int min_height, int max_height)
 {
 	int iw = 0, ih = 0, rw = 0, rh = 0, w, h;
+	int pw = 0, ph = 0;	/* padding and border the ratio includes */
 	bool ratio_only = false, ratio;
+	css_fixed ar = 0;
 
 	assert(width != NULL && height != NULL);
 
@@ -243,16 +245,30 @@ layout_get_object_dimensions(struct box *box, int available_width,
 	if (!layout_natural_size(box, &iw, &ih, &ratio_only))
 		return;
 	ratio = layout_replaced_ratio(box, &rw, &rh);
+	if (box->style != NULL && css_computed_box_sizing(box->style) ==
+			CSS_BOX_SIZING_BORDER_BOX &&
+	    css_computed_aspect_ratio(box->style, &ar) ==
+			CSS_ASPECT_RATIO_SET && (ar & 1) == 0) {
+		/* a ratio the page gives is that of the box it sizes */
+		pw = box->padding[LEFT] + box->padding[RIGHT] +
+				box->border[LEFT].width +
+				box->border[RIGHT].width;
+		ph = box->padding[TOP] + box->padding[BOTTOM] +
+				box->border[TOP].width +
+				box->border[BOTTOM].width;
+	}
+#define W_OF(h) max(layout_scale((h) + ph, rw, rh) - pw, 0)
+#define H_OF(w) max(layout_scale((w) + pw, rh, rw) - ph, 0)
 
 	if (*height != AUTO) {
 		/* the width follows from the height */
 		h = max(min(*height, max_height), min_height);
-		w = ratio ? layout_scale(h, rw, rh) : iw;
+		w = ratio ? W_OF(h) : iw;
 		w = max(min(w, max_width), min_width);
 	} else if (*width != AUTO) {
 		/* the height follows from the width */
 		w = max(min(*width, max_width), min_width);
-		h = ratio ? layout_scale(w, rh, rw) : ih;
+		h = ratio ? H_OF(w) : ih;
 		h = max(min(h, max_height), min_height);
 	} else {
 		w = iw;
@@ -260,7 +276,7 @@ layout_get_object_dimensions(struct box *box, int available_width,
 		if (ratio_only && available_width > 0)
 			w = available_width;
 		if (ratio)
-			h = layout_scale(w, rh, rw);
+			h = H_OF(w);
 		if (!ratio || w <= 0 || h <= 0) {
 			w = max(min(w, max_width), min_width);
 			h = max(min(h, max_height), min_height);
@@ -269,36 +285,38 @@ layout_get_object_dimensions(struct box *box, int available_width,
 			if ((long long) max_width * h <=
 					(long long) max_height * w) {
 				w = max_width;
-				h = max(min_height, layout_scale(w, rh, rw));
+				h = max(min_height, H_OF(w));
 			} else {
 				h = max_height;
-				w = max(min_width, layout_scale(h, rw, rh));
+				w = max(min_width, W_OF(h));
 			}
 		} else if (w < min_width && h < min_height) {
 			if ((long long) min_width * h <=
 					(long long) min_height * w) {
 				h = min_height;
-				w = min(max_width, layout_scale(h, rw, rh));
+				w = min(max_width, W_OF(h));
 			} else {
 				w = min_width;
-				h = min(max_height, layout_scale(w, rh, rw));
+				h = min(max_height, H_OF(w));
 			}
 		} else if (w < min_width) {
 			w = min_width;
-			h = min(max_height, layout_scale(w, rh, rw));
+			h = min(max_height, H_OF(w));
 		} else if (w > max_width) {
 			w = max_width;
-			h = max(min_height, layout_scale(w, rh, rw));
+			h = max(min_height, H_OF(w));
 		} else if (h > max_height) {
 			h = max_height;
-			w = max(min_width, layout_scale(h, rw, rh));
+			w = max(min_width, W_OF(h));
 		} else if (h < min_height) {
 			h = min_height;
-			w = min(max_width, layout_scale(h, rw, rh));
+			w = min(max_width, W_OF(h));
 		}
 	}
 	*width = w;
 	*height = h;
+#undef W_OF
+#undef H_OF
 }
 
 
@@ -880,6 +898,8 @@ layout_minmax_line(struct box *first,
 
 		if (b->type == BOX_INLINE_BLOCK || b->type == BOX_INLINE_FLEX) {
 			layout_minmax_block(b, font_func, content);
+			if (lh__box_is_absolute(b))
+				continue;	/* takes no room */
 			if (min < b->min_width)
 				min = b->min_width;
 			max += b->max_width;
@@ -1275,7 +1295,7 @@ static void layout_flex_item_contribution(struct box *child,
 	const css_unit_ctx *ctx = &content->unit_len_ctx;
 	css_fixed value = 0;
 	css_unit unit = CSS_UNIT_PX;
-	int fixed = 0, base = AUTO;
+	int fixed = 0, base = AUTO, floor = 0;
 	float frac = 0;
 	bool border_box, basis = false;
 
@@ -1309,6 +1329,10 @@ static void layout_flex_item_contribution(struct box *child,
 		css_fixed grow = 0, shrink = 0;
 		css_computed_flex_grow(child->style, &grow);
 		css_computed_flex_shrink(child->style, &shrink);
+		if (css_computed_min_width_is_auto(child->style) &&
+		    css_computed_overflow_x(child->style) ==
+				CSS_OVERFLOW_VISIBLE)
+			floor = *cmin;	/* the automatic minimum size */
 		if (grow == 0) {
 			*cmin = min(*cmin, base);
 			*cmax = min(*cmax, base);
@@ -1319,6 +1343,8 @@ static void layout_flex_item_contribution(struct box *child,
 		}
 		if (*cmax < base && base < 4096)
 			*cmax = base;
+		*cmin = max(*cmin, floor);
+		*cmax = max(*cmax, floor);
 	} else if (base != AUTO) {
 		*cmin = *cmax = max(base, 0);
 	}
@@ -4779,6 +4805,16 @@ static bool layout_clamp_lines(struct box *b, int y,
 	return false;
 }
 
+/** is it a button, with contents that are not a flex or grid container? */
+static bool layout_box_is_button(const struct box *box)
+{
+	return box->gadget != NULL && (box->gadget->type == GADGET_BUTTON ||
+			box->gadget->type == GADGET_SUBMIT ||
+			box->gadget->type == GADGET_RESET) &&
+			(box->type == BOX_BLOCK ||
+			 box->type == BOX_INLINE_BLOCK);
+}
+
 /* Documented in layout_intertnal.h */
 bool layout_block_context(
 		struct box *block,
@@ -5066,6 +5102,7 @@ bool layout_block_context(
 		if (box->type == BOX_FLEX ||
 				(box->type == BOX_BLOCK && box->style &&
 				 (css_computed_flow_root(box->style) ||
+				  layout_box_is_button(box) ||
 				  overflow_x != CSS_OVERFLOW_VISIBLE ||
 				  overflow_y != CSS_OVERFLOW_VISIBLE))) {
 
@@ -5308,6 +5345,18 @@ bool layout_block_context(
 			CSS_POSITION_ABSOLUTE) {
 		/* Block is in normal flow */
 		layout_apply_minmax_height(&content->unit_len_ctx, block, NULL);
+	}
+
+	/* what a button holds is centred in its height (HTML 15.5.2) */
+	if (layout_box_is_button(block) &&
+			block->height > cy - block->padding[TOP]) {
+		int dy = (block->height - (cy - block->padding[TOP])) / 2;
+		for (box = block->children; box != NULL; box = box->next)
+			if (!lh__box_is_float_box(box))
+				box->y += dy;
+		for (box = block->float_children; box != NULL;
+				box = box->next_float)
+			box->y += dy;
 	}
 
 	if (block->gadget &&
@@ -6356,6 +6405,8 @@ layout_position_absolute(struct box *box,
 						CSS_POSITION_FIXED)) {
 			struct box *cb = containing_block;
 			int x = cx, y = cy;
+			int cb_height = 0, cb_top = 0, cb_bottom = 0;
+			bool ok;
 			if (css_computed_position(c->style) ==
 					CSS_POSITION_FIXED) {
 				/* fixed: against the viewport (the canvas,
@@ -6366,7 +6417,34 @@ layout_position_absolute(struct box *box,
 					cb = cb->parent;
 				box_coords(box, &x, &y);
 			}
-			if (!layout_absolute(c, cb, x, y, content))
+			if (cb->parent == NULL) {
+				/* the initial containing block is as high as
+				 * the viewport, not as the page: a dialog is
+				 * centred on the screen */
+				cb_height = cb->height;
+				cb_top = cb->padding[TOP];
+				cb_bottom = cb->padding[BOTTOM];
+				cb->height = FIXTOINT(css_unit_css2device_px(
+					content->unit_len_ctx.viewport_height,
+					content->unit_len_ctx.device_dpi));
+				cb->padding[TOP] = cb->padding[BOTTOM] = 0;
+			}
+			ok = layout_absolute(c, cb, x, y, content);
+			c->flags &= ~FILLS_VIEW;
+			if (ok && css_computed_position(c->style) ==
+					CSS_POSITION_FIXED &&
+			    x + c->x <= 0 && y + c->y <= 0 &&
+			    c->padding[LEFT] + c->width + c->padding[RIGHT] >=
+					cb->width &&
+			    c->padding[TOP] + c->height + c->padding[BOTTOM] >=
+					cb->height)
+				c->flags |= FILLS_VIEW;
+			if (cb->parent == NULL) {
+				cb->height = cb_height;
+				cb->padding[TOP] = cb_top;
+				cb->padding[BOTTOM] = cb_bottom;
+			}
+			if (!ok)
 				return false;
 			if (!layout_position_absolute(c, c, 0, 0, content))
 				return false;
@@ -6762,6 +6840,60 @@ layout_update_descendant_bbox(
 
 
 /**
+ * A position: fixed box is painted by its stacking context, after the
+ * positioned boxes that come before it in the tree. Painting goes parent by
+ * parent, so a fixed box deep in plain boxes (a dialog) would be covered by an
+ * earlier positioned sibling of one of those (its backdrop): list it with the
+ * outermost such box, to be painted after it at that level (redraw.c).
+ */
+static void layout_lift_fixed(struct box *box)
+{
+	struct box *a, *b, *target = NULL, **end;
+	int32_t z;
+
+	if (css_computed_z_index(box->style, &z) == CSS_Z_INDEX_SET && z != 0)
+		return;
+	for (a = box->parent; a != NULL && a->parent != NULL; a = a->parent) {
+		css_fixed op = INTTOFIX(1);
+		if (a->type == BOX_FLOAT_LEFT || a->type == BOX_FLOAT_RIGHT)
+			return;
+		if (a->style != NULL) {
+			if (css_computed_position(a->style) !=
+					CSS_POSITION_STATIC)
+				break;
+			css_computed_opacity(a->style, &op);
+			if (op != INTTOFIX(1))
+				break;
+			if ((a->parent->type == BOX_FLEX ||
+			     a->parent->type == BOX_INLINE_FLEX) &&
+			    css_computed_z_index(a->style, &z) ==
+					CSS_Z_INDEX_SET)
+				break;
+		}
+		for (b = a->prev; b != NULL; b = b->prev) {
+			if (b->style != NULL && b->type != BOX_INLINE &&
+			    b->type != BOX_INLINE_END && b->type != BOX_TEXT &&
+			    css_computed_position(b->style) !=
+					CSS_POSITION_STATIC &&
+			    (css_computed_z_index(b->style, &z) !=
+					CSS_Z_INDEX_SET || z == 0)) {
+				target = a;
+				break;
+			}
+		}
+	}
+	if (target == NULL)
+		return;
+	for (end = &target->layer_floats; *end != NULL;
+			end = &(*end)->next_layer_float)
+		;
+	*end = box;
+	box->next_layer_float = NULL;
+	box->flags |= FLOAT_IN_LAYER;
+}
+
+
+/**
  * Recursively calculate the descendant_[xy][01] values for a laid-out box tree
  * and inform iframe browser windows of their size and position.
  *
@@ -6792,6 +6924,17 @@ static void layout_calculate_descendant_bboxes(
 			box->descendant_x1 = content_get_width(box->object);
 		if (box->descendant_y1 < content_get_height(box->object))
 			box->descendant_y1 = content_get_height(box->object);
+	}
+
+	/* and down the page */
+	if (box->flags & FILLS_VIEW) {
+		struct box *root = box;
+		int y = 0, h;
+		for (; root->parent != NULL; root = root->parent)
+			y += root->y;
+		h = root->padding[TOP] + root->height + root->padding[BOTTOM];
+		if (box->descendant_y1 < h - y)
+			box->descendant_y1 = h - y;
 	}
 
 	/* and to cover its rotated box when rotated (transform: rotate()
@@ -6884,6 +7027,9 @@ static void layout_calculate_descendant_bboxes(
 			continue;
 
 		layout_calculate_descendant_bboxes(unit_len_ctx, child);
+		if (child->style != NULL && css_computed_position(
+				child->style) == CSS_POSITION_FIXED)
+			layout_lift_fixed(child);
 
 		if (box->style && css_computed_overflow_x(box->style) ==
 				CSS_OVERFLOW_HIDDEN &&

@@ -306,7 +306,8 @@ method Document::getElementById()
 		return 1;
 	}
 
-	return 0;
+	duk_push_null(ctx);
+	return 1;
 %}
 
 getter Document::doctype()

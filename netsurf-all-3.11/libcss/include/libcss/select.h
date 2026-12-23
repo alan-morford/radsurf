@@ -49,6 +49,16 @@ typedef enum css_select_handler_version {
 	CSS_SELECT_HANDLER_VERSION_1 = 1
 } css_select_handler_version;
 
+/** a tree scope whose rules may apply to a node */
+struct css_select_scope {
+	css_select_ctx *ctx;	/**< its rules, or NULL: the main scope */
+	void *host;		/**< host of the shadow tree, NULL: document */
+	void *slot;		/**< the node's slot in it, for ::slotted();
+				 * else the node is the host */
+	bool part;		/**< for ::part(): this is the scope outside,
+				 * and slot the node's host in it */
+};
+
 typedef struct css_select_handler {
 	/** ABI version of this structure */
 	uint32_t handler_version;
@@ -165,6 +175,24 @@ typedef struct css_select_handler {
 	/* for :has(); it never matches if these are NULL */
 	css_error (*first_child_node)(void *pw, void *node, void **child);
 	css_error (*next_sibling_node)(void *pw, void *node, void **sibling);
+
+	/**
+	 * Shadow trees; may be NULL.  The scopes, besides the one ctx is for,
+	 * whose rules apply to node: with index 0, 1... the inner ones, the
+	 * lowest in the cascade first, then (scope->ctx NULL) the main one.
+	 * The other handlers are then called for that scope: in it,
+	 * parent_node of a slotted node is its slot, that of a part is the
+	 * host, parent_node of the top
+	 * nodes of a shadow tree is the host, and the host has no parent.
+	 *
+	 * \param pw     Client data
+	 * \param node   DOM node being selected for
+	 * \param index  Which one
+	 * \param scope  Updated to the scope
+	 * \return CSS_OK on success, or appropriate error otherwise
+	 */
+	css_error (*node_scope)(void *pw, void *node, uint32_t index,
+			struct css_select_scope *scope);
 } css_select_handler;
 
 /**

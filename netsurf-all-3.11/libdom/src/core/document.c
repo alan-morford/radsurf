@@ -294,8 +294,12 @@ dom_exception _dom_document_initialise(dom_document *doc,
 /* Finalise the document */
 bool _dom_document_finalise(dom_document *doc)
 {
-	/* Finalise base class, delete the tree in force */
+	/* Finalise base class, delete the tree in force.  A shadow root goes
+	 * with its host here; if it was the last pending node, that would
+	 * destroy the document while it is being finalised: hold it. */
+	doc->base.base.refcnt++;
 	_dom_node_finalise(&doc->base);
+	doc->base.base.refcnt--;
 
 	/* Now, the first_child and last_child should be null */
 	doc->base.first_child = NULL;

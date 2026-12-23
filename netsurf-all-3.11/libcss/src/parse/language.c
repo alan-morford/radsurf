@@ -83,7 +83,7 @@ static bool unrendered_pseudo_element(const char *n, size_t len)
 	static const char *const names[] = {
 		"backdrop", "selection", "marker",
 		"file-selector-button", "cue", "cue-region", "spelling-error",
-		"grammar-error", "target-text", "part", "slotted", "highlight",
+		"grammar-error", "target-text", "part", "highlight",
 		"details-content", "search-text",
 		"view-transition", "view-transition-group",
 		"view-transition-image-pair", "view-transition-old",
@@ -2965,6 +2965,84 @@ static css_error parse_has(css_language *c, const parserutils_vector *vector,
 	return CSS_OK;
 }
 
+/** is what is inside :not( more than one simple selector? */
+static bool not_needs_list(const parserutils_vector *vector, int32_t i)
+{
+	const css_token *t;
+	int depth = 0, simple = 0;
+	bool space = false;
+
+	for (;; ) {
+		t = parserutils_vector_iterate(vector, &i);
+		if (t == NULL)
+			return false;
+		if (depth > 0) {
+			if (t->type == CSS_TOKEN_FUNCTION ||
+			    tokenIsChar(t, '(') || tokenIsChar(t, '['))
+				depth++;
+			else if (tokenIsChar(t, ')') || tokenIsChar(t, ']'))
+				depth--;
+			continue;
+		}
+		if (tokenIsChar(t, ')'))
+			return simple > 1;
+		if (t->type == CSS_TOKEN_S) {
+			space = true;
+			continue;
+		}
+		if (tokenIsChar(t, ',') || tokenIsChar(t, '>') ||
+		    tokenIsChar(t, '+') || tokenIsChar(t, '~'))
+			return true;
+		if (space && simple > 0)
+			return true;	/* descendant */
+		space = false;
+		if (tokenIsChar(t, '|')) {
+			return false;	/* namespaces: as before */
+		} else if (tokenIsChar(t, '.')) {
+			simple++;
+			parserutils_vector_iterate(vector, &i);
+		} else if (tokenIsChar(t, ':')) {
+			simple++;
+			t = parserutils_vector_iterate(vector, &i);
+			if (t != NULL && tokenIsChar(t, ':'))
+				t = parserutils_vector_iterate(vector, &i);
+			if (t != NULL && t->type == CSS_TOKEN_FUNCTION) {
+				/* a :not() in it can't be done simply */
+				if (lwc_string_length(t->idata) == 3 &&
+				    strncasecmp(lwc_string_data(t->idata),
+						"not", 3) == 0)
+					return true;
+				depth++;
+			}
+		} else if (tokenIsChar(t, '[')) {
+			simple++;
+			depth++;
+		} else {
+			simple++;	/* type, '*' or #id */
+		}
+	}
+}
+
+/** is a ::slotted( or ::part( next? */
+static bool at_slotted(const parserutils_vector *vector, int32_t i)
+{
+	const css_token *t = parserutils_vector_iterate(vector, &i);
+
+	if (t == NULL || !tokenIsChar(t, ':'))
+		return false;
+	t = parserutils_vector_iterate(vector, &i);
+	if (t == NULL || !tokenIsChar(t, ':'))
+		return false;
+	t = parserutils_vector_iterate(vector, &i);
+	return t != NULL && t->type == CSS_TOKEN_FUNCTION &&
+			((lwc_string_length(t->idata) == 7 &&
+			  strncasecmp(lwc_string_data(t->idata), "slotted",
+					7) == 0) ||
+			 (lwc_string_length(t->idata) == 4 &&
+			  strncasecmp(lwc_string_data(t->idata), "part",
+					4) == 0));
+}
+
 css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 		int32_t *ctx, bool in_not, css_selector_detail *specific)
 {
@@ -3013,6 +3091,7 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 	css_qname qname;
 	const css_token *token;
 	bool match = false, require_element = false, negate = false;
+	bool inner_negate = false;
 	uint32_t lut_idx;
 	css_selector_type type = CSS_SELECTOR_PSEUDO_CLASS;/* GCC's braindead */
 	css_error error;
@@ -3043,36 +3122,81 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 	qname.ns = NULL;
 	qname.name = token->idata;
 
-	/* :host, :host(), :host-context(): shadow-tree selectors that match
-	 * nothing in a document.  Accepted (as :left, a page selector no
-	 * element matches) so a list like ":root, :host" keeps its rule. */
-	if (!require_element && !in_not &&
-	    ((lwc_string_length(token->idata) == 4 &&
-	      strncasecmp(lwc_string_data(token->idata), "host", 4) == 0) ||
-	     (lwc_string_length(token->idata) == 12 &&
-	      strncasecmp(lwc_string_data(token->idata), "host-context",
-			12) == 0))) {
-		if (token->type == CSS_TOKEN_FUNCTION) {
-			int depth = 1;
-			while (depth > 0) {
+	/* the shadow tree selectors :host, :host(), :host-context() and
+	 * ::slotted(); they match nothing in a document's own sheets */
+	{
+		const char *n = lwc_string_data(token->idata);
+		size_t l = lwc_string_length(token->idata);
+		bool fn = token->type == CSS_TOKEN_FUNCTION;
+		bool slotted = require_element && fn && !in_not && l == 7 &&
+				strncasecmp(n, "slotted", 7) == 0;
+		bool context = !require_element && fn && l == 12 &&
+				strncasecmp(n, "host-context", 12) == 0;
+
+		if (slotted || context || (!require_element && l == 4 &&
+				strncasecmp(n, "host", 4) == 0)) {
+			detail_value.has = NULL;
+			if (fn) {
+				error = parse_has(c, vector, ctx, true,
+						&detail_value.has);
+				if (error != CSS_OK)
+					return error;
 				token = parserutils_vector_iterate(vector, ctx);
-				if (token == NULL)
+				if (token == NULL ||
+				    tokenIsChar(token, ')') == false) {
+					css__stylesheet_has_destroy(c->sheet,
+							detail_value.has);
 					return CSS_INVALID;
-				if (token->type == CSS_TOKEN_FUNCTION ||
-						tokenIsChar(token, '('))
-					depth++;
-				else if (tokenIsChar(token, ')'))
-					depth--;
+				}
 			}
+			return css__stylesheet_selector_detail_init(c->sheet,
+					slotted ? CSS_SELECTOR_SLOTTED :
+						CSS_SELECTOR_HOST,
+					&qname, detail_value,
+					CSS_SELECTOR_DETAIL_VALUE_NTH, false,
+					specific);
 		}
+	}
+
+	/* :defined: taken to hold for every element (custom elements are not
+	 * hidden until their script has come): the negation of a selector
+	 * that matches nothing */
+	if (!require_element && token->type == CSS_TOKEN_IDENT &&
+	    lwc_string_length(token->idata) == 7 &&
+	    strncasecmp(lwc_string_data(token->idata), "defined", 7) == 0) {
 		qname.name = c->strings[LEFT];
 		return css__stylesheet_selector_detail_init(c->sheet,
 				CSS_SELECTOR_PSEUDO_CLASS, &qname, detail_value,
-				value_type, false, specific);
+				value_type, true, specific);
+	}
+
+	/* ::part(a) and ::part(a b) */
+	if (require_element && !in_not && token->type == CSS_TOKEN_FUNCTION &&
+	    lwc_string_length(token->idata) == 4 &&
+	    strncasecmp(lwc_string_data(token->idata), "part", 4) == 0) {
+		int n = 0;
+		do {
+			consumeWhitespace(vector, ctx);
+			token = parserutils_vector_iterate(vector, ctx);
+			if (token != NULL && token->type == CSS_TOKEN_IDENT) {
+				if (n == 0)
+					qname.name = token->idata;
+				else
+					detail_value.string = token->idata;
+				n++;
+			}
+		} while (token != NULL && token->type == CSS_TOKEN_IDENT);
+		if (token == NULL || tokenIsChar(token, ')') == false ||
+				n < 1 || n > 2)
+			return CSS_INVALID;
+		return css__stylesheet_selector_detail_init(c->sheet,
+				CSS_SELECTOR_PART, &qname, detail_value,
+				CSS_SELECTOR_DETAIL_VALUE_STRING, false,
+				specific);
 	}
 
 	/* Standard pseudo-elements NetSurf does not generate (::backdrop,
-	 * ::selection, ::marker, ::part()...): accepted as a
+	 * ::selection, ::marker...): accepted as a
 	 * selector that matches nothing, so a list such as
 	 * ":root, ::backdrop" keeps its rule instead of being dropped whole. */
 	if (require_element && !in_not && unrendered_pseudo_element(
@@ -3177,7 +3301,27 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 
 			value_type = CSS_SELECTOR_DETAIL_VALUE_NTH;
 		} else if (fun_type == NOT) {
-			/* type_selector | specific */
+			/* type_selector | specific, or else a selector list */
+			int32_t start = *ctx;
+			if (not_needs_list(vector, start)) {
+				css_selector_detail_value v;
+				error = parse_has(c, vector, ctx, true, &v.has);
+				if (error != CSS_OK)
+					return error;
+				token = parserutils_vector_iterate(vector, ctx);
+				if (token == NULL ||
+				    tokenIsChar(token, ')') == false) {
+					css__stylesheet_has_destroy(c->sheet,
+							v.has);
+					return CSS_INVALID;
+				}
+				/* (named "not": only "where" is special) */
+				return css__stylesheet_selector_detail_init(
+						c->sheet, CSS_SELECTOR_IS,
+						&qname, v,
+						CSS_SELECTOR_DETAIL_VALUE_NTH,
+						true, specific);
+			}
 			token = parserutils_vector_peek(vector, *ctx);
 			if (token == NULL)
 				return CSS_INVALID;
@@ -3215,17 +3359,18 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 				type = det.type;
 				detail_value = det.value;
 				value_type = det.value_type;
+				inner_negate = det.negate;
 			}
 
-			negate = true;
+			negate = !inner_negate;
 
 			consumeWhitespace(vector, ctx);
 		}
 
 		token = parserutils_vector_iterate(vector, ctx);
 		if (token == NULL || tokenIsChar(token, ')') == false) {
-			if (type == CSS_SELECTOR_HAS ||
-					type == CSS_SELECTOR_IS)
+			if (type >= CSS_SELECTOR_HAS &&
+					detail_value.has != NULL)
 				css__stylesheet_has_destroy(c->sheet,
 						detail_value.has);
 			return CSS_INVALID;
@@ -3321,7 +3466,8 @@ css_error parseSelectorSpecifics(css_language *c,
 			tokenIsChar(token, '>') == false &&
 			tokenIsChar(token, '~') == false &&
 			tokenIsChar(token, ')') == false &&
-			tokenIsChar(token, ',') == false) {
+			tokenIsChar(token, ',') == false &&
+			at_slotted(vector, *ctx) == false) {
 		error = parseAppendSpecific(c, vector, ctx, parent);
 		if (error != CSS_OK)
 			return error;
@@ -3438,6 +3584,12 @@ css_error parseSimpleSelector(css_language *c,
 		if (error != CSS_OK)
 			return error;
 
+		/* "::slotted(x)": any slot; parseSelector does the rest */
+		if (c->in_slotted == false && at_slotted(vector, *ctx)) {
+			*result = selector;
+			return CSS_OK;
+		}
+
 		/* Ensure we have at least one specific selector */
 		error = parseAppendSpecific(c, vector, ctx, &selector);
 		if (error != CSS_OK) {
@@ -3524,6 +3676,29 @@ css_error parseSelector(css_language *c, const parserutils_vector *vector,
 			tokenIsChar(token, ',') == false) {
 		css_combinator comb = CSS_COMBINATOR_NONE;
 		css_selector *other = NULL;
+
+		/* "a::slotted(b)": b as a child of the slot a (they are
+		 * matched in the tree with slots filled).  "a::part(b)":
+		 * likewise, as a child of the host a */
+		if (at_slotted(vector, *ctx)) {
+			if (c->in_has)
+				return CSS_INVALID;
+			c->in_slotted = true;
+			error = parseSimpleSelector(c, vector, ctx, &other);
+			c->in_slotted = false;
+			if (error != CSS_OK)
+				return error;
+			*result = other;
+			error = css__stylesheet_selector_combine(c->sheet,
+					CSS_COMBINATOR_PARENT, selector, other);
+			if (error != CSS_OK) {
+				css__stylesheet_selector_destroy(c->sheet,
+						selector);
+				return error;
+			}
+			selector = other;
+			continue;
+		}
 
 		error = parseCombinator(c, vector, ctx, &comb);
 		if (error != CSS_OK)

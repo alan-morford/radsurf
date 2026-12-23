@@ -109,6 +109,21 @@ dom_exception _dom_event_get_is_trusted(dom_event *evt, bool *result);
 #define dom_event_get_is_trusted(e,r) _dom_event_get_is_trusted(	\
 		(dom_event *) (e), (bool *) (r))
 
+/** Whether the event goes from a shadow tree on to the host; events not told
+ * so are if they are of a type that is for users' actions */
+dom_exception _dom_event_set_composed(dom_event *evt, bool composed);
+#define dom_event_set_composed(e,c) _dom_event_set_composed(	\
+		(dom_event *) (e), (bool) (c))
+dom_exception _dom_event_get_composed(dom_event *evt, bool *composed);
+#define dom_event_get_composed(e,c) _dom_event_get_composed(	\
+		(dom_event *) (e), (bool *) (c))
+
+/** The innermost target; get_target gives what may be known of it where the
+ * event is now: the host, outside a shadow tree */
+dom_exception _dom_event_get_origin(dom_event *evt, dom_event_target **target);
+#define dom_event_get_origin(e,t) _dom_event_get_origin(	\
+		(dom_event *) (e), (dom_event_target **) (t))
+
 dom_exception _dom_event_set_is_trusted(dom_event *evt, bool trusted);
 #define dom_event_set_is_trusted(e,t) _dom_event_set_is_trusted(	\
 		(dom_event *) (e), (bool) (t))

@@ -49,10 +49,13 @@
 #include "html/box.h"
 #include "html/box_manipulate.h"
 #include "html/box_construct.h"
+#include "html/shadow.h"
 #include "html/html_cq.h"
 #include "html/box_special.h"
 #include "html/box_normalise.h"
 #include "html/form_internal.h"
+#include "netsurf/content.h"
+#include "html/layout_internal.h"
 
 /**
  * Context for box tree construction
@@ -151,242 +154,6 @@ static inline bool box_is_root(dom_node *n)
 	return true;
 }
 
-/*
- * Slot projection, for shadow roots kept as light DOM (see __nsshadow):
- * a host's children are both its shadow tree and its light content.  A
- * light child (marked when the shadow root was attached), or a child
- * naming a slot, is built inside the host's matching <slot> -- when that
- * slot precedes it in document order, so its box exists already.  When
- * the slot, or an element between it and the host, got no box
- * (display:none: a closed popup, an inactive tab page) the child gets
- * none either.  Otherwise it stays where the DOM has it.
- *
- * Results are cached per tree build (nodes referenced, released when the
- * next build starts).  Box pointers are only compared with NULL.
- */
-#define SLOTC_SIZE 512
-static struct {
-	dom_node *n;
-	dom_node *slot;	/* NULL: not projected */
-	bool hidden;
-} slotc[SLOTC_SIZE];
-static unsigned slotc_used;
-
-static void box_slot_cache_reset(void)
-{
-	unsigned i;
-	if (slotc_used == 0)
-		return;
-	for (i = 0; i < SLOTC_SIZE; i++) {
-		if (slotc[i].n != NULL)
-			dom_node_unref(slotc[i].n);
-		if (slotc[i].slot != NULL)
-			dom_node_unref(slotc[i].slot);
-		slotc[i].n = slotc[i].slot = NULL;
-	}
-	slotc_used = 0;
-}
-
-static bool box_node_flag(dom_node *n, dom_string *key)
-{
-	void *v = NULL;
-	return dom_node_get_user_data(n, key, &v) == DOM_NO_ERR && v != NULL;
-}
-
-/* find host's slot for n: named (want != NULL) or default; NULL if none
- * precedes n.  Light content and nested hosts are not searched. */
-static dom_node *box_slot_find(dom_node *host, dom_node *n, dom_string *want)
-{
-	dom_node *cur = NULL, *tmp, *found = NULL;
-	int budget = 4000;
-
-	if (dom_node_get_first_child(host, &cur) != DOM_NO_ERR)
-		return NULL;
-	while (cur != NULL && budget-- > 0) {
-		dom_node_type t = DOM_TEXT_NODE;
-		bool descend = false;
-
-		if (cur == n)
-			break;
-		if (dom_node_get_node_type(cur, &t) == DOM_NO_ERR &&
-				t == DOM_ELEMENT_NODE &&
-				!box_node_flag(cur, corestring_dom___ns_key_light)) {
-			dom_string *nm = NULL;
-			bool is_slot = false;
-
-			if (dom_node_get_node_name(cur, &nm) == DOM_NO_ERR &&
-					nm != NULL) {
-				is_slot = strcasecmp(dom_string_data(nm),
-						"slot") == 0;
-				dom_string_unref(nm);
-			}
-			if (is_slot) {
-				dom_string *sn = NULL;
-				bool match;
-				if (dom_element_get_attribute(cur,
-						corestring_dom_name, &sn) !=
-						DOM_NO_ERR)
-					sn = NULL;
-				if (want != NULL)
-					match = sn != NULL &&
-						dom_string_isequal(sn, want);
-				else
-					match = sn == NULL ||
-						dom_string_length(sn) == 0;
-				if (sn != NULL)
-					dom_string_unref(sn);
-				if (match) {
-					found = cur;
-					cur = NULL;
-					break;
-				}
-			}
-			descend = !box_node_flag(cur,
-					corestring_dom___ns_key_shost);
-		}
-
-		tmp = NULL;
-		if (descend && dom_node_get_first_child(cur, &tmp) ==
-				DOM_NO_ERR && tmp != NULL) {
-			dom_node_unref(cur);
-			cur = tmp;
-			continue;
-		}
-		while (cur != NULL) {
-			tmp = NULL;
-			if (dom_node_get_next_sibling(cur, &tmp) == DOM_NO_ERR &&
-					tmp != NULL) {
-				dom_node_unref(cur);
-				cur = tmp;
-				break;
-			}
-			tmp = NULL;
-			if (dom_node_get_parent_node(cur, &tmp) != DOM_NO_ERR)
-				tmp = NULL;
-			dom_node_unref(cur);
-			cur = NULL;
-			if (tmp == NULL)
-				break;
-			if (tmp == host) {
-				dom_node_unref(tmp);
-				break;
-			}
-			cur = tmp;
-		}
-	}
-	if (cur != NULL)
-		dom_node_unref(cur);
-	return found;	/* referenced */
-}
-
-/**
- * The slot n is projected into (referenced, or NULL), and whether that
- * slot is not rendered.
- */
-static dom_node *box_slot_resolve(dom_node *n, bool *hidden)
-{
-	dom_node *host = NULL, *slot = NULL;
-	dom_string *want = NULL;
-	dom_node_type t;
-	bool light;
-	unsigned h, i;
-
-	*hidden = false;
-	if (dom_node_get_parent_node(n, &host) != DOM_NO_ERR || host == NULL)
-		return NULL;
-	if (!box_node_flag(host, corestring_dom___ns_key_shost)) {
-		dom_node_unref(host);
-		return NULL;
-	}
-
-	h = (unsigned) (((uintptr_t) n >> 4) % SLOTC_SIZE);
-	for (i = 0; i < 8; i++) {
-		unsigned k = (h + i) % SLOTC_SIZE;
-		if (slotc[k].n == n) {
-			dom_node_unref(host);
-			*hidden = slotc[k].hidden;
-			return slotc[k].slot != NULL ?
-				dom_node_ref(slotc[k].slot) : NULL;
-		}
-		if (slotc[k].n == NULL)
-			break;
-	}
-
-	light = box_node_flag(n, corestring_dom___ns_key_light);
-	if (dom_node_get_node_type(n, &t) == DOM_NO_ERR &&
-			t == DOM_ELEMENT_NODE) {
-		dom_string *s_slot = NULL;
-		if (dom_string_create((const uint8_t *) "slot", 4, &s_slot) ==
-				DOM_NO_ERR) {
-			if (dom_element_get_attribute(n, s_slot, &want) !=
-					DOM_NO_ERR)
-				want = NULL;
-			dom_string_unref(s_slot);
-		}
-		if (want != NULL && dom_string_length(want) == 0) {
-			dom_string_unref(want);
-			want = NULL;
-		}
-	}
-	if (want != NULL || light)
-		slot = box_slot_find(host, n, want);
-	if (slot != NULL) {
-		/* rendered only if the path host > ... > slot all is */
-		dom_node *x = dom_node_ref(slot), *up;
-		int guard = 0;
-		while (x != NULL && x != host && guard++ < 256) {
-			if (box_for_node(x) == NULL)
-				*hidden = true;
-			if (dom_node_get_parent_node(x, &up) != DOM_NO_ERR)
-				up = NULL;
-			dom_node_unref(x);
-			x = up;
-		}
-		if (x != NULL)
-			dom_node_unref(x);
-	}
-	if (want != NULL)
-		dom_string_unref(want);
-	dom_node_unref(host);
-
-	for (i = 0; i < 8; i++) {
-		unsigned k = (h + i) % SLOTC_SIZE;
-		if (slotc[k].n == NULL) {
-			slotc[k].n = dom_node_ref(n);
-			slotc[k].slot = slot != NULL ? dom_node_ref(slot) : NULL;
-			slotc[k].hidden = *hidden;
-			slotc_used++;
-			break;
-		}
-	}
-	return slot;
-}
-
-/* n's parent for box construction: its slot when projected (referenced) */
-static dom_exception box_eff_parent(dom_node *n, dom_node **parent)
-{
-	bool hidden;
-	dom_node *slot = box_slot_resolve(n, &hidden);
-	if (slot != NULL) {
-		if (!hidden) {
-			*parent = slot;
-			return DOM_NO_ERR;
-		}
-		dom_node_unref(slot);
-	}
-	return dom_node_get_parent_node(n, parent);
-}
-
-/* whether n is projected into a slot that is not rendered */
-static bool box_slot_projection_hidden(dom_node *n)
-{
-	bool hidden;
-	dom_node *slot = box_slot_resolve(n, &hidden);
-	if (slot != NULL)
-		dom_node_unref(slot);
-	return hidden;
-}
-
 /**
  * Extract transient construction properties
  *
@@ -410,7 +177,7 @@ box_extract_properties(dom_node *n, struct box_construct_props *props)
 
 		/* Find ancestor node containing parent box */
 		while (guard++ < 512) {
-			err = box_eff_parent(current_node, &parent_node);
+			err = html_flat_parent(current_node, &parent_node);
 			if (err != DOM_NO_ERR || parent_node == NULL)
 				break;
 
@@ -436,7 +203,7 @@ box_extract_properties(dom_node *n, struct box_construct_props *props)
 		while (guard++ < 1024) {
 			struct box *b;
 
-			err = box_eff_parent(current_node, &parent_node);
+			err = html_flat_parent(current_node, &parent_node);
 			if (err != DOM_NO_ERR || parent_node == NULL) {
 				if (current_node != n)
 					dom_node_unref(current_node);
@@ -526,6 +293,7 @@ box_get_style(html_content *c,
 	ctx.universal = c->universal;
 	ctx.root_style = root_style;
 	ctx.parent_style = parent_style;
+	ctx.html = c;
 
 	/* Select style for element */
 	html_cq_begin(c, n);
@@ -1011,7 +779,7 @@ static bool box_construct_is_child_of(dom_node *n, dom_node *p)
 	dom_node_ref(cur);
 	while (guard++ < 64) {
 		struct box *pb;
-		if (box_eff_parent(cur, &parent) != DOM_NO_ERR ||
+		if (html_flat_parent(cur, &parent) != DOM_NO_ERR ||
 				parent == NULL)
 			break;
 		dom_node_unref(cur);
@@ -1233,10 +1001,6 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 	    css_computed_position(box->style) != CSS_POSITION_FIXED &&
 	    box_construct_is_child_of(ctx->n, props.containing_block->node))
 		box->type = box->type == BOX_INLINE_FLEX ? BOX_FLEX : BOX_BLOCK;
-
-	if (props.node_is_root == false && box->type != BOX_NONE &&
-			box_slot_projection_hidden(ctx->n))
-		box->type = BOX_NONE;
 
 	/* display: contents: no box of its own; its children are built as
 	 * if they were its parent's.  A detached box keeps the style (and
@@ -1503,104 +1267,35 @@ static void box_construct_element_after(dom_node *n, html_content *content)
 static dom_node *
 next_node(dom_node *n, html_content *content, bool convert_children)
 {
-	dom_node *next = NULL;
-	bool has_children;
-	dom_exception err;
+	dom_node *next = convert_children ? dom_node_flat_first_child(n) : NULL;
 
-	err = dom_node_has_child_nodes(n, &has_children);
-	if (err != DOM_NO_ERR) {
+	if (next != NULL) {
+		dom_node_ref(next);
 		dom_node_unref(n);
-		return NULL;
+		return next;
 	}
 
-	if (convert_children && has_children) {
-		err = dom_node_get_first_child(n, &next);
-		if (err != DOM_NO_ERR) {
-			dom_node_unref(n);
-			return NULL;
-		}
-		dom_node_unref(n);
-	} else {
-		err = dom_node_get_next_sibling(n, &next);
-		if (err != DOM_NO_ERR) {
-			dom_node_unref(n);
-			return NULL;
-		}
+	/* n is done; so are those it was the last child of */
+	for (;;) {
+		dom_node *parent;
 
+		next = dom_node_flat_next_sibling(n);
+		if (box_for_node(n) != NULL)
+			box_construct_element_after(n, content);
 		if (next != NULL) {
-			if (box_for_node(n) != NULL)
-				box_construct_element_after(n, content);
-			dom_node_unref(n);
-		} else {
-			if (box_for_node(n) != NULL)
-				box_construct_element_after(n, content);
-
-			while (box_is_root(n) == false) {
-				dom_node *parent = NULL;
-				dom_node *parent_next = NULL;
-
-				err = dom_node_get_parent_node(n, &parent);
-				if (err != DOM_NO_ERR) {
-					dom_node_unref(n);
-					return NULL;
-				}
-
-				assert(parent != NULL);
-
-				err = dom_node_get_next_sibling(parent,
-						&parent_next);
-				if (err != DOM_NO_ERR) {
-					dom_node_unref(parent);
-					dom_node_unref(n);
-					return NULL;
-				}
-
-				if (parent_next != NULL) {
-					dom_node_unref(parent_next);
-					dom_node_unref(parent);
-					break;
-				}
-
-				dom_node_unref(n);
-				n = parent;
-				parent = NULL;
-
-				if (box_for_node(n) != NULL) {
-					box_construct_element_after(
-							n, content);
-				}
-			}
-
-			if (box_is_root(n) == false) {
-				dom_node *parent = NULL;
-
-				err = dom_node_get_parent_node(n, &parent);
-				if (err != DOM_NO_ERR) {
-					dom_node_unref(n);
-					return NULL;
-				}
-
-				assert(parent != NULL);
-
-				err = dom_node_get_next_sibling(parent, &next);
-				if (err != DOM_NO_ERR) {
-					dom_node_unref(parent);
-					dom_node_unref(n);
-					return NULL;
-				}
-
-				if (box_for_node(parent) != NULL) {
-					box_construct_element_after(parent,
-							content);
-				}
-
-				dom_node_unref(parent);
-			}
-
-			dom_node_unref(n);
+			dom_node_ref(next);
+			break;
 		}
+		if (box_is_root(n))
+			break;
+		parent = dom_node_flat_parent(n);
+		if (parent == NULL)
+			break;
+		dom_node_ref(parent);
+		dom_node_unref(n);
+		n = parent;
 	}
-
+	dom_node_unref(n);
 	return next;
 }
 
@@ -1644,6 +1339,57 @@ box_text_transform(char *s, unsigned int len, enum css_text_transform_e tt)
 
 
 /**
+ * White space after a box in an inline container.
+ *
+ * It collapses with white space before it, also across the ends of inline
+ * elements, and there is none at the start of a line.
+ *
+ * \param last  The box, or NULL
+ */
+static void box_add_space(struct box *last)
+{
+	struct box *b, *target = NULL;
+
+	for (b = last; b != NULL; b = b->prev) {
+		if (lh__box_is_float_box(b) || (b->type != BOX_TEXT &&
+				b->style != NULL && lh__box_is_absolute(b)))
+			continue;	/* not in the line */
+		if (b->type == BOX_BR || b->space != 0)
+			return;
+		if (b->type == BOX_INLINE && b->object == NULL &&
+		    b->gadget == NULL && (b->inline_end != NULL ||
+		    ((b->flags & CONVERT_CHILDREN) &&
+		     !(b->flags & (IS_REPLACED | IFRAME)))))
+			continue;	/* the start of an element */
+		if (target == NULL)
+			target = b;
+		if (b->type != BOX_INLINE_END)
+			break;
+	}
+	if (b != NULL)
+		target->space = UNKNOWN_WIDTH;
+}
+
+/** How many characters there are on the line so far (for tabs). */
+static size_t box_line_columns(const struct box *ic)
+{
+	const struct box *b;
+	size_t i, n = 0;
+
+	for (b = ic == NULL ? NULL : ic->last; b != NULL &&
+			b->type != BOX_BR && n < 4096; b = b->prev) {
+		if (b->type != BOX_TEXT || b->text == NULL)
+			continue;
+		for (i = 0; i < b->length; i++)
+			if ((b->text[i] & 0xc0) != 0x80)
+				n++;
+		if (b->space != 0)
+			n++;
+	}
+	return n;
+}
+
+/**
  * Construct the box tree for an XML text node.
  *
  * \param  ctx  Tree construction context
@@ -1656,19 +1402,7 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
 	dom_string *content;
 	dom_exception err;
 
-	/* hidden by script (content of a hidden <slot>: shadow trees are
-	 * light DOM here, see __nshide) */
-	{
-		void *hid = NULL;
-		if (dom_node_get_user_data(ctx->n, corestring_dom___ns_key_hidden,
-				&hid) == DOM_NO_ERR && hid != NULL)
-			return true;
-	}
-
 	assert(ctx->n != NULL);
-
-	if (box_slot_projection_hidden(ctx->n))
-		return true;
 
 	box_extract_properties(ctx->n, &props);
 
@@ -1703,8 +1437,7 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
 			if (props.inline_container != NULL) {
 				assert(props.inline_container->last != NULL);
 
-				props.inline_container->last->space =
-						UNKNOWN_WIDTH;
+				box_add_space(props.inline_container->last);
 			}
 
 			free(text);
@@ -1767,8 +1500,7 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
 
 			memmove(box->text, &box->text[1], box->length);
 
-			if (box->prev != NULL)
-				box->prev->space = UNKNOWN_WIDTH;
+			box_add_space(box->prev);
 		}
 	} else {
 		/* white-space: pre */
@@ -1787,7 +1519,8 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
 		/* a tab goes to the next multiple of eight columns */
 		{
 			const char *src = dom_string_data(content);
-			size_t tabs = 0, col = 0, n = 0;
+			size_t tabs = 0, n = 0;
+			size_t col = box_line_columns(props.inline_container);
 
 			for (i = 0; i < text_len; i++)
 				if (src[i] == '\t')
@@ -2052,7 +1785,6 @@ dom_to_box(dom_node *n,
 		return NSERROR_NOMEM;
 	}
 
-	box_slot_cache_reset();
 	html_cq_invalidate();
 
 	ctx->content = c;
@@ -2082,7 +1814,6 @@ nserror dom_to_box_sync(dom_node *n, html_content *c,
 	ctx = malloc(sizeof(*ctx));
 	if (ctx == NULL)
 		return NSERROR_NOMEM;
-	box_slot_cache_reset();
 	html_cq_invalidate();
 	ctx->content = c;
 	ctx->n = dom_node_ref(n);
