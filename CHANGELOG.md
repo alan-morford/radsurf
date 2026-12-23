@@ -16,6 +16,7 @@
 - Text in `<button>`s with a set height is centred. Buttons and text boxes have no outer margin of their own, as in other browsers.
 - Spaces between inline elements are not counted twice; rows no longer wrap one item too early.
 - Tabs in preformatted text line up after coloured words (code listings). `aspect-ratio` counts the padding of a picture sized by its border box.
+- Flex items with a width in percent may shrink to it: `width: 100%` boxes with wide content pushed pages off the screen (cnn.com).
 - Invisible characters (direction marks, zero-width joiners) no longer show as squares.
 - **For scripts:** `focus()` on any element, element ids as global names, `nonce`, `isSameNode()`, `data:` module scripts, templates made with Lit, `ToggleEvent`, `SubmitEvent`, `ClipboardEvent`.
 - **Reader View switches back:** tapping it again returns to the normal page; the menu says "Exit Reader View" there.

@@ -376,12 +376,13 @@ static inline int layout_flex__content_min_width(
 	{
 		/* CSS Flexbox 4.5: with a definite width, the content-based
 		 * minimum is the smaller of that width and the content's
-		 * (a 60px icon box stays 60px whatever its content says) */
+		 * (a 60px icon box stays 60px whatever its content says;
+		 * a percentage has been resolved by now) */
 		css_fixed value = 0;
 		css_unit unit = CSS_UNIT_PX;
 		if (b->style != NULL && b->width != AUTO &&
 		    css_computed_width(b->style, &value, &unit) ==
-				CSS_WIDTH_SET && unit != CSS_UNIT_PCT &&
+				CSS_WIDTH_SET &&
 		    b->width + lh__delta_outer_width(b) < b->min_width)
 			return b->width + lh__delta_outer_width(b);
 	}
