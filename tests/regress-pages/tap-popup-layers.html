@@ -1,0 +1,5 @@
+<!DOCTYPE html><title>Popup in a header over positioned content</title>
+<style>body{margin:0}header{position:relative;height:50px;background:#06c}ul{position:fixed;z-index:1000;left:100px;top:30px;margin:0;padding:20px;background:#344;width:200px}li{list-style:none;position:relative}input{width:180px;height:30px}#content{position:relative;height:600px;background:#eee}#z{position:relative;z-index:5;height:200px}</style>
+<header><ul id=u><li><input id=q><li><input id=p></ul></header><div id=content><div id=z>text <a href=#>link</a></div></div>
+<script>onload=function(){function n(x,y){var e=document.elementFromPoint(x,y);return e.tagName+(e.id?'#'+e.id:'')}console.log('LAYERS '+[n(150,65),n(150,100),n(105,40),n(400,60),n(400,400)].join(' '))};
+document.addEventListener('click',function(e){console.log('LAYERS click '+e.target.id);if(!u.contains(e.target))u.style.display='none';if(e.target===q)setTimeout(function(){u.style.display='none';console.log('LAYERS hidden')},300)})</script>

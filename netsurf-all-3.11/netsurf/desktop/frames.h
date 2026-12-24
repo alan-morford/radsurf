@@ -58,13 +58,13 @@ nserror browser_window_invalidate_iframe(struct browser_window *bw);
  */
 nserror browser_window_destroy_iframes(struct browser_window *bw);
 
-#ifdef __webos__
-struct box;
-/** number of iframe windows of bw */
-int browser_window_webos_iframe_count(struct browser_window *bw);
-/** point iframe window i of bw at a box of a rebuilt layout */
-void browser_window_webos_rebind_iframe(struct browser_window *bw, int i, struct box *box);
-#endif
+/**
+ * The page's boxes were built anew: give the iframe windows their new
+ * boxes, by element.  Those whose element left the page, or asks for
+ * another address, are destroyed; browser_window_create_iframes() then
+ * makes the ones that are missing.
+ */
+void browser_window_webos_rebind_iframes(struct browser_window *bw);
 
 /**
  * Create and open a frameset for a browser window.

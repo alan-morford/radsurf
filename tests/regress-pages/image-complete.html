@@ -1,0 +1,12 @@
+<!DOCTYPE html><title>image complete, drawImage of loose images</title><canvas id=c width=200 height=100></canvas><script>
+var L=function(s){console.log('IC '+s)};var g=document.getElementById('c').getContext('2d');
+function px(x,y){var d=g.getImageData(x,y,1,1).data;return d[0]>120?'red':d[2]>120?'blue':d[3]?'other':'none'}
+function one(u,cross){return new Promise(function(k){var a=new Image,n=0;if(cross)a.crossOrigin='anonymous';var before=a.complete;function s(){if(n++)return;var r=a.width+'x'+a.height+' '+a.naturalWidth+' complete '+a.complete;g.clearRect(0,0,200,100);g.drawImage(a,0,0,200,100);r+=' '+px(50,50)+' '+px(150,50);g.clearRect(0,0,200,100);g.drawImage(a,200,0,200,200,0,0,100,100);r+=' '+px(50,50)+' '+px(150,50);g.save();g.clearRect(0,0,200,100);g.translate(100,0);g.scale(.25,.5);g.drawImage(a,0,0);g.restore();r+=' '+px(50,50)+' '+px(110,50)+' '+px(190,50);k(r)}
+a.onload=s;a.onerror=function(){k('error')};a.src=u;var now=a.complete;if(a.complete)s();if(!/^blob|again/.test(u)&&!one[u])L(u.slice(0,8)+' before '+before+' after src '+now);one[u]=1})}
+(async function(){var q='?'+Math.random();for(var u of ['two.png','two.jpg','two.webp'])L(u+' '+await one(u+q));L('again '+await one('two.png'+q));L('cross '+await one('two.png'+q+'x',true));
+var b=await (await fetch('two.png'+q+'y')).blob();L('blob '+(await one(URL.createObjectURL(b))));
+var bm=await createImageBitmap(b);g.clearRect(0,0,200,100);g.drawImage(bm,0,0,200,100);L('bitmap '+bm.width+' '+px(50,50)+' '+px(150,50));
+var c2=document.createElement('canvas');c2.width=c2.height=50;var h=c2.getContext('2d');h.fillStyle='#00f';h.fillRect(0,0,50,50);g.clearRect(0,0,200,100);g.drawImage(c2,100,0);L('canvas '+px(50,20)+' '+px(120,20));
+g.clearRect(0,0,200,100);g.save();g.beginPath();g.roundRect(100,0,100,100,10);g.clip();g.fillStyle='#f00';g.fillRect(0,0,200,100);g.restore();L('clip '+px(50,50)+' '+px(150,50));
+g.fillStyle='#0f0';g.fillRect(150,50,10,10);var d=g.getImageData(148,49,5,4),e=g.getImageData(-2,-2,4,4);L('part '+[d.width,d.height,d.data.length,d.data[1],d.data[(1*5+3)*4+1],d.data===d.data,e.data[3],e.data[(3*4+3)*4+3]].join());L('types '+[typeof ImageData,typeof ImageBitmap,bm instanceof ImageBitmap,Object.prototype.toString.call(bm),Object.prototype.toString.call(d)].join());try{var n=new ImageData(3,2);L('new '+n.width+' '+n.data.length)}catch(x){L('new '+x.name)}
+L('end')})()</script>

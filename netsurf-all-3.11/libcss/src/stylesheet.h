@@ -256,6 +256,7 @@ struct css_stylesheet {
 	uint32_t vb_table_size;
 
 	struct css_regprop *regprops;		/**< its @property rules */
+	struct css_keyframes *keyframes;	/**< its @keyframes, last first */
 
 	lwc_string **string_vector;             /**< Bytecode string vector */
 	uint32_t string_vector_l;               /**< The string vector allocated
@@ -287,6 +288,15 @@ struct css_regprop *css__regprop_add(struct css_stylesheet *sheet,
 void css__regprops_free(struct css_stylesheet *sheet);
 /* the registration of name, or NULL */
 const struct css_regprop *css__regprop_find(const lwc_string *name);
+
+/** an \@keyframes rule: only its last frame ("to") is of use here, as nothing
+ * is drawn of an animation but how it ends */
+struct css_keyframes {
+	struct css_keyframes *next;	/**< the one before it in the sheet */
+	lwc_string *name;
+	css_rule *to;			/**< a selector rule, or NULL */
+};
+void css__keyframes_free(struct css_stylesheet *sheet);
 
 typedef struct css_varblob {
 	struct css_stylesheet *sheet;	/**< sheet it belongs to */

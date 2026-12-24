@@ -615,6 +615,12 @@ const char *fbtk_get_text(fbtk_widget_t *widget);
  */
 void fbtk_set_focus(fbtk_widget_t *widget);
 
+/** the widget with the input focus, or NULL */
+fbtk_widget_t *fbtk_get_focus(fbtk_widget_t *widget);
+
+/** draw what waits to be drawn of a widget and its children only */
+int fbtk_redraw_part(fbtk_widget_t *widget);
+
 
 /**
  * enable the on screen keyboard for input

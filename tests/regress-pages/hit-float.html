@@ -1,0 +1,10 @@
+<!DOCTYPE html><title>what is hit: floats and blocks</title><style>body{margin:8px;font:16px sans-serif}.f{float:left;width:100px;height:50px;background:#acf}.r{float:right;width:100px;height:50px;background:#fca}.w{height:60px;clear:both;background:#eee}#neg{margin-top:-30px;height:20px;background:#9f9}</style>
+<div class=w id=w1><div class=f id=f1><button id=b1 style="width:90px;height:40px">B</button></div><p id=p1 style="margin:0;height:50px;background:#ffd"><span id=s1 style="margin-left:5px">text</span></p></div>
+<div class=w id=w2><ul id=u style="margin:0;padding:0;list-style:none"><li class=f id=l1><a href="#x" id=a1 style="display:block;height:50px">one</a><li class=f id=l2>two</ul><div id=d2 style="height:50px">x</div></div>
+<div class=w id=w3 style="overflow:hidden"><div class=r id=r3><div id=in3 style="height:30px"><i id=i3>i</i></div></div><table id=t3 style="width:100%;height:40px"><tr><td id=td3>c</table></div>
+<div class=w id=w4><div class=f id=f4></div><div id=pos4 style="position:relative;height:40px;background:#ccf">pos</div></div>
+<div class=w id=w5><div class=f id=f5><div id=g5 class=f style="width:40px"></div><div id=h5 style="height:40px"></div></div><div id=k5 style="height:30px"></div></div>
+<div class=w id=w6><div class=f id=f6></div></div><div id=neg></div>
+<script>function at(id,dx,dy){var r=document.getElementById(id).getBoundingClientRect(),e=document.elementFromPoint(r.left+dx,r.top+dy);return id+'+'+dx+','+dy+'='+(e?e.id||e.nodeName:e)}
+onload=function(){[['b1',10,10],['f1',98,48],['p1',150,40],['s1',4,8],['a1',50,40],['l2',50,40],['d2',250,40],['w2',500,55],['i3',1,8],['in3',60,10],['r3',50,45],['td3',300,20],['f4',50,20],['f4',50,45],['g5',10,10],['h5',60,10],['f5',60,45],['k5',200,10],['f6',50,10],['neg',50,5],['neg',300,5]].forEach(function(a){console.log('HF '+at.apply(null,a))})};
+document.addEventListener('click',function(e){console.log('HT '+(e.target.id||e.target.nodeName))})</script>

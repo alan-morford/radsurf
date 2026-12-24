@@ -328,6 +328,22 @@ static bool fetch_about_logo_handler(struct fetch_about_context *ctx)
 static bool fetch_about_welcome_handler(struct fetch_about_context *ctx)
 {
 	fetch_msg msg;
+#ifdef __webos__
+	extern bool webos_gui_wants_start(void);
+	extern char *webos_start_page(size_t *len);
+	size_t len = 0;
+	/* it lists the user's sites: for the address bar only, never for a
+	 * frame or a script of some page */
+	char *html = webos_gui_wants_start() ? webos_start_page(&len) : NULL;
+
+	fetch_set_http_code(ctx->fetchh, html != NULL ? 200 : 403);
+	if (!fetch_about_send_header(ctx, "Content-Type: text/html; charset=utf-8") &&
+	    !fetch_about_send_header(ctx, "Cache-Control: no-store") &&
+	    (html == NULL || fetch_about_senddata(ctx, (uint8_t *) html, len) == NSERROR_OK))
+		fetch_about_send_finished(ctx);
+	free(html);
+	return true;
+#endif
 
 	/* content is going to return redirect */
 	fetch_set_http_code(ctx->fetchh, 302);

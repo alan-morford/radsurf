@@ -852,6 +852,15 @@ void html_object_rebox_end(html_content *c, bool commit)
 			    c->base.active > 0) {
 				c->base.active--;
 			}
+			/* the old box may outlive this (a script that forced
+			 * the layout is still running, webos_old_trees) and
+			 * an element taken out of the page leads to it */
+			if (victim->box != NULL) {
+				if (victim->box->object == victim->content)
+					victim->box->object = NULL;
+				if (victim->box->background == victim->content)
+					victim->box->background = NULL;
+			}
 			/* release only, as html_object_free_objects does:
 			 * aborting a fetch other boxes share (map tiles of
 			 * one url) could leave them never drawn */

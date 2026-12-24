@@ -57,6 +57,7 @@
 #include "content/hlcache.h"
 #include "content/handlers/html/private.h"
 #include "content/handlers/html/box.h"
+#include "content/handlers/html/interaction.h"
 
 #include <dom/dom.h>
 
@@ -173,6 +174,43 @@ duk_ret_t dukky_create_object(duk_context *ctx, const char *name, int args)
 
 
 
+/**
+ * Elements libdom has no class for (video, time, dialog...) come as
+ * HTMLElement; modern.js keeps the prototypes of their own classes in
+ * __nsTagProto, by tag name.  The new wrapper is on top of the stack.
+ */
+static void
+dukky_tag_prototype(duk_context *ctx, struct dom_node *node, const char *klass)
+{
+	dom_string *name = NULL;
+	char tag[16];
+	size_t i, n;
+
+	if (node == NULL || klass == NULL ||
+	    strcmp(klass, PROTO_NAME(HTMLELEMENT)) != 0)
+		return;
+	if (dom_node_get_node_name(node, &name) != DOM_NO_ERR || name == NULL)
+		return;
+	n = dom_string_byte_length(name);
+	if (n < sizeof(tag)) {
+		for (i = 0; i < n; i++) {
+			char ch = dom_string_data(name)[i];
+			tag[i] = ch >= 'A' && ch <= 'Z' ? ch + 32 : ch;
+		}
+		tag[n] = 0;
+		duk_get_global_string(ctx, "__nsTagProto");
+		if (duk_is_object(ctx, -1)) {
+			duk_get_prop_string(ctx, -1, tag);
+			if (duk_is_object(ctx, -1))
+				duk_set_prototype(ctx, -3);
+			else
+				duk_pop(ctx);
+		}
+		duk_pop(ctx);
+	}
+	dom_string_unref(name);
+}
+
 duk_bool_t
 dukky_push_node_stacked(duk_context *ctx)
 {
@@ -210,6 +248,9 @@ dukky_push_node_stacked(duk_context *ctx)
 			NSLOG(dukky, ERROR, "Failed to populate object prototype");
 			return false;
 		}
+		/* ... nodeptr klass nodes node */
+		dukky_tag_prototype(ctx, duk_get_pointer(ctx, -4),
+				duk_get_string(ctx, -3));
 		/* ... nodeptr klass nodes node */
 		duk_dup(ctx, -4);
 		/* ... nodeptr klass nodes node nodeptr */
@@ -914,6 +955,15 @@ nserror js_closethread(jsthread *thread)
 	duk_get_global_string(CTX, MAGIC(closedownThread));
 	dukky_pcall(CTX, 0, true);
 
+	/* its browser window may be gone from here on, while a script of the
+	 * page is still running (one that led to the closing) */
+#ifdef __webos__
+	{
+		extern void nsweb_forget_window(duk_context *ctx);
+		nsweb_forget_window(CTX);
+	}
+#endif
+
 	/* Restore whatever stack we had */
 	duk_set_top(CTX, top);
 
@@ -979,10 +1029,15 @@ void js_destroythread(jsthread *thread)
 	}
 }
 
+/* threads (pages, frames) a script of which is running, one calling into
+ * another counted each */
+int dukky_running_threads;
+
 static void dukky_enter_thread(jsthread *thread)
 {
 	assert(thread != NULL);
-	thread->in_use++;
+	if (thread->in_use++ == 0)
+		dukky_running_threads++;
 }
 
 static void dukky_leave_thread(jsthread *thread)
@@ -991,6 +1046,8 @@ static void dukky_leave_thread(jsthread *thread)
 	assert(thread->in_use > 0);
 
 	thread->in_use--;
+	if (thread->in_use == 0)
+		dukky_running_threads--;
 	if (thread->in_use == 0 && thread->pending_destroy == true) {
 		dukky_deferred_threads--;
 		dukky_destroythread(thread);
@@ -1021,6 +1078,18 @@ bool (*dukky_user_abort)(void);
 /* set by the front end while the browser is out of sight (card in the
  * background, screen off): page timers wait until it is back */
 volatile int dukky_page_hidden;
+/* set by the front end: is this the heap of a page under an opened window
+ * (window.open) whose own page is still loading?  There is one thread for
+ * both: a long script down there (a captcha's sums, 7 s with WebAssembly) would keep the
+ * user waiting in front of an empty window */
+bool (*dukky_heap_covered)(void *heap);
+#define COVERED_BUDGET_MS 15000
+/* WebAssembly is there for long sums (a captcha's proof of work takes 5 to
+ * 30 s here, by luck), and stopping it breaks its module for good: it gets
+ * longer.  The user can still leave the page. */
+bool dukky_in_wasm;
+#define COVERED_WASM_BUDGET_MS 30000
+#define JS_EXEC_WASM_TIMEOUT_MS 30000
 
 #define HOT_BUDGET_MS 2000
 extern bool duk_qjs_stack_file(int idx, char *out, size_t outlen);
@@ -1029,12 +1098,22 @@ extern bool duk_qjs_stack_file(int idx, char *out, size_t outlen);
 unsigned int dukky_debug_budget_ms = 0;
 duk_bool_t dukky_check_timeout(void *udata)
 {
-#define JS_EXEC_TIMEOUT_MS 15000 /* framework hydration (MLB) runs ~9 s in one task here */
+/* One render of a framework page is a single task (MLB ~9 s, Yahoo 15 s,
+ * Netflix's sign-in 15-20 s here) and stopping it leaves the page dead.  The
+ * code is often served from another host than the page, so the host says
+ * nothing about whose script it is. */
+#define JS_EXEC_TIMEOUT_MS 25000
 #define JS_EXEC_OWN_TIMEOUT_MS 40000
 	jsheap *heap = (jsheap *) udata;
 	uint64_t now;
+	static uint64_t wasm_last;
+	bool wasm;
 
 	(void) nsu_getmonotonic_ms(&now);
+	/* (its JavaScript glue, between two calls, counts as well) */
+	if (dukky_in_wasm)
+		wasm_last = now;
+	wasm = now - wasm_last < 3000;
 
 	/* This function may be called during duk heap construction,
 	 * so only test for execution timeout if we've recorded a
@@ -1052,8 +1131,17 @@ duk_bool_t dukky_check_timeout(void *udata)
 			}
 		}
 	}
+	if (heap->exec_start_time != 0 && dukky_heap_covered != NULL &&
+	    now > heap->exec_start_time + (wasm ?
+			COVERED_WASM_BUDGET_MS : COVERED_BUDGET_MS) &&
+	    dukky_debug_budget_ms == 0 && dukky_heap_covered(heap)) {
+		NSLOG(netsurf, WARNING, "script stopped after %d ms: under a window that loads",
+		      (int)(now - heap->exec_start_time));
+		heap->timed_out = true;
+		return true;
+	}
 	if (heap->exec_start_time != 0 && heap->n_hot > 0 && dukky_debug_budget_ms == 0 &&
-	    heap->exec_budget == 0 &&
+	    heap->exec_budget == 0 && !wasm &&
 	    now > heap->exec_start_time + HOT_BUDGET_MS &&
 	    now - heap->hot_checked >= 100) {
 		char file[512];
@@ -1098,7 +1186,8 @@ duk_bool_t dukky_check_timeout(void *udata)
 	}
 	if (heap->exec_start_time != 0 && dukky_debug_budget_ms == 0 &&
 	    now > heap->exec_start_time + (heap->exec_budget != 0 ?
-			heap->exec_budget : JS_EXEC_TIMEOUT_MS)) {
+			heap->exec_budget : wasm ?
+			JS_EXEC_WASM_TIMEOUT_MS : JS_EXEC_TIMEOUT_MS)) {
 		char file[512];
 		int idx;
 		heap->timed_out = true;
@@ -1110,7 +1199,7 @@ duk_bool_t dukky_check_timeout(void *udata)
 			    strncmp(file, "file://", 7) != 0)
 				continue;
 			file[strcspn(file, "?#")] = '\0';
-			if (heap->n_hot < 8) {
+			if (heap->n_hot < 8 && !wasm) {
 				int i;
 				for (i = 0; i < heap->n_hot; i++)
 					if (strcmp(heap->hot[i], file) == 0)
@@ -1152,12 +1241,25 @@ void dukky_jobs_start(void *udata)
 	heap->exec_budget = 0;
 }
 
+/* the user took time to answer a dialog: the script starts afresh */
+void dukky_restart_time(duk_context *ctx)
+{
+	duk_memory_functions funcs;
+	duk_get_memory_functions(ctx, &funcs);
+	(void) nsu_getmonotonic_ms(&((jsheap *) funcs.udata)->exec_start_time);
+}
+
 void dukky_reset_start_time(duk_context *ctx)
 {
 	duk_memory_functions funcs;
 	jsheap *heap;
 	duk_get_memory_functions(ctx, &funcs);
 	heap = funcs.udata;
+	/* an event a running script causes is part of that script's time: a
+	 * promise chain that never ends and changes the document each time
+	 * had its time limit put off for ever, and with it the browser */
+	if (duk_qjs_busy(ctx) && heap->exec_start_time != 0)
+		return;
 	(void) nsu_getmonotonic_ms(&heap->exec_start_time);
 	heap->exec_budget = 0;
 	{
@@ -1589,6 +1691,16 @@ void dukky_push_event(duk_context *ctx, dom_event *evt)
 			/* ... events */
 			duk_push_object(ctx);
 			/* ... events eobj[meh] */
+		}
+		if (html_tap_event.on) {
+			/* a tap's event is a PointerEvent or MouseEvent */
+			if (duk_get_global_string(ctx, "__nsTapInit")) {
+				duk_dup(ctx, -2);
+				duk_push_int(ctx, html_tap_event.x);
+				duk_push_int(ctx, html_tap_event.y);
+				duk_pcall(ctx, 3);
+			}
+			duk_pop(ctx);
 		}
 		/* ... events eobj */
 		duk_push_pointer(ctx, evt);
@@ -2196,6 +2308,10 @@ void js_event_cleanup(jsthread *thread, struct dom_event *evt)
 {
 	assert(thread);
 	dukky_enter_thread(thread);
+	/* (the call below is not the page's: it must not run the promise jobs
+	 * that dukky_generic_event_handler has put off to the end of the
+	 * parser's turn, or observers run for every node parsed) */
+	duk_qjs_defer_jobs(CTX, 1);
 	/* ... */
 	duk_get_global_string(CTX, EVENT_MAGIC);
 	/* ... EVENT_MAP */
@@ -2223,7 +2339,37 @@ void js_event_cleanup(jsthread *thread, struct dom_event *evt)
 	/* ... EVENT_MAP */
 	duk_pop(CTX);
 	/* ... */
+	duk_qjs_defer_jobs(CTX, -1);
 	dukky_leave_thread(thread);
+}
+
+/* exported interface documented in js.h */
+int js_touch(jsthread *thread, struct dom_node *node, int phase, int x, int y, int fx, int fy)
+{
+	int r = 0;
+
+	if (thread == NULL || thread->pending_destroy)
+		return 0;
+	dukky_enter_thread(thread);
+	duk_get_global_string(CTX, "__nsTouch");
+	if (duk_is_function(CTX, -1)) {
+		if (node == NULL)
+			duk_push_null(CTX);
+		if (node == NULL || dukky_push_node(CTX, node)) {
+			duk_push_int(CTX, phase);
+			duk_push_int(CTX, x);
+			duk_push_int(CTX, y);
+			duk_push_int(CTX, fx);
+			duk_push_int(CTX, fy);
+			dukky_reset_start_time(CTX);
+			if (dukky_pcall(CTX, 6, true) == 0 &&
+			    duk_is_number(CTX, -1))
+				r = duk_to_int(CTX, -1);
+		}
+	}
+	duk_pop(CTX);
+	dukky_leave_thread(thread);
+	return r;
 }
 
 /* exported interface documented in js.h */
@@ -2264,9 +2410,11 @@ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc,
 		return true;
 
 #ifdef NETSURF_JS_QUICKJS
-	if (strcmp(type, "DOMContentLoaded") == 0) {
+	if (strcmp(type, "DOMContentLoaded") == 0 ||
+	    strcmp(type, "scroll") == 0) {
 		dukky_enter_thread(thread);
-		duk_get_global_string(CTX, "__nsFireReady");
+		duk_get_global_string(CTX, type[0] == 's' ? "__nsFireScroll" :
+				"__nsFireReady");
 		if (duk_is_function(CTX, -1)) {
 			dukky_reset_start_time(CTX);
 			(void) dukky_pcall(CTX, 0, true);

@@ -133,6 +133,7 @@ typedef struct html_content {
 	bool webos_rebox_pending;
 	/** when the first box conversion started (ms, monotonic) */
 	uint64_t webos_conv_start;
+	unsigned int webos_conv_ms;	/**< until its end */
 	/** closed (no longer shown in a window): scripts, fetch callbacks
 	 * and layout rebuilds stop */
 	bool webos_closed;
@@ -171,7 +172,22 @@ typedef struct html_content {
 	unsigned int webos_rebox_ms;
 	/** number of layout rebuilds done */
 	unsigned int webos_rebox_count;
+	/** where the viewport of the fixed boxes is in the page (css px), and
+	 * by how much the boxes of the current layout are moved for it */
+	int webos_fixed_x, webos_fixed_y;
+	int webos_fixed_ax, webos_fixed_ay;
+	int webos_scrolled_x, webos_scrolled_y;	/**< last "scroll" event */
 	unsigned int webos_rebox_retries;
+	/** box trees replaced while a script ran: what called the script
+	 * may still hold boxes of theirs, so they go when it is over */
+	int *webos_old_trees;
+	/** a script asked for the layout now running */
+	bool webos_script_layout;
+	/** ms of layout scripts may still ask for, and when last topped up */
+	int webos_script_ms;
+	uint64_t webos_script_t;
+	/** the tap the budget was last waived for */
+	uint64_t webos_script_tap;
 	/** scroll offsets of scrolling boxes, kept across a rebox and put
 	 * back when the new box's scrollbars are made */
 	struct html_webos_scroll {
@@ -186,6 +202,8 @@ typedef struct html_content {
 	/** when the user last tapped the page (monotonic ms): changes that
 	 * follow it are its answer and are shown at once, not throttled */
 	uint64_t webos_tap_ms;
+	/** scripts of the page want to know of a finger that moves */
+	bool webos_touchy;
 	/** the focused element (document.activeElement; NULL: the body),
 	 * a reference; focus events not yet fired: the element focus left
 	 * (a reference, may be NULL) and the value focus found, for change */
@@ -320,12 +338,32 @@ void html_finish_conversion(html_content *htmlc);
 void html_webos_document_changed(html_content *htmlc);
 /** Rebuild the box tree and lay it out now; false if it could not run. */
 bool html_webos_rebox_sync(html_content *htmlc);
+/** a script measures: lay the page out first if it changed since the last
+ * time (unless that would take too much time altogether) */
+void html_webos_layout_for_script(html_content *htmlc);
 /** the focused element changes (n NULL: the body); events fire now or soon */
 void html_webos_set_focus_node(html_content *c, struct dom_node *n, bool now);
 /** fire focus events not yet fired */
 void html_webos_focus_flush(html_content *c);
 /** a user action (tap or key) happened in the last second */
 bool html_webos_user_active(html_content *c);
+
+/** The box of what a tap at (x, y) would be for: a link, a button, anything
+ * made to be tapped.  False when there is nothing of the kind. */
+bool html_webos_tap_rect(struct content *c, struct browser_window *bw,
+		int x, int y, struct rect *r);
+/** A finger that moves over the page, content co-ordinates.
+ *
+ * \param phase -1: is there a script that wants to know (no script is run);
+ *              0: the drag starts at (fx, fy) and is at (x, y) now; 1: it
+ *              moves; 2: it ends; 3: it is a scroll after all
+ * \param frame for -1 and 0, updated to the frame it is in
+ * \return -1, 0: 0 nobody wants it, 1 the page takes it, 2 the page listens
+ *         but leaves the scrolling to us */
+int html_webos_touch(struct content *c, struct browser_window *bw, int phase,
+		int x, int y, int fx, int fy, struct browser_window **frame);
+/** the key of a script element's "async was set to false" (user data) */
+struct dom_string *html_script_ordered_key(void);
 /** the content goes: drop focus state, fire nothing */
 void html_webos_focus_free(html_content *c);
 
@@ -486,6 +524,10 @@ void html_object_reformat_cb(void *p);
 /** Relayout the page soon (coalesced). */
 void html_object_schedule_reformat(html_content *c);
 bool html_css_sheets_settling(html_content *c);
+
+/** is a big new <style> (Gmail adds one of 5 MB) still being parsed?  A
+ * browser applies those at once, so the page must not show without it */
+bool html_css_big_style_settling(html_content *c);
 void html_webos_run_deferred(html_content *c);
 
 bool fire_generic_dom_event(dom_string *type, dom_node *target,

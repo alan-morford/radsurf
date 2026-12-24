@@ -1,0 +1,7 @@
+<!DOCTYPE html><title>pseudo-inline-flex</title>
+<!-- ::before/::after with inline-level displays other than inline and inline-block: once stopped the browser (box_normalise.c assert) -->
+<style>.a::before{content:"[f]";display:inline-flex}.b::before{content:"[g]";display:inline-grid}.c::after{content:"[c]";display:table-caption}.d::before{content:"[r]";display:run-in}.e::before{content:"[x]";display:contents}.f{display:flex}</style>
+<div class=a>one</div><div class=b>two</div><div class=c>three</div><div class=d>four</div><div class=e>five</div>
+<p><span class=a>six</span> <span class=c>seven</span></p><div class="f a">eight</div><div class="f"><div class=a>nine</div><button class=a>ten</button></div>
+<table><tr><td class=a>eleven</table><div class=a></div>
+<script>setTimeout(function(){document.querySelector('.a').className='c a';console.log('PIF heights '+[].map.call(document.querySelectorAll('div'),function(d){return d.offsetHeight>0?1:0}).join(''))},500)</script>

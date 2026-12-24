@@ -174,7 +174,7 @@ rp, template, source, track, input[type=hidden] {
 }
 
 dialog { display: block; position: absolute; left: 0; right: 0;
-	margin: auto; border: solid; padding: 1em;
+	width: fit-content; margin: auto; border: solid; padding: 1em;
 	background-color: #fff; color: #000; }
 dialog:not([open]) { display: none; }
 /* showModal(): no top layer here, so fixed and above the page */

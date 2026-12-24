@@ -148,6 +148,11 @@ bool js_exec_module(jsthread *thread, const uint8_t *txt, size_t txtlen, const c
 bool js_label_click(jsthread *thread, struct dom_node *control);
 
 /**
+ * A finger moves over the page (see html_webos_touch).
+ */
+int js_touch(jsthread *thread, struct dom_node *node, int phase, int x, int y, int fx, int fy);
+
+/**
  * fire an event at a dom node
  */
 bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc, struct dom_node *target);

@@ -1,0 +1,15 @@
+<!DOCTYPE html><title>table cell opacity, contents swapped</title>
+<style>table{border-spacing:0;table-layout:fixed}td{padding:2px;overflow:hidden;position:relative;width:60px;height:60px}
+.sel{position:relative;transition:all 2s ease;opacity:.01}.w{width:100%;height:60px;overflow:hidden;position:relative}
+.w img{width:300%;height:300%;position:relative;left:-100%}</style>
+<table><tr><td class="sel"><div class=w style="background:red"></div><td id=b><div class=w style="background:green"></div><td id=c><div class=w><img src="layout/i.png"></div></table>
+<p>Expected: first cell empty, second blue, third orange (2 s)</p>
+<script>
+var b = document.getElementById('b'), c = document.getElementById('c');
+[b, c].forEach(function (e) { e.style.transition = 'opacity 1s ease'; e.classList.add('sel'); });
+setTimeout(function () {
+  function put(e, col) { while (e.firstChild) e.removeChild(e.firstChild); var d = document.createElement('div'); d.innerHTML = '<div class=w style="background:' + col + '"></div>'; e.appendChild(d); e.classList.remove('sel'); }
+  put(b, 'blue'); put(c, 'orange');
+  console.log('SWAP ' + getComputedStyle(b).opacity + ' ' + b.innerHTML);
+}, /late/.test(location) ? 4000 : 1500);
+</script>

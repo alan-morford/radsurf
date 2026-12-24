@@ -1,0 +1,32 @@
+<!DOCTYPE html><title>pre-table</title>
+<!-- white space between table parts and flex items makes no box, in a <pre> too (archive.org's file lists) -->
+<style>body{margin:8px;font-size:16px}td{padding:0}table{border-spacing:0}</style>
+<pre id=p>   <table id=t>
+  <thead>
+    <tr>
+      <th>Name</th>
+      <th>Size</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr id=r1>
+      <td id=c1><a href=x>one</a></td>
+      <td>1 K</td>
+    </tr>
+    <tr id=r2>
+      <td id=c2>two
+2</td>
+      <td> 2 K</td>
+    </tr>
+  </tbody>
+</table></pre>
+<pre id=f style="display:flex;margin:0">
+  <span id=f1>a b</span>
+  <span id=f2>c</span>
+</pre>
+<pre id=q>x  y
+ <b>z</b>
+</pre>
+<script>var R=function(i){return document.getElementById(i).getBoundingClientRect()};
+addEventListener('load',function(){console.log('PT rows '+[R('r1').top-R('t').top<40,R('r2').top-R('r1').top<30,R('t').height<110,R('c1').left<12]);
+console.log('PT cell keeps its own '+(R('c2').height>R('c1').height*1.7)+' flex '+(R('f1').left<10)+' '+(R('f2').left-R('f1').right<1)+' '+(R('f').height<30)+' pre lines '+(R('q').height>30&&R('q').height<60))})</script>

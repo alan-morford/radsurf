@@ -204,6 +204,8 @@ css_error css_computed_style_destroy(css_computed_style *style)
 		lwc_string_unref(style->i.ns_gradient);
 	if (style->i.ns_shadow != NULL)
 		lwc_string_unref(style->i.ns_shadow);
+	if (style->i.ns_clip != NULL)
+		lwc_string_unref(style->i.ns_clip);
 	if (style->i.grid_column_start != NULL)
 		lwc_string_unref(style->i.grid_column_start);
 	if (style->i.grid_column_end != NULL)
@@ -1377,6 +1379,12 @@ uint8_t css_computed_ns_shadow(const css_computed_style *style,
 		lwc_string **text)
 {
 	return get_ns_shadow(style, text);
+}
+
+uint8_t css_computed_ns_clip(const css_computed_style *style,
+		lwc_string **text)
+{
+	return get_ns_clip(style, text);
 }
 
 uint8_t css_computed_grid_auto_flow(const css_computed_style *style,

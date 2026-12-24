@@ -269,6 +269,7 @@ struct curl_fetch_info {
 	char *location;		/**< Response Location header, or 0. */
 	unsigned long content_length;	/**< Response Content-Length, or 0. */
 	char *cookie_string;	/**< Cookie string for this fetch */
+	bool no_cookies;	/**< none are sent, and none kept */
 	char *realm;		/**< HTTP Auth Realm */
 	bool www_auth;		/**< a WWW-Authenticate header was sent */
 	struct fetch_postdata *postdata; /**< POST data */
@@ -462,6 +463,7 @@ static struct curl_fetch_info *fetch_alloc(void)
 	fetch->content_length = 0;
 	fetch->http_code = 0;
 	fetch->cookie_string = NULL;
+	fetch->no_cookies = false;
 	fetch->realm = NULL;
 	fetch->www_auth = false;
 	fetch->last_progress_update = 0;
@@ -727,6 +729,10 @@ fetch_curl_setup(struct fetch *parent_fetch,
 	for (i = 0; headers[i] != NULL; i++) {
 		if (strncasecmp(headers[i], "X-NetSurf-Dest:", 15) == 0)
 			continue;
+		if (strncasecmp(headers[i], "X-NetSurf-Cookies:", 18) == 0) {
+			fetch->no_cookies = true;
+			continue;
+		}
 		if (strncasecmp(headers[i], "X-NetSurf-Method:", 17) == 0) {
 			const char *m = headers[i] + 17;
 			while (*m == ' ')
@@ -1409,6 +1415,25 @@ static CURLcode fetch_curl_set_postdata(struct curl_fetch_info *f)
 }
 
 /**
+ * The name to give a server: our own, with one exception.
+ *
+ * Google's sign-in refuses every browser it does not know by name, and with
+ * it all sites that offer "Continue with Google".  Only its sign-in host is
+ * told otherwise (the user's decision, 2026-12-23).
+ */
+static const char *fetch_curl_user_agent(struct nsurl *url)
+{
+#ifdef __webos__
+	static const char google[] = "https://accounts.google.com/";
+
+	if (strncmp(nsurl_access(url), google, sizeof(google) - 1) == 0)
+		return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+			"(KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36";
+#endif
+	return user_agent_string();
+}
+
+/**
  * Set options specific for a fetch.
  *
  * \param f The fetch to set options on.
@@ -1432,6 +1457,8 @@ static CURLcode fetch_curl_set_options(struct curl_fetch_info *f)
 	SETOPT(CURLOPT_WRITEHEADER, f);
 	SETOPT(NSCURLOPT_PROGRESS_DATA, f);
 	SETOPT(CURLOPT_HTTPHEADER, f->headers);
+	/* (it can differ from page to page: a site's mobile pages) */
+	SETOPT(CURLOPT_USERAGENT, fetch_curl_user_agent(f->url));
 	code = fetch_curl_set_postdata(f);
 	if (code != CURLE_OK) {
 		return code;
@@ -1450,7 +1477,8 @@ static CURLcode fetch_curl_set_options(struct curl_fetch_info *f)
 		SETOPT(CURLOPT_CUSTOMREQUEST, f->method);
 	}
 
-	f->cookie_string = urldb_get_cookie(f->url, true);
+	f->cookie_string = f->no_cookies ? NULL :
+			urldb_get_cookie(f->url, true);
 	if (f->cookie_string) {
 		SETOPT(CURLOPT_COOKIE, f->cookie_string);
 	} else {
@@ -2182,7 +2210,8 @@ fetch_curl_header(char *data, size_t size, size_t nmemb, void *_f)
 				}
 			}
 		}
-	} else if (11 < size && strncasecmp(data, "Set-Cookie:", 11) == 0) {
+	} else if (11 < size && !f->no_cookies &&
+			strncasecmp(data, "Set-Cookie:", 11) == 0) {
 		/* extract Set-Cookie header */
 		SKIP_ST(11);
 
@@ -2272,8 +2301,10 @@ nserror fetch_curl_register(void)
 	}
 
 		SETOPT(CURLMOPT_MAXCONNECTS, maxconnects);
-		SETOPT(CURLMOPT_MAX_TOTAL_CONNECTIONS, maxconnects);
-		SETOPT(CURLMOPT_MAX_HOST_CONNECTIONS, nsoption_int(max_fetchers_per_host));
+		/* fetch.c keeps to the limits; a page being opened may go
+		 * over them (see fetch_dispatch_urgent) */
+		SETOPT(CURLMOPT_MAX_TOTAL_CONNECTIONS, maxconnects + 4);
+		SETOPT(CURLMOPT_MAX_HOST_CONNECTIONS, nsoption_int(max_fetchers_per_host) + 3);
 	}
 #endif
 

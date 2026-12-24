@@ -71,5 +71,6 @@ void dukky_log_stack_frame(duk_context *ctx, const char * reason);
 
 /** restart the script run-time limit (after a modal wait) */
 void dukky_reset_start_time(duk_context *ctx);
+void dukky_restart_time(duk_context *ctx);
 
 #endif

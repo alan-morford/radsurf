@@ -2,7 +2,7 @@
 
 A fast, light web browser for the **HP TouchPad** (webOS 3.0.5 and webOS Community Edition 3.x), built on the [NetSurf](https://www.netsurf-browser.org/) 3.11 engine with a modern JavaScript engine ([QuickJS-ng](https://github.com/quickjs-ng/quickjs)).
 
-**Status: 0.4.0 alpha.** See [CHANGELOG.md](CHANGELOG.md) for what's new. It is usable for everyday browsing and stable in testing, but expect rough edges on some sites. Please report pages that break: use **Report** in the app menu, or open an issue here.
+**Status: 0.5.0 alpha.** See [CHANGELOG.md](CHANGELOG.md) for what's new. It is usable for everyday browsing and stable in testing, but expect rough edges on some sites. Please report pages that break: use **Report** in the app menu, or open an issue here.
 
 ## Why
 
@@ -37,8 +37,8 @@ Taken on an HP TouchPad.
 
 ### Highlights
 - **Opens today's web on a 2011 tablet.** Sites the stock browser can no longer handle (BBC, The Guardian, eBay, Amazon, Wikipedia, GitHub, MDN, Reddit, ESPN...) load and are usable.
-- **Faster than Atlas** (WPE WebKit) on 32 of 40 test sites on the same TouchPad.
-- **About half the memory or less:** about 110–210 MB peak across a 40-site run, against 220–490 MB for a single page in Atlas.
+- **Faster than Atlas** (WPE WebKit) on 32 of 40 test sites on the same TouchPad (measured with 0.1.0).
+- **About half the memory or less:** about 110–215 MB peak across a 40-site run, against 220–490 MB for a single page in Atlas.
 - **Acid3: 100/100** (the stock browser scores 94).
 - **Responsive while pages work:** you can scroll and tap while heavy pages are still running scripts, and the page draws before slow scripts finish.
 - **Feels native:** designed to look and behave like the stock webOS browser, with the system status bar, app menu, cards and banners.
@@ -66,7 +66,7 @@ Taken on an HP TouchPad.
   - **Reader View:** the article text alone, easy to read.
   - **Find in Page:** marks every match, with next and previous.
   - **New Private Card:** keeps no history, cookies, site data or passwords; its toolbar is purple.
-  - **Disable JavaScript on This Site:** per-site switch.
+  - **Disable JavaScript on This Site** and **Allow Ads on This Site:** per-site switches.
   - **Preferences.**
   - **Report:** emails the address of a page that does not work well.
   - **Help.**
@@ -94,6 +94,8 @@ Taken on an HP TouchPad.
 - MutationObserver, IntersectionObserver, ResizeObserver.
 - Custom elements, Shadow DOM with slots, and Web Workers (run on the main thread).
 - localStorage and IndexedDB, kept between visits, plus sessionStorage.
+- WebAssembly, with integer code compiled to native ARM.
+- `window.open` popups, shown over the page that opened them.
 - Canvas 2D drawing.
 - `Intl` date and number formatting.
 - Compiled scripts are cached on disk, so returning to a site is faster.
@@ -116,17 +118,17 @@ Taken on an HP TouchPad.
 - HTTPS via OpenSSL 1.1.1 with a current certificate bundle, and Brotli and gzip compression.
 
 ### Privacy and identity
-- RadSurf identifies itself honestly as NetSurf and does not pretend to be Chrome or Safari. Compatibility comes from implementing the standards, not from spoofing.
+- RadSurf identifies itself honestly as NetSurf. The one exception is Google's sign-in page (`accounts.google.com`), which refuses other browsers, so RadSurf calls itself Chrome there and nowhere else. Compatibility comes from implementing the standards.
 - Built-in, rule-based ad hiding, with no tracking of its own.
 - Settings stay on the device in `/media/internal/.netsurf/`. Cookies and sites' stored data are in the app's own encrypted folder, out of reach over USB.
 - Saved passwords are kept encrypted by webOS's Key Manager, for RadSurf only.
 
 ## Install
 
-1. Download `com.radsurf.browser_0.4.0_all.ipk` from [Releases](https://github.com/alan-morford/radsurf/releases).
+1. Download `com.radsurf.browser_0.5.0_all.ipk` from [Releases](https://github.com/alan-morford/radsurf/releases).
 2. Install it with Preware, WebOS Quick Install, or from a shell on the device:
 
-       luna-send -n 1 palm://com.palm.appinstaller/installNoVerify '{"subscribe":true,"target":"/media/internal/com.radsurf.browser_0.4.0_all.ipk"}'
+       luna-send -n 1 palm://com.palm.appinstaller/installNoVerify '{"subscribe":true,"target":"/media/internal/com.radsurf.browser_0.5.0_all.ipk"}'
 
 RadSurf installs as its own app. It does not replace the stock browser or earlier NetSurf test builds.
 
@@ -157,8 +159,9 @@ The report includes the page address, so check that it holds nothing private bef
 ## Known limitations (alpha)
 
 - Very script-heavy sites (large React/Next.js apps) can keep the CPU busy for many seconds after the page appears. Scrolling stays responsive during that time, but new content fills in slowly.
+- AP News and NPR can take over a minute or never finish loading, eBay sign-in fails, and Box can lock up.
 - No audio or video playback, and no Flash.
-- Not yet supported in CSS: `:has()`, radial and conic gradients, `text-shadow`, and 3D transforms. Page text uses the TouchPad's own fonts, not the site's.
+- Not yet supported in CSS: radial and conic gradients, `text-shadow`, and 3D transforms. Page text uses the TouchPad's own fonts, not the site's.
 - Some layouts are still off: for example, column content on nytimes.com.
 - Text input relies on the webOS on-screen keyboard. Hardware keyboards are lightly tested.
 
@@ -176,7 +179,7 @@ Then:
 
     scripts/fetch-deps.sh      # third-party source tarballs -> deps/
     scripts/setup-devroot.sh   # device runtime libraries -> devroot/ (TouchPad attached)
-    scripts/build-deps.sh      # zlib, libpng, libjpeg, OpenSSL 1.1.1, brotli, freetype, libwebp, curl, expat, QuickJS -> stage/
+    scripts/build-deps.sh      # zlib, libpng, libjpeg, OpenSSL 1.1.1, brotli, freetype, libwebp, curl, expat, QuickJS, wasm3 -> stage/
     scripts/build-nslibs.sh    # NetSurf's libraries -> netsurf-all-3.11/inst-webos/
     scripts/build-netsurf.sh   # the browser -> netsurf-all-3.11/netsurf/nsfb
     scripts/stage-hybrid.sh    # the app package -> out/com.radsurf.browser_<version>_all.ipk
@@ -191,6 +194,7 @@ During development, `scripts/quickdeploy.sh [url]` copies a fresh build into the
 |---|---|
 | `netsurf-all-3.11/` | NetSurf 3.11 and its libraries (libcss, libdom, libnsfb...), with RadSurf's changes. The first commit is the unmodified upstream release, so `git diff <first commit> HEAD -- netsurf-all-3.11` shows every change. |
 | `deps/qjs/` | QuickJS-ng 0.10.1, with small changes for NetSurf (same two-commit history). |
+| `deps/wasm3/` | wasm3, the WebAssembly interpreter, with RadSurf's changes and native-code translator. |
 | `webos/hybrid/` | The Enyo 1.0 card app that hosts the engine as a full-card plugin: toolbar menus, preferences, bookmarks/history/downloads panels, help and start page. |
 | `webos/*.py` | Scripts that draw the toolbar icons and panel images (original artwork). |
 | `compat/` | Shims for the device's old glibc. |

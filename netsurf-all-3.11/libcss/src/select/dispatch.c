@@ -710,5 +710,17 @@ struct prop_table prop_dispatch[CSS_N_PROPERTIES] = {
 	{
 		PROPERTY_FUNCS(ns_iscale_y),
 		0,
+	},
+	{
+		PROPERTY_FUNCS(ns_clip),
+		0,
+	},
+	{
+		PROPERTY_FUNCS(ns_anim_name),
+		0,
+	},
+	{
+		PROPERTY_FUNCS(ns_anim_fill),
+		0,
 	}
 };

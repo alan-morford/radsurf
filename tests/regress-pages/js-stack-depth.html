@@ -1,0 +1,9 @@
+<!DOCTYPE html><title>JS stack depth</title><script>
+// deep but finite recursion (React's commit walk) must work; endless recursion must throw a RangeError, not crash
+function d(n){return n?1+d(n-1):0}
+function max(){var n=0;function f(){n++;f()}try{f()}catch(e){return n+' '+e.name}}
+var r=[];[500,1000,3000].forEach(function(n){try{r.push(d(n))}catch(e){r.push(n+':'+e.name)}});
+var o={},p=o;for(var i=0;i<1500;i++)p=p.a={};var js;try{js=JSON.stringify(o).length}catch(e){js=e.name}
+var t=Date.now(),m=max(),m2=max();
+console.log('STK '+r.join()+' max '+m+' again '+m2+' json '+js+' ms '+(Date.now()-t));
+</script>

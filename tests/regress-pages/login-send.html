@@ -1,0 +1,2 @@
+<!DOCTYPE html><title>saved login is sent</title><form id=f><input name=u autocomplete=username><br><input name=p type=password><br><button id=b disabled>Sign in</button></form><p id=o></p>
+<script>var f=document.getElementById('f'),b=document.getElementById('b');f.oninput=function(){setTimeout(function(){b.disabled=!(f.u.value&&f.p.value)},100)};b.onclick=function(){console.log('LS click')};f.onsubmit=function(e){e.preventDefault();console.log('LS submit u='+f.u.value.length+' p='+f.p.value.length)}</script>

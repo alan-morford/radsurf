@@ -1,0 +1,11 @@
+<!DOCTYPE html><title>removed images asked about while a script forces layout</title><body><div id=h></div>
+<script>
+// an <img> taken out of the page, then a forced layout, then its state
+var P='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',n=0,log=[];
+function mk(i){var m=new Image;m.src=P;m.width=20+i%7;m.style.cssText='background:url('+P+')';return m}
+function step(){var a=[],i;for(i=0;i<12;i++)a.push(h.appendChild(mk(i)));
+ setTimeout(function(){for(var k=0;k<4;k++){for(i=k;i<12;i+=4)a[i].remove();h.offsetHeight;for(i=0;i<12;i++){a[i].complete;a[i].naturalWidth;a[i].width;a[i].getBoundingClientRect()}h.appendChild(mk(n))}
+ h.innerHTML='';h.offsetWidth;a.forEach(function(x){x.naturalHeight;x.complete});
+ if(++n<25)step();else{document.title='done';console.log('IMR done '+n)}},60)}
+addEventListener('load',step);
+</script>

@@ -457,22 +457,25 @@ method CanvasRenderingContext2D::createImageData()
 	/* Can be called either with width and height, or with a reference
 	 * imagedata object
 	 */
-	image_data_private_t *idpriv;
 	int width, height;
 
 	if (duk_get_top(ctx) == 2) {
 		width = duk_to_int(ctx, 0);
 		height = duk_to_int(ctx, 1);
-	} else if (dukky_instanceof(ctx, 0, PROTO_NAME(IMAGEDATA))) {
-		duk_get_prop_string(ctx, 0, dukky_magic_string_private);
-		idpriv = duk_get_pointer(ctx, -1);
-		width = idpriv->width;
-		height = idpriv->height;
-		duk_pop(ctx);
+	} else if (duk_is_object(ctx, 0)) {
+		duk_get_prop_string(ctx, 0, "width");
+		width = duk_to_int(ctx, -1);
+		duk_get_prop_string(ctx, 0, "height");
+		height = duk_to_int(ctx, -1);
+		duk_pop_2(ctx);
 	} else {
 		duk_push_null(ctx);
 		return 1;
 	}
+	if (width < 0) width = -width;
+	if (height < 0) height = -height;
+	if (width == 0 || height == 0 || (uint64_t) width * height > 32000000)
+		return duk_error(ctx, DUK_ERR_RANGE_ERROR, "ImageData: bad size");
 
 	duk_push_int(ctx, width);
 	duk_push_int(ctx, height);
@@ -498,6 +501,10 @@ method CanvasRenderingContext2D::getImageData()
 
 	if (priv->bitmap == NULL)
 		return duk_generic_error(ctx, "Canvas in bad state, sorry");
+	if (width < 0) width = -width;
+	if (height < 0) height = -height;
+	if (width == 0 || height == 0 || (uint64_t) width * height > 32000000)
+		return duk_error(ctx, DUK_ERR_RANGE_ERROR, "ImageData: bad size");
 
 	duk_push_int(ctx, width);
 	duk_push_int(ctx, height);
@@ -527,9 +534,10 @@ method CanvasRenderingContext2D::getImageData()
 	copyop.dst.width = idpriv->width;
 	copyop.dst.height = idpriv->height;
 
-	/* Copying to top/left of our new bitmap */
-	copyop.dst_x = 0;
-	copyop.dst_y = 0;
+	/* Copying to top/left of our new bitmap (these are added to the
+	 * source's coordinates) */
+	copyop.dst_x = -x;
+	copyop.dst_y = -y;
 
 	/* Copying from x,y for width,height */
 	copyop.x1 = x;
@@ -551,25 +559,34 @@ method CanvasRenderingContext2D::putImageData()
 	/* We pretend the image is placed at x,y within ourselves, and then we
 	 * copy the clip rectangle (defaults to whole image)
 	 */
-	image_data_private_t *idpriv;
 	copy_operation copyop;
+	const uint8_t *data;
+	size_t len = 0;
+	int width, height;
 
-	if (!dukky_instanceof(ctx, 0, PROTO_NAME(IMAGEDATA))) {
-		return duk_generic_error(ctx, "Expected ImageData as first argument");
-	}
+	if (!duk_is_object(ctx, 0))
+		return duk_error(ctx, DUK_ERR_TYPE_ERROR, "Expected ImageData as first argument");
+	/* one made by a script (new ImageData) has nothing native behind it:
+	 * what counts is what it shows */
+	duk_get_prop_string(ctx, 0, "width");
+	width = duk_to_int(ctx, -1);
+	duk_get_prop_string(ctx, 0, "height");
+	height = duk_to_int(ctx, -1);
+	duk_get_prop_string(ctx, 0, "data");
+	data = duk_is_object(ctx, -1) ? duk_qjs_get_bytes(ctx, -1, &len) : NULL;
+	duk_pop_3(ctx);
+	if (data == NULL || width <= 0 || height <= 0 ||
+	    (uint64_t) width * height * 4 > len)
+		return duk_error(ctx, DUK_ERR_TYPE_ERROR, "Expected ImageData as first argument");
 
 	if (priv->bitmap == NULL)
 		return duk_generic_error(ctx, "Canvas in bad state, sorry");
 
-	duk_get_prop_string(ctx, 0, dukky_magic_string_private);
-	idpriv = duk_get_pointer(ctx, -1);
-	duk_pop(ctx);
-
 	/* Copying from the input ImageData object */
-	copyop.src.ptr = idpriv->data;
-	copyop.src.stride = idpriv->width * 4;
-	copyop.src.width = idpriv->width;
-	copyop.src.height = idpriv->height;
+	copyop.src.ptr = (void *) data;
+	copyop.src.stride = width * 4;
+	copyop.src.width = width;
+	copyop.src.height = height;
 
 	/* Copying to ourselves */
 	copyop.dst.ptr = guit->bitmap->get_buffer(priv->bitmap);
@@ -585,8 +602,8 @@ method CanvasRenderingContext2D::putImageData()
 		/* Clipping data not provided */
 		copyop.x1 = 0;
 		copyop.y1 = 0;
-		copyop.x2 = idpriv->width;
-		copyop.y2 = idpriv->height;
+		copyop.x2 = width;
+		copyop.y2 = height;
 	} else {
 		copyop.x1 = duk_to_int(ctx, 3);
 		copyop.y1 = duk_to_int(ctx, 4);

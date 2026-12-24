@@ -1,0 +1,6 @@
+<!DOCTYPE html><title>innerHTML in tables and selects</title><script>
+function T(tag,h){var e=document.createElement(tag);e.innerHTML=h;var r=tag=='template'?[].map.call(e.content.childNodes,function(n){return n.outerHTML||n.data}).join(''):e.innerHTML;console.log('IC '+tag+' '+r)}
+T('tbody','<tr><td>1</td><td><b>x</b></td></tr> <tr><td>2</td></tr>');T('table','<tr><td>1</td></tr>');T('table','<thead><tr><th>h</th></tr></thead><tbody><tr><td>1</td></tr></tbody>');T('tr','<td>1</td><th>2</th>');T('tr',' <td>1</td>');T('select','<option>a</option><option value=2>b</option>');T('colgroup','<col><col>');T('tbody','');T('tbody','<!--c--><tr></tr>');
+T('template','<tr><td>1</td></tr>');T('template','<td>1</td><td>2</td>');T('template','<!--v--><td>1</td>');T('template','<div>1</div>');T('td','<i>q</i>');T('div','<table><tr><td>z</td></tr></table>');
+var t=document.createElement('table');t.innerHTML='<tbody></tbody>';t.firstChild.insertAdjacentHTML('beforeend','<tr><td>9</td></tr>');t.firstChild.firstChild.insertAdjacentHTML('afterend','<tr><td>10</td></tr>');t.rows[0].outerHTML='<tr><td>11</td></tr>';console.log('IC adj '+t.innerHTML);
+</script>

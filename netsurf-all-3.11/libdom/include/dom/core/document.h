@@ -459,6 +459,12 @@ static inline dom_exception dom_document_get_quirks_mode(
 #define dom_document_get_quirks_mode(d, r) \
 	dom_document_get_quirks_mode((dom_document *) (d), (r))
 
+/**
+ * Stop calling the client's default actions for a document's events.  For a
+ * client that goes away before the document does (scripts can hold nodes).
+ */
+void dom_document_forget_client(struct dom_document *doc);
+
 static inline dom_exception dom_document_set_quirks_mode(
 	dom_document *doc, dom_document_quirks_mode quirks)
 {

@@ -41,11 +41,16 @@
 #include <stdbool.h>
 
 #include <quickjs/quickjs.h>
+#include "javascript/duktape/ns_wasm.h"
 
 #include "duk_qjs.h"
 
 #define DQ_MEMORY_LIMIT (160 * 1024 * 1024)	/* two GitHub-sized pages overlap while navigating; MLB alone needs ~110 MB */
-#define DQ_STACK_LIMIT (256 * 1024)
+/* Of the main thread's 8 MB.  256 kB gave about 800 frames, too few for
+ * React's walk of an ordinary page (netflix.com's sign-in never started);
+ * browsers allow about 10000.  Layout can run below a script, so most of the
+ * stack is left to it. */
+#define DQ_STACK_LIMIT (2 * 1024 * 1024)
 
 extern duk_bool_t dukky_check_timeout(void *udata);
 extern void dukky_jobs_start(void *udata);
@@ -1112,11 +1117,18 @@ static void dq_rej_flush(struct dq_heap *h, bool report)
 	free(list);
 }
 
+/* is a script (or a promise job) of this heap running now? */
+bool duk_qjs_busy(duk_context *ctx)
+{
+	return ctx != NULL && ctx->h != NULL && ctx->h->depth > 0;
+}
+
 /* run promise jobs and finalizers once we are back at the top level */
 static void dq_idle(struct dq_heap *h)
 {
 	JSContext *jc;
 	int guard = 0, round;
+	uint64_t t0 = 0, t1 = 0, now;
 	if (h->depth > 0)
 		return;
 	if (h->defer > 0) {
@@ -1127,8 +1139,11 @@ static void dq_idle(struct dq_heap *h)
 	/* the jobs get a time budget of their own: the script that queued
 	 * them may have used up its own, or have been stopped at it, and
 	 * with its start time every job would be stopped at once */
-	if (JS_IsJobPending(h->rt))
+	if (JS_IsJobPending(h->rt)) {
 		dukky_jobs_start(h->mf.udata);
+		nsu_getmonotonic_ms(&t0);
+		t1 = t0;
+	}
 	for (round = 0; round < 8; round++) {
 		while (JS_IsJobPending(h->rt) && guard++ < 10000) {
 			if (JS_ExecutePendingJob(h->rt, &jc) < 0) {
@@ -1140,6 +1155,14 @@ static void dq_idle(struct dq_heap *h)
 					JS_FreeCString(h->q, s);
 				JS_FreeValue(h->q, e);
 			}
+			/* jobs are separate pieces of work: after a long one
+			 * the next has its own time (a captcha's sums come
+			 * as 18 s, then 5 s).  Many short ones share theirs,
+			 * or a chain without end would never be stopped. */
+			nsu_getmonotonic_ms(&now);
+			if (now - t1 >= 1000 && now - t0 < 120000)
+				dukky_jobs_start(h->mf.udata);
+			t1 = now;
 		}
 		if (h->nrej == 0)
 			break;
@@ -1362,6 +1385,9 @@ bool duk_qjs_stack_file(int idx, char *out, size_t outlen)
 	return JS_NetSurfStackFile(dq_interrupted->q, idx, out, outlen);
 }
 
+/* the running script is in WebAssembly now (dukky_check_timeout) */
+extern bool dukky_in_wasm;
+
 static int dq_interrupt(JSRuntime *rt, void *opaque)
 {
 	struct dq_heap *h = opaque;
@@ -1382,6 +1408,27 @@ static int dq_interrupt(JSRuntime *rt, void *opaque)
 	r = dukky_check_timeout(h->mf.udata) ? 1 : 0;
 	dq_interrupted = NULL;
 	return r;
+}
+
+/* exported interface documented in ns_wasm.h */
+int duk_qjs_poll(JSRuntime *rt)
+{
+	struct dq_heap *h;
+	for (h = dq_live; h != NULL; h = h->live_next)
+		if (h->rt == rt) {
+			int r;
+			dukky_in_wasm = true;
+			r = dq_interrupt(rt, h);
+			dukky_in_wasm = false;
+			return r;
+		}
+	return 0;
+}
+
+/* WebAssembly's native part, for the window object on the stack's top */
+void duk_qjs_wasm_install(duk_context *ctx)
+{
+	ns_wasm_install(Q(ctx), dq_get(ctx, -1));
 }
 
 static duk_context *dq_new_thread(struct dq_heap *h)

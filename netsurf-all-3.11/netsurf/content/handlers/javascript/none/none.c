@@ -88,6 +88,11 @@ bool js_exec_module(jsthread *thread, const uint8_t *txt, size_t txtlen, const c
 	return false;
 }
 
+int js_touch(jsthread *thread, struct dom_node *node, int phase, int x, int y, int fx, int fy)
+{
+	return 0;
+}
+
 bool js_label_click(jsthread *thread, struct dom_node *control)
 {
 	return false;

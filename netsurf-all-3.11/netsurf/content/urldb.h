@@ -141,6 +141,12 @@ bool urldb_get_cert_permissions(struct nsurl *url);
  */
 bool urldb_set_cookie(const char *header, struct nsurl *url, struct nsurl *referrer);
 
+/**
+ * Set a cookie from a script (document.cookie), which may neither make nor
+ * change HttpOnly cookies.
+ */
+bool urldb_set_cookie_from_script(const char *header, struct nsurl *url);
+
 
 /**
  * Retrieve cookies for an URL

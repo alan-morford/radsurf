@@ -1,0 +1,4 @@
+<!DOCTYPE html><title>order of scripts added by scripts</title><script>
+var log=[];function add(n,ord,cb){var s=document.createElement('script');if(ord)s.async=false;var a=s.async;s.src=n;s.onload=function(){log.push('L'+n[13])};s.onerror=function(){log.push('E')};document.head.appendChild(s);return a}
+function go(t,cb){log=[];var a=[add('script-order-1.js',1),add('script-order-x.js',1),add('script-order-2.js',1),add('script-order-3.js',0)];setTimeout(function(){console.log('SO '+t+' async '+a+' ran '+log);cb&&cb()},2500)}
+go('parsing',0);onload=function(){setTimeout(function(){go('loaded')},3000)}</script>

@@ -34,6 +34,7 @@
 #include "utils/nsoption.h"
 #include "utils/corestrings.h"
 #include "utils/log.h"
+#include "utils/useragent.h"
 #include "netsurf/inttypes.h"
 #include "netsurf/misc.h"
 #include "netsurf/content.h"
@@ -710,8 +711,12 @@ nserror html_css_new_stylesheets(html_content *c)
 
 	/* the ad slot sheet goes with ad server blocking: it closes the
 	 * space left by the adverts that are no longer fetched */
-	if (nsoption_bool(block_advertisements) ||
-	    nsoption_bool(block_ad_hosts)) {
+	if ((nsoption_bool(block_advertisements) ||
+	     nsoption_bool(block_ad_hosts))
+#ifdef __webos__
+	    && !site_ads_page_allowed()
+#endif
+	    ) {
 		ns_error = hlcache_handle_retrieve(html_adblock_stylesheet_url,
 				0, content_get_url(&c->base), NULL,
 				html_convert_css_callback,
@@ -998,6 +1003,72 @@ bool html_css_sheets_settling(html_content *c)
 			continue;
 		st = content_get_status(h->sheet);
 		if (st != CONTENT_STATUS_DONE && st != CONTENT_STATUS_ERROR)
+			return true;
+	}
+	return false;
+}
+
+/* exported function documented in html/private.h */
+bool html_css_big_style_settling(html_content *c)
+{
+	unsigned int i;
+
+	for (i = STYLESHEET_START; i < c->stylesheet_count; i++) {
+		struct html_stylesheet *h = &c->stylesheets[i];
+		dom_html_element_type tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+		content_status st;
+		size_t size = 0, had = 0;
+
+		if (h->unused || h->node == NULL)
+			continue;
+		if (h->old_sheet != NULL &&
+		    hlcache_handle_get_content(h->old_sheet) != NULL)
+			content_get_source_data(h->old_sheet, &had);
+		/* (one that is not begun yet has no content, and would say
+		 * it failed) */
+		if (h->sheet != NULL && !h->modified &&
+		    hlcache_handle_get_content(h->sheet) != NULL) {
+			st = content_get_status(h->sheet);
+			if (st == CONTENT_STATUS_DONE ||
+			    st == CONTENT_STATUS_ERROR)
+				continue;
+		} else if (h->sheet == NULL && !h->modified) {
+			continue;
+		}
+		if (dom_html_element_get_tag_type(h->node, &tag) !=
+				DOM_NO_ERR ||
+		    tag != DOM_HTML_ELEMENT_TYPE_STYLE ||
+		    !html_css_node_in_document(c, h->node))
+			continue;
+		if (h->modified && h->sheet != NULL &&
+		    hlcache_handle_get_content(h->sheet) != NULL)
+			content_get_source_data(h->sheet, &had);
+		if (h->sheet != NULL && !h->modified &&
+		    hlcache_handle_get_content(h->sheet) != NULL) {
+			content_get_source_data(h->sheet, &size);
+		} else {
+			/* not begun: the size of its text */
+			dom_node *text = NULL, *next;
+			dom_string *data = NULL;
+			if (dom_node_get_first_child(h->node, &text) !=
+					DOM_NO_ERR)
+				text = NULL;
+			while (text != NULL) {
+				if (dom_node_get_node_value(text, &data) ==
+						DOM_NO_ERR && data != NULL) {
+					size += dom_string_byte_length(data);
+					dom_string_unref(data);
+				}
+				if (dom_node_get_next_sibling(text, &next) !=
+						DOM_NO_ERR)
+					next = NULL;
+				dom_node_unref(text);
+				text = next;
+			}
+		}
+		/* its earlier text goes on styling the page until this is
+		 * ready: that will do if it is most of it */
+		if (size > 256 * 1024 && had < size / 2)
 			return true;
 	}
 	return false;

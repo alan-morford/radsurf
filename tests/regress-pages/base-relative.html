@@ -1,0 +1,6 @@
+<!DOCTYPE html><title>base-relative</title>
+<!-- archive.org's file lists: a relative <base href>; the first one counts, and it is resolved against the document -->
+<base target="_self"><base href="/sub/dir/"><base href="/wrong/">
+<a id=a href="file.html" style="display:block;font-size:40px;padding:20px">file</a><img id=i src="p.png"><link id=l rel=next href="n">
+<script>console.log('BR '+[document.baseURI,a.href,i.src,l.href].join(' ').replace(/http:..[^\/]*/g,''));
+fetch('f.txt').then(function(r){console.log('BR fetch '+r.url.replace(/http:..[^\/]*/,''))},function(e){console.log('BR fetch err')})</script>

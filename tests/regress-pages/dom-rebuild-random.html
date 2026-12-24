@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<!-- Random page rebuilding for the poison build (tests/diag): elements, styles, classes, moves, removals. Same seed, same run. Ends with "DCR done". -->
+<title>dom-rebuild-random</title><style id=s0>.c1{color:red;float:left}.c2{display:flex;gap:4px}.c3{position:absolute;top:9px}.c4{display:none}.c5 span{font-weight:bold}.c6{display:grid;grid-template-columns:1fr 1fr}</style>
+<div id=root></div><script>
+var seed=7,ops=0,errs=0;function R(n){seed=(seed*1103515245+12345)&0x7fffffff;return (seed>>8)%n}
+var root=document.getElementById('root'),tags=['div','span','p','table','ul','li','button','input','textarea','b','select','details'];
+function any(){var a=root.getElementsByTagName('*');return a.length?a[R(a.length)]:root}
+function op(){var e=any(),x=any(),n;switch(R(12)){
+case 0:case 1:case 2:n=document.createElement(tags[R(tags.length)]);n.className='c'+R(8);n.textContent='t'+ops;e.appendChild(n);break;
+case 3:if(e!==root)e.parentNode.removeChild(e);break;
+case 4:if(!x.contains(e)&&!e.contains(x))x.appendChild(e);break;
+case 5:e.className='c'+R(8)+' c'+R(8);break;
+case 6:e.innerHTML='<p class=c'+R(8)+'>x<span>y</span></p><table><tr><td>1<td>2</table>';break;
+case 7:e.style.cssText='width:'+R(300)+'px;color:rgb('+R(255)+',9,9)';break;
+case 8:n=document.createElement('style');n.textContent='.c'+R(8)+'{margin:'+R(9)+'px;--v'+R(5)+':'+R(9)+'px;padding:var(--v'+R(5)+',2px)}.c'+R(8)+':hover b{color:blue}';document.head.appendChild(n);break;
+case 9:n=document.head.getElementsByTagName('style');if(n.length>6)n[R(n.length)].remove();break;
+case 10:e.offsetWidth;getComputedStyle(x).color;break;
+case 11:n=e.cloneNode(true);if(root.getElementsByTagName('*').length<400)root.insertBefore(n,root.firstChild);break}}
+var h=setInterval(function(){for(var i=0;i<20;i++){ops++;try{op()}catch(z){errs++;if(errs<4)console.log('DCR err '+z)}}
+if(root.getElementsByTagName('*').length>500)root.innerHTML='';
+if(ops>=3000){clearInterval(h);console.log('DCR done ops '+ops+' errs '+errs)}},60);
+</script>

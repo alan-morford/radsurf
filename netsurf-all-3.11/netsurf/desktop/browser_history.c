@@ -524,6 +524,12 @@ nserror browser_window_history_back(struct browser_window *bw, bool new_window)
 			/* There are some internal parameters, restart from there */
 			return browser_window__reload_current_parameters(bw);
 		} else {
+#ifdef __webos__
+			/* an opened window that never had a page closes */
+			extern bool nsweb_popup_close(struct browser_window *bw);
+			if (nsweb_popup_close(bw))
+				return NSERROR_OK;
+#endif
 			/* No internal parameters, just navigate to about:blank */
 			return browser_window_navigate(
 				bw,

@@ -1,0 +1,3 @@
+<!DOCTYPE html><title>backdrop from ::before with z-index -1</title>
+<style>#o{position:fixed;inset:0;z-index:5;background:rgba(0,0,0,.5)}#d{position:relative;width:400px;margin:40px;overflow:auto;color:#000}#d::before,#d::after{content:"";position:absolute;inset:0;background:#fff;z-index:-1}</style>
+<p>page text</p><div id=o><div id=d><p>Black text on white, not hidden</p><button onclick="console.log('BD hit')">OK</button> <a href="#y" id=l>link</a></div></div>

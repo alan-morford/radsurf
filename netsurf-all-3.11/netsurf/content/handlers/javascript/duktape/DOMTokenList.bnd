@@ -69,8 +69,6 @@ method DOMTokenList::add()
 	for (spos = 0; spos < duk_get_top(ctx); ++spos) {
 		s = duk_safe_to_lstring(ctx, spos, &slen);
 
-		duk_safe_to_lstring(ctx, 0, &slen);
-
 		exc = dom_string_create_interned((const uint8_t *)s, slen, &value);
 		if (exc != DOM_NO_ERR) return 0;
 
@@ -91,8 +89,6 @@ method DOMTokenList::remove()
 
 	for (spos = 0; spos < duk_get_top(ctx); ++spos) {
 		s = duk_safe_to_lstring(ctx, spos, &slen);
-
-		duk_safe_to_lstring(ctx, 0, &slen);
 
 		exc = dom_string_create_interned((const uint8_t *)s, slen, &value);
 		if (exc != DOM_NO_ERR) return 0;
@@ -129,9 +125,10 @@ method DOMTokenList::toggle()
 	dom_exception exc;
 	dom_string *value;
 	duk_size_t slen;
-	const char *s = duk_require_lstring(ctx, 0, &slen);
-	bool toggle_set = duk_get_top(ctx) > 1;
-	bool toggle = duk_opt_boolean(ctx, 1, 0);
+	const char *s = duk_safe_to_lstring(ctx, 0, &slen);
+	bool toggle_set = duk_get_top(ctx) > 1 &&
+			!duk_is_undefined(ctx, 1);
+	bool toggle = toggle_set && duk_to_boolean(ctx, 1);
 	bool present;
 
 	exc = dom_string_create_interned((const uint8_t *)s, slen, &value);
@@ -143,21 +140,18 @@ method DOMTokenList::toggle()
 		return 0;
 	}
 
-	/* Decision matrix is based on present, toggle_set, and toggle */
-	if (toggle_set) {
-		if (toggle) {
+	/* without a second argument it becomes what it is not; the result
+	 * is whether it is there now */
+	if (!toggle_set)
+		toggle = !present;
+	if (toggle != present) {
+		if (toggle)
 			exc = dom_tokenlist_add(priv->tokens, value);
-		} else {
+		else
 			exc = dom_tokenlist_remove(priv->tokens, value);
-		}
-	} else {
-		if (present) {
-			exc = dom_tokenlist_add(priv->tokens, value);
-		} else {
-			exc = dom_tokenlist_remove(priv->tokens, value);
-		}
 	}
 	dom_string_unref(value);
 
-	return 0;
+	duk_push_boolean(ctx, toggle);
+	return 1;
 %}

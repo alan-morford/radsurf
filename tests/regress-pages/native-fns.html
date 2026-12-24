@@ -1,0 +1,10 @@
+<!DOCTYPE html><title>built-ins look built in</title><script>
+function mine(){return 1}
+var X=XMLHttpRequest,T=XMLHttpRequestEventTarget,x=new X(),n=0;x.addEventListener('load',function(){n++});
+console.log('NF '+[getComputedStyle,fetch,Element.prototype.querySelector,Element.prototype.getBoundingClientRect].map(function(f){return /^function [\w]*\(\) \{\s+\[native code\]\s+\}$/.test(String(f))})+' '+(String(mine)==='function mine(){return 1}')+' '+[x instanceof T,x instanceof EventTarget,x.upload instanceof XMLHttpRequestUpload,x.upload instanceof T,X.prototype.constructor===X,typeof x.upload.addEventListener]+' '+getComputedStyle.name+'|'+String(getComputedStyle).replace(/\s+/g,' '));
+x.onload=function(){console.log('NF load '+n+' '+x.status)};x.open('GET','hover-tap.html');x.send();
+</script>
+<iframe id=f srcdoc="<p id=p>x</p>"></iframe><script>
+onload=function(){var e=document.body,c=getComputedStyle(e),w=document.getElementById('f').contentWindow,o=[c instanceof CSSStyleDeclaration,e.style instanceof CSSStyleDeclaration,Object.prototype.toString.call(c),c.display,typeof c.getPropertyValue,'width' in c];
+try{var q=w.document.getElementById('p');o.push('frame',w.getComputedStyle(q) instanceof w.CSSStyleDeclaration,q.style instanceof w.CSSStyleDeclaration)}catch(x){o.push(String(x))}console.log('NF cs '+o)}
+</script>

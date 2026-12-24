@@ -1287,6 +1287,41 @@ static inline bool layer_sample(float fx, float fy, int *a, int c[4])
 	return true;
 }
 
+/* composite the layer moved by (tx, ty) at an opacity: what sampling it at
+ * pixel centres comes to, in integers */
+static void layer_composite_plain(int tx, int ty, float op,
+		int x0, int y0, int x1, int y1, uint8_t *dp, int dl)
+{
+	uint8_t *wp, *bp;
+	int wl, bl, x, y, i;
+	uint8_t fade[256];
+
+	if (x0 < layer_area.x0 + tx) x0 = layer_area.x0 + tx;
+	if (y0 < layer_area.y0 + ty) y0 = layer_area.y0 + ty;
+	if (x1 > layer_area.x1 + tx) x1 = layer_area.x1 + tx;
+	if (y1 > layer_area.y1 + ty) y1 = layer_area.y1 + ty;
+	nsfb_get_buffer(layer_surf[0], &wp, &wl);
+	nsfb_get_buffer(layer_surf[1], &bp, &bl);
+	for (i = 0; i < 256; i++)
+		fade[i] = op < 1 ? (int) (i * op) : i;
+	for (y = y0; y < y1; y++) {
+		const uint8_t *pw = wp + (y - ty) * wl + (x0 - tx) * 4;
+		const uint8_t *pb = bp + (y - ty) * bl + (x0 - tx) * 4;
+		uint8_t *d = dp + y * dl + x0 * 4;
+		for (x = x0; x < x1; x++, pw += 4, pb += 4, d += 4) {
+			int a = 255 - ((int) pw[1] - (int) pb[1]);
+			if (a <= 0)
+				continue;
+			a = fade[a > 255 ? 255 : a];
+			for (i = 0; i < 4; i++) {
+				int v = fade[pb[i]] +
+					(d[i] * (255 - a) + 127) / 255;
+				d[i] = v > 255 ? 255 : v;
+			}
+		}
+	}
+}
+
 /* DEBUG (fbstate): the transform layer state */
 void framebuffer_debug_layer(char *buf, int len);
 void framebuffer_debug_layer(char *buf, int len)
@@ -1381,6 +1416,14 @@ framebuffer_transform_layer(const struct redraw_context *ctx,
 		if (dx1 > clip.x1) dx1 = clip.x1;
 		if (dy1 > clip.y1) dy1 = clip.y1;
 		nsfb_get_buffer(nsfb, &dp, &dl);
+		/* only faded or moved by whole pixels (most of it: opacity
+		 * and its animations): each pixel is one of the layer's */
+		if (m[0] == 1 && m[1] == 0 && m[2] == 0 && m[3] == 1 &&
+		    m[4] == floorf(m[4]) && m[5] == floorf(m[5])) {
+			layer_composite_plain((int) m[4], (int) m[5], op,
+					dx0, dy0, dx1, dy1, dp, dl);
+			return NSERROR_OK;
+		}
 		for (y = dy0; y < dy1; y++) {
 			uint8_t *row = dp + y * dl;
 			for (x = dx0; x < dx1; x++) {

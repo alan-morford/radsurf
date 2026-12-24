@@ -25,6 +25,7 @@
  */
 
 #include "utils/config.h"
+#include "utils/useragent.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -404,7 +405,7 @@ static bool browser_window_check_throbber(struct browser_window *bw)
 
 	if (bw->iframes) {
 		for (index = 0; index < bw->iframe_count; index++) {
-			if (browser_window_check_throbber(&bw->iframes[index]))
+			if (browser_window_check_throbber(bw->iframes[index]))
 				return true;
 		}
 	}
@@ -718,6 +719,28 @@ browser_window_convert_to_download(struct browser_window *bw,
 	bw->loading_content = NULL;
 
 	browser_window_stop_throbber(bw);
+#ifdef __webos__
+	/* a window opened just for a download has nothing to show */
+	if (bw->parent == NULL && bw->current_content == NULL) {
+		extern bool nsweb_popup_close(struct browser_window *bw);
+		nsweb_popup_close(bw);
+	}
+#endif
+}
+
+
+/** where a browser window is scrolled to */
+static void frag_get_scroll(struct browser_window *bw, int *x, int *y)
+{
+	*x = *y = 0;
+	if (bw->window != NULL) {
+		guit->window->get_scroll(bw->window, x, y);
+	} else {
+		if (bw->scroll_x != NULL)
+			*x = scrollbar_get_offset(bw->scroll_x);
+		if (bw->scroll_y != NULL)
+			*y = scrollbar_get_offset(bw->scroll_y);
+	}
 }
 
 
@@ -730,10 +753,22 @@ browser_window_convert_to_download(struct browser_window *bw,
 static bool frag_scroll(struct browser_window *bw)
 {
 	struct rect rect;
+	int sx = 0, sy = 0;
 
-	if (bw->frag_id == NULL) {
+	if (bw->frag_id == NULL || bw->frag_pending == 0) {
 		return false;
 	}
+	if (bw->frag_pending == 2) {
+		frag_get_scroll(bw, &sx, &sy);
+		if (sx != bw->frag_x || sy != bw->frag_y) {
+			/* scrolled since, by the user or a script */
+			bw->frag_pending = 0;
+			return true;
+		}
+	}
+	if (bw->current_content == NULL ||
+	    content_get_status(bw->current_content) == CONTENT_STATUS_DONE)
+		bw->frag_pending = 0;
 
 	if (!html_get_id_offset(bw->current_content,
 				bw->frag_id,
@@ -752,6 +787,10 @@ static bool frag_scroll(struct browser_window *bw)
 	rect.x1 = rect.x0;
 	rect.y1 = rect.y0;
 	if (browser_window_set_scroll(bw, &rect) == NSERROR_OK) {
+		if (bw->frag_pending != 0) {
+			bw->frag_pending = 2;
+			frag_get_scroll(bw, &bw->frag_x, &bw->frag_y);
+		}
 		if (bw->current_content != NULL &&
 		    bw->history != NULL &&
 		    bw->history->current != NULL) {
@@ -792,7 +831,6 @@ static void browser_window_update(struct browser_window *bw, bool scroll_to_top)
 		browser_window_update_extent(bw);
 
 		/* if frag_id exists, then try to scroll to it */
-		/** @todo don't do this if the user has scrolled */
 		if (!frag_scroll(bw)) {
 			if (scroll_to_top) {
 				browser_window_set_scroll(bw, &zrect);
@@ -815,7 +853,6 @@ static void browser_window_update(struct browser_window *bw, bool scroll_to_top)
 		}
 
 		/* if frag_id exists, then try to scroll to it */
-		/** @todo don't do this if the user has scrolled */
 		frag_scroll(bw);
 
 		browser_window_invalidate_iframe(bw);
@@ -832,8 +869,7 @@ static void browser_window_update(struct browser_window *bw, bool scroll_to_top)
 			}
 
 			/* if frag_id exists, then try to scroll to it */
-			/** @todo don't do this if the user has scrolled */
-			frag_scroll(bw);
+				frag_scroll(bw);
 
 			rect.x0 = scrollbar_get_offset(bw->scroll_x);
 			rect.y0 = scrollbar_get_offset(bw->scroll_y);
@@ -1918,16 +1954,24 @@ nserror browser_window_destroy_internal(struct browser_window *bw)
 {
 	assert(bw);
 
+#ifdef __webos__
+	{
+		extern void nsweb_window_gone(struct browser_window *bw);
+		nsweb_window_gone(bw);
+	}
+#endif
 	browser_window_destroy_children(bw);
 	browser_window_destroy_iframes(bw);
 
 	/* Destroy scrollbars */
 	if (bw->scroll_x != NULL) {
 		scrollbar_destroy(bw->scroll_x);
+		bw->scroll_x = NULL;
 	}
 
 	if (bw->scroll_y != NULL) {
 		scrollbar_destroy(bw->scroll_y);
+		bw->scroll_y = NULL;
 	}
 
 	/* clear any pending callbacks */
@@ -1949,16 +1993,9 @@ nserror browser_window_destroy_internal(struct browser_window *bw)
 		}
 	}
 
-	/* Destruction order is important: we must ensure that the frontend
-	 * destroys any window(s) associated with this browser window before
-	 * we attempt any destructive cleanup.
-	 */
-
-	if (bw->window) {
-		/* Only the root window has a GUI window */
-		guit->window->destroy(bw->window);
-	}
-
+	/* The contents go first: a stopped fetch still reports its progress,
+	 * and a page's scripts hear of its end, both of which may reach the
+	 * front end's window */
 	if (bw->loading_content != NULL) {
 		hlcache_handle_abort(bw->loading_content);
 		hlcache_handle_release(bw->loading_content);
@@ -1983,6 +2020,16 @@ nserror browser_window_destroy_internal(struct browser_window *bw)
 		bw->favicon.current = NULL;
 	}
 
+	/* Destruction order is important: we must ensure that the frontend
+	 * destroys any window(s) associated with this browser window before
+	 * we attempt any destructive cleanup.
+	 */
+
+	if (bw->window) {
+		/* Only the root window has a GUI window */
+		guit->window->destroy(bw->window);
+	}
+
 	if (bw->favicon.page != NULL) {
 		nsurl_unref(bw->favicon.page);
 		bw->favicon.page = NULL;
@@ -1998,6 +2045,10 @@ nserror browser_window_destroy_internal(struct browser_window *bw)
 	if (bw->frag_id != NULL) {
 		lwc_string_unref(bw->frag_id);
 	}
+
+	/* (the contents may have asked again as they went) */
+	guit->misc->schedule(-1, browser_window_refresh, bw);
+	guit->misc->schedule(-1, scheduled_reformat, bw);
 
 	browser_window_history_destroy(bw);
 
@@ -2061,7 +2112,7 @@ browser_window_set_scale_internal(struct browser_window *bw, float scale)
 
 	/* scale iframes */
 	for (i = 0; i < bw->iframe_count; i++) {
-		res = browser_window_set_scale_internal(&bw->iframes[i], scale);
+		res = browser_window_set_scale_internal(bw->iframes[i], scale);
 	}
 
 	return res;
@@ -2121,7 +2172,7 @@ browser_window_find_target_internal(struct browser_window *bw,
 
 	if (bw->iframes != NULL) {
 		for (i = 0; i < bw->iframe_count; i++) {
-			browser_window_find_target_internal(&bw->iframes[i],
+			browser_window_find_target_internal(bw->iframes[i],
 							    target,
 							    depth,
 							    page,
@@ -3516,6 +3567,7 @@ browser_window_navigate(struct browser_window *bw,
 		bool same_url = false;
 
 		bw->frag_id = nsurl_get_component(url, NSURL_FRAGMENT);
+		bw->frag_pending = 1;
 
 		/* Compare new URL with existing one (ignoring fragments) */
 		if ((bw->current_content != NULL) &&
@@ -3641,6 +3693,10 @@ navigate_internal_real(struct browser_window *bw,
 	hlcache_handle *c;
 
 	NSLOG(netsurf, INFO, "Loading '%s'", nsurl_access(params->url));
+#ifdef __webos__
+	if (bw->parent == NULL)
+		user_agent_page(params->url);
+#endif
 
 	fetch_is_post = (params->post_urlenc != NULL || params->post_multipart != NULL);
 
@@ -4093,6 +4149,15 @@ struct history * browser_window_get_history(struct browser_window *bw)
 
 
 /* Exported interface, documented in netsurf/browser_window.h */
+nsurl *browser_window_loading_url(const struct browser_window *bw)
+{
+	if (bw == NULL || bw->loading_content == NULL)
+		return NULL;
+	return hlcache_handle_get_url(bw->loading_content);
+}
+
+
+/* Exported interface, documented in netsurf/browser_window.h */
 bool browser_window_is_loading(struct browser_window *bw)
 {
 	return bw != NULL && bw->loading_content != NULL;
@@ -4193,6 +4258,10 @@ browser_window_invalidate_rect(struct browser_window *bw, struct rect *rect)
 
 	assert(bw);
 
+	if (bw->browser_window_type == BROWSER_WINDOW_IFRAME &&
+	    bw->box == NULL)
+		return NSERROR_OK;	/* (a frame not displayed just now) */
+
 	if (bw->window == NULL) {
 		/* Core managed browser window */
 		browser_window_get_position(bw, true, &pos_x, &pos_y);
@@ -4244,7 +4313,7 @@ void browser_window_stop(struct browser_window *bw)
 	if (bw->iframes) {
 		children = bw->iframe_count;
 		for (index = 0; index < children; index++)
-			browser_window_stop(&bw->iframes[index]);
+			browser_window_stop(bw->iframes[index]);
 	}
 
 	if (bw->current_content != NULL) {
@@ -4647,6 +4716,113 @@ browser_window_mouse_click(struct browser_window *bw,
 }
 
 
+/* content/handlers/html/interaction.c */
+bool html_webos_tap_rect(struct content *c, struct browser_window *bw,
+		int x, int y, struct rect *r);
+
+/* exported interface documented in netsurf/browser_window.h */
+bool browser_window_webos_tap_rect(struct browser_window *bw, int x, int y,
+		struct rect *r)
+{
+	hlcache_handle *c = bw != NULL ? bw->current_content : NULL;
+
+	if (c == NULL || bw->children != NULL || bw->scale <= 0 ||
+	    content_get_type(c) != CONTENT_HTML ||
+	    !html_webos_tap_rect(hlcache_handle_get_content(c),
+			bw, x / bw->scale, y / bw->scale, r))
+		return false;
+	r->x0 *= bw->scale;
+	r->y0 *= bw->scale;
+	r->x1 *= bw->scale;
+	r->y1 *= bw->scale;
+	return true;
+}
+
+/* content/handlers/html/interaction.c */
+int html_webos_touch(struct content *c, struct browser_window *bw, int phase,
+		int x, int y, int fx, int fy, struct browser_window **frame);
+
+/* exported interface documented in netsurf/browser_window.h */
+int browser_window_webos_touch_in(struct browser_window *bw, int phase,
+		int x, int y, int fx, int fy, struct browser_window **frame)
+{
+	hlcache_handle *c = bw != NULL ? bw->current_content : NULL;
+
+	if (c == NULL || bw->children != NULL || bw->scale <= 0 ||
+	    content_get_type(c) != CONTENT_HTML)
+		return 0;
+	return html_webos_touch(hlcache_handle_get_content(c), bw, phase,
+			x / bw->scale, y / bw->scale,
+			fx / bw->scale, fy / bw->scale, frame);
+}
+
+static bool browser_window_has_frame(struct browser_window *bw,
+		struct browser_window *f)
+{
+	int i;
+	if (bw == f)
+		return true;
+	for (i = 0; bw->iframes != NULL && i < bw->iframe_count; i++)
+		if (bw->iframes[i] != NULL &&
+		    browser_window_has_frame(bw->iframes[i], f))
+			return true;
+	return false;
+}
+
+/**
+ * A finger moving over the page: phases and answers as html_webos_touch.
+ * Once it started in a frame it stays that frame's.
+ */
+int browser_window_webos_touch(struct browser_window *bw, int phase,
+		int x, int y, int fx, int fy)
+{
+	static struct browser_window *in;
+	static hlcache_handle *page;
+	struct browser_window *f = bw;
+	int px = 0, py = 0, r;
+
+	if (phase <= 0) {
+		r = browser_window_webos_touch_in(bw, phase, x, y, fx, fy, &f);
+		if (phase == 0) {
+			in = r > 0 && browser_window_has_frame(bw, f) ? f : NULL;
+			page = in != NULL ? in->current_content : NULL;
+			if (in == NULL)
+				return 0;
+			/* not claimed, but nothing here scrolls either */
+			if (r == 2 && in->scroll_x == NULL &&
+			    in->scroll_y == NULL && bw->window != NULL) {
+				int w = 0, h = 0, cw = 0, ch = 0;
+				if (guit->window->get_dimensions(bw->window,
+						&w, &h) == NSERROR_OK &&
+				    browser_window_get_extents(bw, true, &cw,
+						&ch) == NSERROR_OK &&
+				    cw <= w && ch <= h)
+					r = 1;
+			}
+		}
+		return r;
+	}
+	if (in == NULL || !browser_window_has_frame(bw, in) ||
+	    in->current_content != page) {
+		in = NULL;
+		return 0;
+	}
+	if (in != bw) {
+		struct browser_window *b;
+		for (b = in; b != NULL && b != bw; b = b->parent) {
+			int ox, oy;
+			browser_window_get_position(b, false, &ox, &oy);
+			px += ox;
+			py += oy;
+		}
+	}
+	f = in;
+	if (phase > 1)
+		in = NULL;
+	return browser_window_webos_touch_in(f, phase, x - px, y - py,
+			x - px, y - py, &f);
+}
+
 /* exported interface documented in netsurf/browser_window.h */
 void browser_window_page_drag_start(struct browser_window *bw, int x, int y)
 {
@@ -4683,6 +4859,26 @@ bool browser_window_back_available(struct browser_window *bw)
 		return true;
 	return (bw && bw->history && browser_window_history_back_available(bw));
 }
+
+#ifdef __webos__
+/* exported to the front end: is it the script heap of a window or of one of
+ * the frames in it? */
+bool browser_window_owns_heap(struct browser_window *bw, void *heap);
+bool browser_window_owns_heap(struct browser_window *bw, void *heap)
+{
+	int i;
+
+	if ((void *) bw->jsheap == heap)
+		return true;
+	for (i = 0; bw->children != NULL && i < bw->rows * bw->cols; i++)
+		if (browser_window_owns_heap(&bw->children[i], heap))
+			return true;
+	for (i = 0; bw->iframes != NULL && i < bw->iframe_count; i++)
+		if (browser_window_owns_heap(bw->iframes[i], heap))
+			return true;
+	return false;
+}
+#endif
 
 /* exported interface documented in netsurf/browser_window.h */
 bool browser_window_page_history(struct browser_window *bw, int delta)
@@ -5023,6 +5219,6 @@ void browser_window_debug_state(FILE *f, struct browser_window *bw, int depth)
 		for (i = 0; i < bw->cols * bw->rows; i++)
 			browser_window_debug_state(f, &bw->children[i], depth + 1);
 	for (i = 0; i < bw->iframe_count; i++)
-		browser_window_debug_state(f, &bw->iframes[i], depth + 1);
+		browser_window_debug_state(f, bw->iframes[i], depth + 1);
 }
 #endif

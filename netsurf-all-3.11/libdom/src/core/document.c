@@ -1550,6 +1550,13 @@ dom_exception _dom_document_get_quirks_mode(dom_document *doc,
 	return DOM_NO_ERR;
 }
 
+/* exported interface documented in dom/core/document.h */
+void dom_document_forget_client(struct dom_document *doc)
+{
+	doc->dei.actions = NULL;
+	doc->dei.actions_ctx = NULL;
+}
+
 dom_exception _dom_document_set_quirks_mode(dom_document *doc,
 		dom_document_quirks_mode quirks)
 {

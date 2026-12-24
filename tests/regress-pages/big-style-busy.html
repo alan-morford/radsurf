@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<!-- Gmail: a 5 MB <style> added by a script that then stays busy. The screen must go from LOADING SCREEN to the styled page (test at top 50px), never to the unstyled one; netsurf.log: no REBOX before "applied" but one. -->
+<title>big-style-busy</title><style>#a{height:10px}</style><h1 id=ld>LOADING SCREEN</h1><div id=app></div><div id=a></div><div id=b class="k77 z">test</div><script>
+var t0=Date.now();function L(s){console.log('BC '+((Date.now()-t0)/1000).toFixed(1)+' '+s)}
+var o=[],i;for(i=0;i<28000;i++){o.push('.k'+i+' .a'+(i%997)+':hover>.b'+(i%313)+',.k'+i+'.q{color:rgba('+i%255+',20,30,.5);background-color:#f1f3f4;border-radius:'+i%40+'px;padding:0 '+i%30+'px;font-family:"Google Sans",Roboto,Arial,sans-serif}')}o.push('.k77.z{width:123px;position:absolute;top:50px}');
+setTimeout(function(){var e=document.createElement('style');e.appendChild(document.createTextNode(o.join('')));L('made '+e.textContent.length);document.head.appendChild(e);L('inserted');
+document.getElementById('app').innerHTML='<a href=#>Skip to content</a>';document.getElementById('ld').style.display='none';var w=document.getElementById('b').offsetWidth;L('width at once '+w);
+var n=0,h=setInterval(function(){var w=document.getElementById('b').offsetWidth;if(w==123||++n>200){L('applied '+w);clearInterval(h);var t=Date.now();document.getElementById('b').className+=' y';L('restyle '+document.getElementById('b').offsetWidth+' '+(Date.now()-t))}},100);setTimeout(function(){for(var k=0;k<8;k++){var z=Date.now();while(Date.now()-z<600);document.getElementById('app').appendChild(document.createElement('p')).textContent='row '+k;var hh=document.getElementById('app').offsetHeight}L('busy done')},0)},1500);
+</script>

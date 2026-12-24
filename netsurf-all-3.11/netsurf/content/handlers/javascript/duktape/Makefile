@@ -73,9 +73,10 @@ $(S_JAVASCRIPT_BINDING): $(BINDINGS)
 
 ifeq ($(NETSURF_USE_QUICKJS),YES)
 # QuickJS-NG engine behind the Duktape API (duk_qjs.c)
-S_JAVASCRIPT += content.c duktape/dukky.c duktape/duk_qjs.c duktape/ns_web.c
+S_JAVASCRIPT += content.c duktape/dukky.c duktape/duk_qjs.c duktape/ns_web.c \
+	duktape/ns_wasm.c
 CFLAGS += -DNETSURF_JS_QUICKJS
-LDFLAGS += -lqjs -lm
+LDFLAGS += -lqjs -lwasm3 -lm
 else
 S_JAVASCRIPT += content.c duktape/dukky.c duktape/duktape.c
 

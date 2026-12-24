@@ -33,6 +33,11 @@ class Window {
  * the page's first timer (and `if (timer)` must see a real id) */
 static size_t next_handle = 1;
 
+#ifdef __webos__
+/* frontends/framebuffer/schedule.c */
+extern unsigned int schedule_blocked_ms;
+#endif
+
 typedef struct window_schedule_s {
 	window_private_t *owner;
 	duk_context *ctx;
@@ -41,6 +46,8 @@ typedef struct window_schedule_s {
 	size_t handle;
 	int repeat_timeout;
 	bool running;
+	int extend;		/* ms this timer may still be put off */
+	unsigned int blocked;	/* schedule_blocked_ms so far counted */
 } window_schedule_t;
 
 static void window_remove_callback_bits(duk_context *ctx, size_t handle) {
@@ -156,6 +163,21 @@ window_schedule_callback(void *p)
 		guit->misc->schedule(25, window_schedule_callback, priv);
 		return;
 	}
+	/* "no answer in 15 seconds" means 15 seconds in which there could
+	 * have been one: a script that kept everything waiting for ten of
+	 * them (common on this hardware) does not use them up */
+	if (priv->extend > 0) {
+		int owed = (int) (schedule_blocked_ms - priv->blocked);
+		if (owed > priv->extend)
+			owed = priv->extend;
+		if (owed > 0) {
+			priv->extend -= owed;
+			priv->blocked = schedule_blocked_ms;
+			guit->misc->schedule(owed, window_schedule_callback,
+					priv);
+			return;
+		}
+	}
 #endif
 	priv->running = true;
 	window_call_callback(priv->ctx,
@@ -197,6 +219,10 @@ window_alloc_new_callback(duk_context *ctx,
 	sched->handle = new_handle;
 	sched->repeat_timeout = repeating ? timeout : 0;
 	sched->running = false;
+#ifdef __webos__
+	sched->extend = !repeating && timeout >= 3000 ? 60000 : 0;
+	sched->blocked = schedule_blocked_ms;
+#endif
 
 	RING_INSERT(window->schedule_ring, sched);
 
@@ -551,8 +577,9 @@ getter Window::navigator()
 
 getter Window::name()
 %{
-	const char *name;
-	browser_window_get_name(priv->win, &name);
+	const char *name = NULL;
+	if (priv->win != NULL)
+		browser_window_get_name(priv->win, &name);
 	duk_push_string(ctx, name);
 	return 1;
 %}
@@ -561,7 +588,8 @@ setter Window::name()
 %{
 	const char *name;
 	name = duk_to_string(ctx, -1);
-	browser_window_set_name(priv->win, name);
+	if (priv->win != NULL)
+		browser_window_set_name(priv->win, name);
 	return 0;
 %}
 

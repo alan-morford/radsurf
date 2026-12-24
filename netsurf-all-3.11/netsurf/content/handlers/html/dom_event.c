@@ -48,6 +48,66 @@
 
 
 /**
+ * Set the base URL from the document's first base element with an href.
+ *
+ * As HTML has it: the href may be relative, and is resolved against the
+ * document's own address (never another base); later base elements do not
+ * count; one that cannot be used leaves the document's address.
+ */
+static void html_update_base_url(html_content *htmlc)
+{
+	dom_nodelist *list = NULL;
+	dom_string *tag = NULL;
+	dom_string *href = NULL;
+	nsurl *url = NULL;
+	uint32_t i, len = 0;
+
+	if (dom_string_create((const uint8_t *) "base", 4, &tag) != DOM_NO_ERR)
+		return;
+	if (dom_document_get_elements_by_tag_name(htmlc->document, tag,
+			&list) != DOM_NO_ERR)
+		list = NULL;
+	dom_string_unref(tag);
+	if (list == NULL)
+		return;
+
+	if (dom_nodelist_get_length(list, &len) != DOM_NO_ERR)
+		len = 0;
+	for (i = 0; i < len && href == NULL; i++) {
+		dom_node *n = NULL;
+
+		if (dom_nodelist_item(list, i, &n) != DOM_NO_ERR || n == NULL)
+			break;
+		if (dom_element_get_attribute(n, corestring_dom_href, &href) !=
+				DOM_NO_ERR)
+			href = NULL;
+		dom_node_unref(n);
+	}
+	dom_nodelist_unref(list);
+	if (href == NULL)
+		return;
+
+	if (nsurl_join(content_get_url(&htmlc->base), dom_string_data(href),
+			&url) == NSERROR_OK) {
+		lwc_string *scheme = nsurl_get_component(url, NSURL_SCHEME);
+
+		if (scheme != NULL &&
+		    (strcmp(lwc_string_data(scheme), "data") == 0 ||
+		     strcmp(lwc_string_data(scheme), "javascript") == 0)) {
+			nsurl_unref(url);
+			url = nsurl_ref(content_get_url(&htmlc->base));
+		}
+		if (scheme != NULL)
+			lwc_string_unref(scheme);
+		if (htmlc->base_url != NULL)
+			nsurl_unref(htmlc->base_url);
+		htmlc->base_url = url;
+	}
+	dom_string_unref(href);
+}
+
+
+/**
  * process a base element being inserted into the DOM
  *
  * \param htmlc The html content containing the DOM
@@ -59,23 +119,7 @@ static bool html_process_inserted_base(html_content *htmlc, dom_node *node)
 	dom_exception exc; /* returned by libdom functions */
 	dom_string *atr_string;
 
-	/* get href attribute if present */
-	exc = dom_element_get_attribute(node, corestring_dom_href, &atr_string);
-	if ((exc == DOM_NO_ERR) && (atr_string != NULL)) {
-		nsurl *url;
-		nserror error;
-
-		/* get url from string */
-		error = nsurl_create(dom_string_data(atr_string), &url);
-		dom_string_unref(atr_string);
-		if (error == NSERROR_OK) {
-			if (htmlc->base_url != NULL) {
-				nsurl_unref(htmlc->base_url);
-			}
-			htmlc->base_url = url;
-		}
-	}
-
+	html_update_base_url(htmlc);
 
 	/* get target attribute if present and not already set */
 	if (htmlc->base_target != NULL) {

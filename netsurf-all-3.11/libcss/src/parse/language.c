@@ -182,6 +182,7 @@ css_error css__language_create(css_stylesheet *sheet, css_parser *parser,
 	c->num_namespaces = 0;
 	c->layer = 0;
 	c->regprop = NULL;
+	c->keyframes = NULL;
 	c->in_has = false;
 	memset(c->has_table, 0, sizeof(c->has_table));
 	c->strings = sheet->propstrings;
@@ -554,6 +555,82 @@ static css_error handle_layer(css_language *c,
 	return CSS_OK;
 }
 
+/* "\@keyframes name": those in an \@media go last, that is, count only if
+ * there is no other of the name */
+static css_error handle_keyframes(css_language *c,
+		const parserutils_vector *vector, int32_t ctx, bool in_media)
+{
+	struct css_keyframes *k, **pp = &c->sheet->keyframes;
+	const css_token *token;
+
+	consumeWhitespace(vector, &ctx);
+	token = parserutils_vector_iterate(vector, &ctx);
+	if (token == NULL || (token->type != CSS_TOKEN_IDENT &&
+			token->type != CSS_TOKEN_STRING))
+		return CSS_INVALID;
+	k = calloc(1, sizeof(*k));
+	if (k == NULL)
+		return CSS_NOMEM;
+	k->name = lwc_string_ref(token->idata);
+	while (in_media && *pp != NULL)
+		pp = &(*pp)->next;
+	k->next = *pp;
+	*pp = k;
+	c->keyframes = k;
+	return CSS_OK;
+}
+
+static bool is_keyframes(lwc_string *s)
+{
+	const char *d = lwc_string_data(s);
+	size_t l = lwc_string_length(s);
+
+	if (l == 17 && strncasecmp(d, "-webkit-", 8) == 0) {
+		d += 8;
+		l -= 8;
+	}
+	return l == 9 && strncasecmp(d, "keyframes", 9) == 0;
+}
+
+/* a frame of an \@keyframes rule starts: "to" and "100%" are kept */
+static css_error handle_frame(css_language *c, const parserutils_vector *vector)
+{
+	context_entry entry = { CSS_PARSER_START_RULESET, NULL };
+	const css_token *t;
+	int32_t ctx = 0;
+	bool to = false;
+	css_error error;
+	parserutils_error perror;
+
+	while ((t = parserutils_vector_iterate(vector, &ctx)) != NULL) {
+		if (t->idata == NULL)
+			continue;
+		if (t->type == CSS_TOKEN_IDENT &&
+				lwc_string_length(t->idata) == 2 &&
+				strncasecmp(lwc_string_data(t->idata),
+						"to", 2) == 0) {
+			to = true;
+		} else if (t->type == CSS_TOKEN_PERCENTAGE) {
+			size_t used;
+			if (css__number_from_lwc_string(t->idata, false,
+					&used) == INTTOFIX(100))
+				to = true;
+		}
+	}
+	if (!to)
+		return CSS_INVALID;
+	if (c->keyframes->to == NULL) {
+		error = css__stylesheet_rule_create(c->sheet,
+				CSS_RULE_SELECTOR, &c->keyframes->to);
+		if (error != CSS_OK)
+			return error;
+		c->keyframes->to->ptype = CSS_RULE_PARENT_RULE;
+	}
+	entry.data = c->keyframes->to;
+	perror = parserutils_stack_push(c->context, (void *) &entry);
+	return css_error_from_parserutils_error(perror);
+}
+
 css_error handleStartAtRule(css_language *c, const parserutils_vector *vector)
 {
 	parserutils_error perror;
@@ -570,6 +647,7 @@ css_error handleStartAtRule(css_language *c, const parserutils_vector *vector)
 	assert(c != NULL);
 
 	c->regprop = NULL;
+	c->keyframes = NULL;
 	atkeyword = parserutils_vector_iterate(vector, &ctx);
 
 	consumeWhitespace(vector, &ctx);
@@ -766,6 +844,12 @@ css_error handleStartAtRule(css_language *c, const parserutils_vector *vector)
 			return CSS_NOMEM;
 		c->state = HAD_RULE;
 		rule = NULL;
+	} else if (is_keyframes(atkeyword->idata)) {
+		error = handle_keyframes(c, vector, ctx, false);
+		if (error != CSS_OK)
+			return error;
+		c->state = HAD_RULE;
+		rule = NULL;
 	} else if (lwc_string_caseless_isequal(atkeyword->idata, c->strings[MEDIA],
 			&match) == lwc_error_ok && match) {
 		css_mq_query *media = NULL;
@@ -885,6 +969,7 @@ css_error handleEndAtRule(css_language *c, const parserutils_vector *vector)
 
 	assert(c != NULL);
 	c->regprop = NULL;
+	c->keyframes = NULL;
 
 	entry = parserutils_stack_get_current(c->context);
 	if (entry == NULL || entry->type != CSS_PARSER_START_ATRULE)
@@ -938,6 +1023,14 @@ css_error handleEndBlock(css_language *c, const parserutils_vector *vector)
 		return css_error_from_parserutils_error(perror);
 	}
 
+	/* an \@keyframes in an \@media */
+	entry = parserutils_stack_get_current(c->context);
+	if (rule == NULL && c->keyframes != NULL && entry != NULL &&
+			entry->type == CSS_PARSER_START_RULESET) {
+		c->keyframes = NULL;
+		return handleEndRuleset(c, vector);
+	}
+
 	/* If the block we just popped off the stack was associated with a
 	 * non-block stack entry, and that entry is not a top-level statement,
 	 * then report the end of that entry, too. */
@@ -962,6 +1055,8 @@ css_error handleBlockContent(css_language *c, const parserutils_vector *vector)
 		return handleDeclaration(c, vector);
 
 	entry = parserutils_stack_get_current(c->context);
+	if (c->keyframes != NULL && entry != NULL && entry->data == NULL)
+		return handle_frame(c, vector);
 	if (entry == NULL || entry->data == NULL)
 		return CSS_INVALID;
 
@@ -973,6 +1068,22 @@ css_error handleBlockContent(css_language *c, const parserutils_vector *vector)
 		return CSS_INVALID;
 
 	if (rule->type == CSS_RULE_MEDIA) {
+		const css_token *t;
+		int32_t ctx = 0;
+
+		consumeWhitespace(vector, &ctx);
+		t = parserutils_vector_iterate(vector, &ctx);
+		if (t != NULL && t->type == CSS_TOKEN_ATKEYWORD &&
+				is_keyframes(t->idata)) {
+			context_entry e = { CSS_PARSER_START_RULESET, NULL };
+			css_error error = handle_keyframes(c, vector, ctx,
+					true);
+			if (error != CSS_OK)
+				return error;
+			return css_error_from_parserutils_error(
+				parserutils_stack_push(c->context,
+						(void *) &e));
+		}
 		/* Expect rulesets */
 		return handleStartRuleset(c, vector);
 	} else {
@@ -2235,12 +2346,66 @@ static bool calc_uses_calc(const parserutils_vector *vector, int32_t ctx)
 {
 	const css_token *t;
 	while ((t = parserutils_vector_iterate(vector, &ctx)) != NULL)
-		if (calc_is_start(t))
+		if (calc_is_start(t) || cssvar_is_func(t, "env"))
 			return true;
 	return false;
 }
 
-/* parseProperty, with every calc()/min()/max()/clamp() folded first */
+/* replace each env(name[, fallback]) (CSS Environment Variables 1) in place:
+ * safe-area-inset-* are 0 on this screen, others are not defined here and
+ * give their fallback.  zero: the token to use for 0 */
+static bool calc_fold_env(const css_token **t, int32_t *n,
+		const css_token *zero)
+{
+	int32_t i, j, k, end, fb, depth;
+
+	for (i = 0; i < *n; i++) {
+		bool known = false;
+
+		if (!cssvar_is_func(t[i], "env"))
+			continue;
+		fb = -1;
+		depth = 1;
+		for (end = i + 1; end < *n; end++) {
+			if (t[end]->type == CSS_TOKEN_FUNCTION ||
+			    tokenIsChar(t[end], '(')) {
+				depth++;
+			} else if (tokenIsChar(t[end], ')')) {
+				if (--depth == 0)
+					break;
+			} else if (depth == 1 && fb < 0 &&
+				   tokenIsChar(t[end], ',')) {
+				fb = end + 1;
+			} else if (depth == 1 && fb < 0 &&
+				   t[end]->type == CSS_TOKEN_IDENT &&
+				   t[end]->idata != NULL &&
+				   lwc_string_length(t[end]->idata) > 15 &&
+				   strncasecmp(lwc_string_data(t[end]->idata),
+						"safe-area-inset", 15) == 0) {
+				known = true;
+			}
+		}
+		if (end >= *n || (!known && fb < 0))
+			return false;
+		if (known) {
+			t[i] = zero;
+			k = i + 1;
+		} else {
+			while (fb < end && t[fb]->type == CSS_TOKEN_S)
+				fb++;
+			for (j = fb, k = i; j < end; j++)
+				t[k++] = t[j];
+		}
+		for (j = end + 1; j < *n; j++)
+			t[k++] = t[j];
+		*n = k;
+		i--;	/* the fallback may have one too */
+	}
+	return true;
+}
+
+/* parseProperty, with every env() replaced and every
+ * calc()/min()/max()/clamp() folded first */
 static css_error parsePropertyCalc(css_language *c, const css_token *ident,
 		const parserutils_vector *vector, int32_t *ctx, css_rule *rule)
 {
@@ -2251,6 +2416,7 @@ static css_error parsePropertyCalc(css_language *c, const css_token *ident,
 	int32_t n = 0, cap = 0, i, nmade = 0, nctx = 0;
 	css_error error = CSS_INVALID;
 	bool exact;
+	css_token zero;
 
 	if (!calc_uses_calc(vector, *ctx))
 		return parseProperty(c, ident, vector, ctx, rule);
@@ -2269,6 +2435,20 @@ static css_error parsePropertyCalc(css_language *c, const css_token *ident,
 		}
 		toks[n++] = t;
 	}
+	memset(&zero, 0, sizeof(zero));
+	if (n > 0) {
+		zero = *toks[0];	/* (its line and column) */
+		zero.type = CSS_TOKEN_DIMENSION;
+		if (lwc_intern_string("0px", 3, &zero.idata) != lwc_error_ok) {
+			free(toks);
+			return CSS_NOMEM;
+		}
+		if (!calc_fold_env(toks, &n, &zero)) {
+			lwc_string_unref(zero.idata);
+			free(toks);
+			return CSS_INVALID;
+		}
+	}
 	calc_pct = 10.24;
 	if (ident->idata != NULL) {
 		bool m;
@@ -2286,6 +2466,8 @@ static css_error parsePropertyCalc(css_language *c, const css_token *ident,
 	    PARSERUTILS_OK) {
 		free(made);
 		free(toks);
+		if (zero.idata != NULL)
+			lwc_string_unref(zero.idata);
 		return CSS_NOMEM;
 	}
 	for (i = 0; i < n; i++) {
@@ -2329,6 +2511,8 @@ done:
 	parserutils_vector_destroy(out);
 	for (i = 0; i < nmade; i++)
 		lwc_string_unref(made[i]);
+	if (zero.idata != NULL)
+		lwc_string_unref(zero.idata);
 	free(made);
 	free(toks);
 	return error;
@@ -2562,7 +2746,7 @@ css_error parseAttrib(css_language *c, const parserutils_vector *vector,
 	const css_token *token, *value = NULL;
 	css_selector_type type = CSS_SELECTOR_ATTRIBUTE;
 	css_error error;
-	lwc_string *prefix = NULL;
+	lwc_string *prefix = NULL, *nocase = NULL;
 
 	/* attrib    -> '[' ws namespace_prefix? IDENT ws [
 	 *		       [ '=' |
@@ -2645,6 +2829,36 @@ css_error parseAttrib(css_language *c, const parserutils_vector *vector,
 		consumeWhitespace(vector, ctx);
 
 		token = parserutils_vector_iterate(vector, ctx);
+		if (token != NULL && token->type == CSS_TOKEN_IDENT &&
+				lwc_string_length(token->idata) == 1) {
+			/* the case flag: i, or s for the default (that is
+			 * not quite so for the likes of type, for which
+			 * documents hardly use it) */
+			switch (lwc_string_data(token->idata)[0]) {
+			case 'i': case 'I':
+				/* told to the handler as the name's
+				 * namespace, which HTML attributes lack */
+				if (lwc_intern_string("\001i", 2, &nocase) !=
+						lwc_error_ok)
+					return CSS_NOMEM;
+				qname.ns = nocase;
+				break;
+			case 's': case 'S':
+				break;
+			default:
+				return CSS_INVALID;
+			}
+			consumeWhitespace(vector, ctx);
+			token = parserutils_vector_iterate(vector, ctx);
+		}
+		if (nocase != NULL) {
+			/* (kept for good: one small string) */
+			static lwc_string *kept;
+			if (kept == NULL)
+				kept = nocase;
+			else
+				lwc_string_unref(nocase);
+		}
 		if (token == NULL || tokenIsChar(token, ']') == false)
 			return CSS_INVALID;
 	}
@@ -3043,6 +3257,24 @@ static bool at_slotted(const parserutils_vector *vector, int32_t i)
 					4) == 0));
 }
 
+/* the state pseudo-classes (mostly of form controls) that the document's
+ * node_has_state handler knows, or that never match */
+static bool state_pseudo_class(lwc_string *name)
+{
+	static const char *const names[] = { "placeholder-shown", "required",
+		"optional", "read-only", "read-write", "valid", "invalid",
+		"user-valid", "user-invalid", "in-range", "out-of-range",
+		"indeterminate", "default", "autofill", "-webkit-autofill",
+		"fullscreen", "-webkit-full-screen", "any-link" };
+	size_t i, l = lwc_string_length(name);
+
+	for (i = 0; i < N_ELEMENTS(names); i++)
+		if (strlen(names[i]) == l &&
+		    strncasecmp(names[i], lwc_string_data(name), l) == 0)
+			return true;
+	return false;
+}
+
 css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 		int32_t *ctx, bool in_not, css_selector_detail *specific)
 {
@@ -3243,6 +3475,12 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 				&qname, detail_value,
 				CSS_SELECTOR_DETAIL_VALUE_NTH, false, specific);
 	}
+
+	if (!require_element && token->type == CSS_TOKEN_IDENT &&
+			state_pseudo_class(token->idata))
+		return css__stylesheet_selector_detail_init(c->sheet,
+				CSS_SELECTOR_PSEUDO_CLASS, &qname, detail_value,
+				value_type, false, specific);
 
 	/* Search lut for selector type */
 	for (lut_idx = 0; lut_idx < N_ELEMENTS(pseudo_lut); lut_idx++) {

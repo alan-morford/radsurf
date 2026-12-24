@@ -32,6 +32,7 @@ struct dom_tokenlist {
 	dom_event_listener *listener;
 	dom_string *last_set;
 	bool needs_parse;
+	bool setting;		/**< our own change is being made */
 	/* Parsed content, for optimal access */
 	dom_string **entries;
 	uint32_t len;
@@ -76,7 +77,7 @@ static void _dom_tokenlist_handle_attrmodified(dom_event *evt, void *pw)
 	if (exc != DOM_NO_ERR)
 		return;
 
-	if (list->last_set != NULL &&
+	if (list->setting && list->last_set != NULL &&
 	    dom_string_isequal(list->last_set, value)) {
 		/* We've just seen the mutation event for one of our own set
 		 * operations */
@@ -103,6 +104,12 @@ static dom_exception _dom_tokenlist_make_room(dom_tokenlist *list)
 	}
 
 	return DOM_NO_ERR;
+}
+
+/* ASCII whitespace separates tokens */
+static inline bool is_space(char c)
+{
+	return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r';
 }
 
 static dom_exception _dom_tokenlist_reparse(dom_tokenlist *list)
@@ -139,14 +146,14 @@ static dom_exception _dom_tokenlist_reparse(dom_tokenlist *list)
 	/* Count number of entries */
 	for (pos = dom_string_data(value), remaining = dom_string_length(value);
 	     remaining > 0;) {
-		if (*pos != ' ') {
-			while (*pos != ' ' && remaining > 0) {
+		if (!is_space(*pos)) {
+			while (remaining > 0 && !is_space(*pos)) {
 				remaining--;
 				pos++;
 			}
 			n_entries++;
 		} else {
-			while (*pos == ' ' && remaining > 0) {
+			while (remaining > 0 && is_space(*pos)) {
 				remaining--;
 				pos++;
 			}
@@ -177,9 +184,9 @@ static dom_exception _dom_tokenlist_reparse(dom_tokenlist *list)
 	    remaining = dom_string_length(value),
 	    n_entries = 0;
 	     remaining > 0;) {
-		if (*pos != ' ') {
+		if (!is_space(*pos)) {
 			const char *s = pos;
-			while (*pos != ' ' && remaining > 0) {
+			while (remaining > 0 && !is_space(*pos)) {
 				pos++;
 				remaining--;
 			}
@@ -205,7 +212,7 @@ static dom_exception _dom_tokenlist_reparse(dom_tokenlist *list)
 				list->len++;
 			}
 		} else {
-			while (*pos == ' ' && remaining > 0) {
+			while (remaining > 0 && is_space(*pos)) {
 				pos++;
 				remaining--;
 			}
@@ -231,9 +238,12 @@ static dom_exception _dom_tokenlist_reify(dom_tokenlist *list)
 		}
 		list->last_set = dom_string_ref(
 			list->ele->base.owner->_memo_empty);
-		return dom_element_set_attribute(list->ele,
-						 list->attr,
-						 list->last_set);
+		list->setting = true;
+		exc = dom_element_set_attribute(list->ele,
+						list->attr,
+						list->last_set);
+		list->setting = false;
+		return exc;
 	}
 
 	for (n = 0; n < list->len; ++n)
@@ -262,7 +272,10 @@ static dom_exception _dom_tokenlist_reify(dom_tokenlist *list)
 	}
 	list->last_set = output;
 
-	return dom_element_set_attribute(list->ele, list->attr, list->last_set);
+	list->setting = true;
+	exc = dom_element_set_attribute(list->ele, list->attr, list->last_set);
+	list->setting = false;
+	return exc;
 }
 
 /**********************************************************************************/
@@ -528,7 +541,7 @@ dom_exception dom_tokenlist_remove(dom_tokenlist *list, dom_string *value)
 
 	exc = _dom_tokenlist_reparse(list);
 	if (exc != DOM_NO_ERR)
-		return false;
+		return exc;
 
 	for (n = 0; n < list->len; ++n) {
 		if (dom_string_isequal(value, list->entries[n])) {

@@ -26,6 +26,7 @@
 
 #include <assert.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "utils/log.h"
@@ -66,6 +67,76 @@ struct columns {
 	/** Number of rows in table */
 	unsigned int num_rows;
 };
+
+
+/**
+ * Give inline-level children that are not in an inline container one.
+ *
+ * Box construction wraps them all.  Should one be missed, the page must not
+ * stop the browser: wrap it here, and say so in the log.
+ */
+static bool
+box_normalise_wrap_strays(struct box *parent, html_content *c)
+{
+	struct box *child, *next, *ic;
+
+	for (child = parent->children; child != NULL; child = next) {
+		dom_string *name = NULL;
+
+		next = child->next;
+
+		switch (child->type) {
+		case BOX_INLINE:
+		case BOX_INLINE_END:
+		case BOX_INLINE_FLEX:
+		case BOX_INLINE_BLOCK:
+		case BOX_FLOAT_LEFT:
+		case BOX_FLOAT_RIGHT:
+		case BOX_BR:
+		case BOX_TEXT:
+			break;
+		default:
+			continue;
+		}
+
+		if (child->node == NULL ||
+		    dom_node_get_node_name(child->node, &name) != DOM_NO_ERR)
+			name = NULL;
+		fprintf(stderr, "BOX stray inline type %d <%s> in box type %d\n",
+			child->type, name != NULL ? dom_string_data(name) : "-",
+			parent->type);
+		if (name != NULL)
+			dom_string_unref(name);
+
+		if (child->prev != NULL &&
+		    child->prev->type == BOX_INLINE_CONTAINER) {
+			ic = child->prev;
+		} else {
+			ic = box_create(NULL, NULL, false, NULL, NULL, NULL,
+					NULL, c->bctx);
+			if (ic == NULL)
+				return false;
+			ic->type = BOX_INLINE_CONTAINER;
+			ic->parent = parent;
+			ic->prev = child->prev;
+			if (ic->prev != NULL)
+				ic->prev->next = ic;
+			else
+				parent->children = ic;
+		}
+
+		ic->next = next;
+		if (next != NULL)
+			next->prev = ic;
+		else
+			parent->last = ic;
+		child->next = NULL;
+		child->prev = NULL;
+		box_add_child(ic, child);
+	}
+
+	return true;
+}
 
 
 /**
@@ -839,6 +910,9 @@ static bool box_normalise_flex(
 	assert(flex_container->type == BOX_FLEX ||
 	       flex_container->type == BOX_INLINE_FLEX);
 
+	if (box_normalise_wrap_strays(flex_container, c) == false)
+		return false;
+
 	for (child = flex_container->children; child != NULL; child = next_child) {
 #ifdef BOX_NORMALISE_DEBUG
 		NSLOG(netsurf, INFO, "child %p, child->type = %d",
@@ -1104,6 +1178,9 @@ box_normalise_block(struct box *block, const struct box *root, html_content *c)
 
 	assert(block->type == BOX_BLOCK || block->type == BOX_INLINE_BLOCK ||
 			block->type == BOX_TABLE_CELL);
+
+	if (box_normalise_wrap_strays(block, c) == false)
+		return false;
 
 	for (child = block->children; child != NULL; child = next_child) {
 #ifdef BOX_NORMALISE_DEBUG

@@ -1,0 +1,7 @@
+<!DOCTYPE html><title>IndexedDB with await</title><script>
+function p(r){return new Promise(function(a,b){r.onsuccess=function(){a(r.result)};r.onerror=function(){b(r.error)}})}
+(async function(){var o=[];try{await p(indexedDB.deleteDatabase('aw'));var q=indexedDB.open('aw',1);q.onupgradeneeded=function(){q.result.createObjectStore('s')};var d=await p(q),t=d.transaction('s','readwrite'),s=t.objectStore('s'),done=new Promise(function(a){t.oncomplete=function(){a('complete')};t.onabort=function(){a('abort')}});
+await p(s.put(1,'a'));var v=await p(s.get('a'));await Promise.resolve();await p(s.put(v+1,'a'));o.push(await p(s.get('a')));
+try{await p(s.add(5,'a'))}catch(e){o.push(e.name)}
+o.push(await done.catch(String))}catch(e){o.push('FAIL '+e.name)}
+try{t=d.transaction('s','readwrite');s=t.objectStore('s');await new Promise(function(a){setTimeout(a,60)});s.put(3,'b');o.push('late ok')}catch(e){o.push(e.name)}console.log('IDBA '+o.join(' | '))})()</script>

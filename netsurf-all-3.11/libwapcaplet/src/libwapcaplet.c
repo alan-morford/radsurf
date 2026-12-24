@@ -38,6 +38,7 @@ lwc__calculate_hash(const char *str, size_t len)
 typedef struct lwc_context_s {
 	lwc_string **		buckets;
 	lwc_hash		bucketcount;
+	size_t			count;	/* strings in the table */
 } lwc_context;
 
 static lwc_context *ctx = NULL;
@@ -74,6 +75,36 @@ lwc__initialise(void)
 	memset(ctx->buckets, 0, sizeof(lwc_string *) * ctx->bucketcount);
 
 	return lwc_error_ok;
+}
+
+/* Keep the chains short: big style sheets bring tens of thousands of names.
+ * If there is no memory for a bigger table the old one goes on working. */
+static void
+lwc__grow(void)
+{
+	lwc_hash n, count = ctx->bucketcount * 4 + 3;
+	lwc_string **buckets = calloc(count, sizeof(lwc_string *));
+
+	if (buckets == NULL)
+		return;
+
+	for (n = 0; n < ctx->bucketcount; n++) {
+		lwc_string *str = ctx->buckets[n], *next;
+
+		for (; str != NULL; str = next) {
+			lwc_string **head = &buckets[str->hash % count];
+
+			next = str->next;
+			str->prevptr = head;
+			str->next = *head;
+			if (str->next != NULL)
+				str->next->prevptr = &(str->next);
+			*head = str;
+		}
+	}
+	LWC_FREE(ctx->buckets);
+	ctx->buckets = buckets;
+	ctx->bucketcount = count;
 }
 
 static lwc_error
@@ -114,12 +145,18 @@ lwc__intern(const char *s, size_t slen,
 		str = str->next;
 	}
 
+	if (ctx->count > (size_t) ctx->bucketcount * 2) {
+		lwc__grow();
+		bucket = h % ctx->bucketcount;
+	}
+
 	/* Add one for the additional NUL. */
 	*ret = str = LWC_ALLOC(sizeof(lwc_string) + slen + 1);
 
 	if (str == NULL)
 		return lwc_error_oom;
 
+	ctx->count++;
 	str->prevptr = &(ctx->buckets[bucket]);
 	str->next = ctx->buckets[bucket];
 	if (str->next != NULL)
@@ -188,6 +225,7 @@ lwc_string_destroy(lwc_string *str)
 {
 	assert(str);
 
+	ctx->count--;
 	*(str->prevptr) = str->next;
 
 	if (str->next != NULL)

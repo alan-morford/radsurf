@@ -504,7 +504,8 @@ css_error AtKeyword(css_lexer *lexer, css_token **token)
 
 		c = *cptr;
 
-		if (!startNMStart(c))
+		/* ('-': "\@-webkit-keyframes") */
+		if (!startNMStart(c) && c != '-')
 			return emitToken(lexer, CSS_TOKEN_CHAR, token);
 
 		if (c != '\\') {

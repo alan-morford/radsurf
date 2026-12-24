@@ -601,10 +601,14 @@ static bool expand_not(const char *s, size_t len, size_t from,
 			for (k = 0; k < n; k++) {
 				size_t dummy;
 				if (find_is(arg.s + st[k], ln[k], &dummy) >= 0)
-					break;	/* .a:is(...): left out */
+					break;
 			}
-			if (k == n)
-				ok = not_items(s, at, e, len, arg.s, st, ln,
+			if (k < n) {
+				/* :is() in it: libcss takes that as it is */
+				free(arg.s);
+				return expand_not(s, len, e + 1, out, count);
+			}
+			ok = not_items(s, at, e, len, arg.s, st, ln,
 						n, 0, &acc, out, count);
 		}
 		free(arg.s);
@@ -792,6 +796,7 @@ static bool expand_sel(const char *s, size_t len, struct sbuf *out,
 		size_t alen = ln[i];
 		const char *pre = s, *suf = s + end + 1;
 		size_t plen = at, sufl = len - end - 1, cs, ac, tl;
+		size_t ptl, ac_skip = 0, pre_skip = 0;
 		struct sbuf one = { NULL, 0, 0, false };
 		bool ok;
 
@@ -807,14 +812,28 @@ static bool expand_sel(const char *s, size_t len, struct sbuf *out,
 			/* ">a" style edge: leave it to the general path */
 		}
 		tl = type_len(alt + ac, alen - ac);
+		/* a type on both sides (a:is(b), div:where(div)): the same,
+		 * or one is "*", or it can never match */
+		ptl = type_len(pre + cs, plen - cs);
+		if (tl > 0 && ptl > 0) {
+			if (alt[ac] == '*' || (tl == ptl && strncasecmp(
+					alt + ac, pre + cs, tl) == 0)) {
+				ac_skip = tl;
+				tl = 0;
+			} else if (pre[cs] != '*') {
+				continue;
+			} else {
+				pre_skip = ptl;
+			}
+		}
 		/* prefix up to the compound, the alternative's leading
 		 * compounds, then its type selector, then the rest of the
 		 * prefix compound, then the alternative's last compound */
 		sb_add(&one, pre, cs);
 		sb_add(&one, alt, ac);
 		sb_add(&one, alt + ac, tl);
-		sb_add(&one, pre + cs, plen - cs);
-		sb_add(&one, alt + ac + tl, alen - ac - tl);
+		sb_add(&one, pre + cs + pre_skip, plen - cs - pre_skip);
+		sb_add(&one, alt + ac + tl + ac_skip, alen - ac - tl - ac_skip);
 		sb_add(&one, suf, sufl);
 		if (one.oom) {
 			free(one.s);

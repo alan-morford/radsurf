@@ -17,4 +17,7 @@ void nsweb_install(duk_context *ctx);
 /** a JS thread is going away: cancel its outstanding fetches */
 void nsweb_thread_gone(duk_context *ctx);
 
+/** a line in the log: scheme, host and path only (queries hold secrets) */
+void nsweb_log_url(const char *what, struct nsurl *url);
+
 #endif

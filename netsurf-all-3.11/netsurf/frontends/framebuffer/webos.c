@@ -420,7 +420,7 @@ void webos_pdl_init(void)
 	}
 }
 
-static void webos_keyboard_apply(void *p)
+void webos_keyboard_apply(void *p)
 {
 	bool want = kbd_wanted || kbd_manual;
 
@@ -464,6 +464,13 @@ void webos_keyboard_want(bool want)
 		kbd_pending = true;
 		framebuffer_schedule(100, webos_keyboard_apply, NULL);
 	}
+}
+
+/* exported interface documented in webos.h */
+void webos_keyboard_dismiss(void)
+{
+	if (kbd_wanted || kbd_manual || kbd_shown)
+		webos_keyboard_want(false);
 }
 
 /* exported interface documented in webos.h */
@@ -572,6 +579,12 @@ enum webos_input_kind webos_peek_input(int *x, int *y)
 		*y = e.button.y;
 		return e.type == SDL_MOUSEBUTTONDOWN ?
 				WEBOS_INPUT_DOWN : WEBOS_INPUT_UP;
+	case SDL_KEYDOWN:
+	case SDL_KEYUP: {
+		extern int nsfb_webos_code(const SDL_keysym *ks);
+		*x = nsfb_webos_code(&e.key.keysym);
+		return WEBOS_INPUT_KEY;
+	}
 	default:
 		return WEBOS_INPUT_OTHER;
 	}
@@ -585,6 +598,7 @@ static void inject_mouse(int type, int x, int y)
 /* DEBUG: "tdrag x y0 y1 steps ms": a finger drag pushed in real time from
  * a thread, so it arrives while the main thread is busy (as a real finger
  * does), unlike the inject lines which wait for the scheduler */
+#include <limits.h>
 #include <pthread.h>
 static int tdrag_a[5];
 static void *tdrag_thread(void *p)
@@ -1477,6 +1491,7 @@ static void webos_set_pref(const char *name, const char *value)
 		nsoption_set_bool(do_not_track, b);
 	} else if (strcmp(name, "mobileSites") == 0) {
 		nsoption_set_bool(webos_mobile_ua, b);
+		webos_gui_site_refresh();
 	} else if (strcmp(name, "fontSize") == 0) {
 		int v = atoi(value);
 		if (v >= 80 && v <= 300) {
@@ -1509,32 +1524,20 @@ static void webos_set_pref(const char *name, const char *value)
 }
 
 /* exported interface documented in webos.h */
-/* exported interface documented in webos.h */
 bool webos_is_start_page(const char *url)
 {
-	size_t n, e = sizeof("/res/welcome.html") - 1;
-
-	if (url != NULL && private_start[0] != 0 &&
-	    strcmp(url, private_start) == 0)
-		return true;
-	if (url == NULL || strncmp(url, "file://", 7) != 0)
-		return false;
-	n = strlen(url);
-	return n > e && strcmp(url + n - e, "/res/welcome.html") == 0;
+	return url != NULL && (strcmp(url, "about:welcome") == 0 ||
+		(private_start[0] != 0 && strcmp(url, private_start) == 0));
 }
 
 static void webos_page_json_call(const char *fn, const char *url,
 		const char *title);
-
-static void top_sites_later(void *p);
 
 void webos_page_loaded(const char *url, const char *title)
 {
 	if (url == NULL || webos_is_start_page(url))
 		return;	/* (the start page is not history) */
 	webos_page_json_call("pageLoaded", url, title);
-	/* the visit counts changed: the Home page's sites, when quiet */
-	framebuffer_schedule(3000, top_sites_later, NULL);
 }
 
 /* exported interface documented in webos.h */
@@ -1856,6 +1859,9 @@ static void webos_mem_watch(void *p)
 			fprintf(stderr, "memory gauge %d: trimming\n", level);
 		if (dukky_page_hidden)
 			image_cache_purge();
+		/* nearly out: the page on screen matters most */
+		if (level >= 3)
+			webos_gui_drop_covered();
 		llcache_clean(true);
 		duk_qjs_gc_all();
 		framebuffer_layer_release();
@@ -1866,15 +1872,22 @@ static void webos_mem_watch(void *p)
 	framebuffer_schedule(level > 0 ? 5000 : 10000, webos_mem_watch, NULL);
 }
 
-/* the Home page data (res/welcome.html loads this): recent sites and
- * bookmarked urls, as a JSON object from the card */
+/* ---- the Home page: the 15 pages visited most often.  It has to be there at
+ * once, so RadSurf writes the whole page itself (about:welcome): no scripts,
+ * nothing else to fetch but the icons. */
+
+/* the bookmarked urls, a JSON object from the card, kept for the next start */
 #define START_BOOKMARKS "/media/internal/.netsurf/startpage.js"
+static char *start_json;
+
 static void webos_start_bookmarks(const char *json, const char *reload)
 {
 	FILE *f = webos_private ? NULL : fopen(START_BOOKMARKS ".tmp", "w");
 	if (f == NULL)
 		return;
-	/* {history: [{title, url}], bookmarks: [url]} from the card */
+	free(start_json);
+	start_json = strdup(json);
+	/* {bookmarks: [url]} from the card */
 	fprintf(f, "window.radStart = %s;\n", json[0] == '{' ? json : "{}");
 	if (fclose(f) == 0)
 		rename(START_BOOKMARKS ".tmp", START_BOOKMARKS);
@@ -1882,13 +1895,59 @@ static void webos_start_bookmarks(const char *json, const char *reload)
 		webos_gui_reload_start();
 }
 
+/* an address without its #fragment and closing slashes: how long it is */
+static size_t start_key(const char *u, size_t n)
+{
+	const char *h = memchr(u, '#', n);
+
+	if (h != NULL)
+		n = h - u;
+	while (n > 0 && u[n - 1] == '/')
+		n--;
+	return n;
+}
+
+static bool start_is_bookmark(const char *url)
+{
+	const char *p, *e;
+	size_t n = start_key(url, strlen(url));
+
+	if (start_json == NULL) {
+		FILE *f = fopen(START_BOOKMARKS, "r");
+		long size;
+		if (f == NULL)
+			return false;
+		fseek(f, 0, SEEK_END);
+		size = ftell(f);
+		rewind(f);
+		if (size > 0 && size < 2000000)
+			start_json = calloc(1, size + 1);
+		if (start_json != NULL &&
+		    fread(start_json, 1, size, f) != (size_t) size)
+			start_json[0] = 0;
+		fclose(f);
+		if (start_json == NULL)
+			return false;
+	}
+	p = strstr(start_json, "\"bookmarks\":[");
+	if (p == NULL)
+		return false;
+	/* (addresses have no quotes or backslashes in them) */
+	for (p += 13; (p = strchr(p, '"')) != NULL; p = e + 1) {
+		p++;
+		e = strchr(p, '"');
+		if (e == NULL)
+			break;
+		if (start_key(p, e - p) == n && memcmp(p, url, n) == 0)
+			return true;
+	}
+	return false;
+}
+
 /*
- * The Home page's sites: the 15 pages visited most often (NetSurf's own
- * visit counts, kept in the URLs file), the latest visit breaking ties.
- * Written at start-up before the first page, and again a moment after
- * each page loads, as window.radTop in TOP_SITES.
+ * The most visited pages, by NetSurf's own visit counts (kept in the URLs
+ * file), the latest visit breaking ties.
  */
-#define TOP_SITES "/media/internal/.netsurf/topsites.js"
 #define TOP_N 15
 static struct top_site {
 	char *url, *title;
@@ -1935,42 +1994,156 @@ static bool top_sites_cb(nsurl *url, const struct url_data *d)
 	return true;
 }
 
-/* exported interface documented in webos.h */
-void webos_write_top_sites(void)
-{
-	FILE *f;
-	int i;
+#define FAVICON_DIR "/media/internal/.netsurf/favicons"
 
-	if (webos_private)
-		return;
-	top_count = 0;
-	urldb_iterate_entries(top_sites_cb);
-	f = fopen(TOP_SITES ".tmp", "w");
-	if (f != NULL) {
-		fputs("window.radTop = [", f);
-		for (i = 0; i < top_count; i++) {
-			char t[1024], u[9100];
-			dlg_json_str(t, sizeof t, top_sites[i].title, 150);
-			dlg_json_str(u, sizeof u, top_sites[i].url, 1500);
-			fprintf(f, "%s{\"title\":%s,\"url\":%s,\"visits\":%u}",
-				i ? "," : "", t, u, top_sites[i].visits);
-		}
-		fputs("];\n", f);
-		if (fclose(f) == 0)
-			rename(TOP_SITES ".tmp", TOP_SITES);
-		else
-			unlink(TOP_SITES ".tmp");
+/* the site's icon, as webos_save_favicon() keeps it: host.width.ext */
+static bool start_icon(DIR *d, const char *host, size_t n, char *file,
+		size_t size, int *width)
+{
+	struct dirent *e;
+
+	if (d == NULL)
+		return false;
+	rewinddir(d);
+	while ((e = readdir(d)) != NULL) {
+		const char *r = e->d_name + n;
+		if (strncmp(e->d_name, host, n) != 0 || r[0] != '.' ||
+		    r[1] < '0' || r[1] > '9' ||
+		    strspn(r + 1, "0123456789") + 1 !=
+		    (size_t) (strrchr(r, '.') - r) ||
+		    strlen(e->d_name) >= size)
+			continue;
+		strcpy(file, e->d_name);
+		*width = atoi(r + 1);
+		return true;
 	}
-	for (i = 0; i < top_count; i++) {
-		free(top_sites[i].url);
-		free(top_sites[i].title);
-	}
-	top_count = 0;
+	return false;
 }
 
-static void top_sites_later(void *p)
+static void start_text(FILE *f, const char *s, size_t n)
 {
-	webos_write_top_sites();
+	for (; n > 0 && *s != 0; s++, n--) {
+		if (*s == '<')
+			fputs("&lt;", f);
+		else if (*s == '&')
+			fputs("&amp;", f);
+		else if (*s == '"')
+			fputs("&quot;", f);
+		else
+			fputc(*s, f);
+	}
+}
+
+static const char start_css[] =
+	"<!DOCTYPE html><html><head><meta charset=utf-8><title>Home</title><style>"
+	"html,body{margin:0;padding:0;background:#141416}"
+	"body{font-family:sans-serif;color:#eee}"
+	"h1{font-size:22px;font-weight:normal;color:#cfcfd4;margin:0;padding:22px 0 10px 0}"
+	".grid{margin:6px 0 30px 0;display:flex;flex-wrap:wrap}"
+	"a{display:block;position:relative;height:160px;background:#232327;"
+	"border-radius:14px;text-decoration:none;color:#eee;overflow:hidden;text-align:center}"
+	".b{width:54px;padding-left:2px;height:51px;line-height:51px;padding-bottom:5px;"
+	"border-radius:28px;font-size:26px;font-weight:bold;color:#fff;margin:16px auto 9px auto}"
+	".i{width:56px;height:56px;margin:16px auto 9px auto;background:#f2f2f4;border-radius:13px}"
+	".i img{margin-top:8px;width:40px;height:40px}"
+	".i img.s{margin-top:12px;width:32px;height:32px}"
+	".t{font-size:15px;line-height:19px;height:38px;overflow:hidden;word-wrap:break-word;padding:0 10px}"
+	".h{font-size:12px;color:#8b8b93;padding:3px 10px 0 10px;white-space:nowrap;"
+	"overflow:hidden;text-overflow:ellipsis}"
+	".r{position:absolute;top:0;right:14px;width:14px;height:21px;background:url("
+	"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAA4AAAAVCAYAAAB2Wd"
+	"+JAAABa0lEQVR42u2UPUtCYRTHz/+5V6qppmgz3Fz8FPe6uASFUHsfQRoqEPoC4h"
+	"DhhwgEF72Kgq5CFJiD6L2G4FZjeu/z/BtKsaHXLeg3HvidFzjngOQWyRsR2ZSvoY"
+	"ggDMM9KZfLO7PZ7Jk/oFarHdnz+RxRFJlYLLbM+GE5kgAQhqGyRUTwirzFP+0VgA"
+	"Cgkl/yL/4NkSSNMfyRuFgtpRRI8luiMcYAQL/ff6jX67cAYIwxn4rGGKOUUr7vTz"
+	"OZTMF13YtGo3GnlFJa63eyvdqeZVnK9/2p67rF4XB4SVIDgOd5Z47jpKIo0rZtW0"
+	"tRa60BYDQaTdPpdHEwGBRIzrPZLEheA6DneeeO46SWM5dKpW2SDIJgmkgkTkRkg6"
+	"Ra3GU+n1ckLRE5qFarNyRZqVQOpdvt7vZ6vSCZTJ6KyPqqtGBF3u90Or12u31sic"
+	"haLpd7Go/HVyRnAPj2CZa0Wi0CQLPZvI/H44+TyaT/AkhF/k71XyEBAAAAAElFTk"
+	"SuQmCC"
+	") no-repeat}"
+	".empty{text-align:center;color:#8b8b93;font-size:16px;padding-top:60px}";
+
+/* exported interface documented in webos.h */
+char *webos_start_page(size_t *len)
+{
+	/* badge colours: a few to tell the sites apart */
+	static const char *const cols[] = { "e60012", "1fae1f", "2f7fd8",
+		"d9720b", "8e44c9", "c2185b", "00897b" };
+	const int gap = 16;
+	int width = webos_gui_page_width(), tw, left, i;
+	char *out = NULL;
+	FILE *f = open_memstream(&out, len);
+	DIR *d;
+
+	if (f == NULL)
+		return NULL;
+	top_count = 0;
+	urldb_iterate_entries(top_sites_cb);
+	/* five whole-pixel columns, centred (percentages round unevenly) */
+	tw = (width - 56 - 4 * gap) / 5;
+	left = (width - (5 * tw + 4 * gap)) / 2;
+	fputs(start_css, f);
+	fprintf(f, "a{width:%dpx;margin:0 %dpx %dpx 0}a.e{margin-right:0}"
+		".grid{width:%dpx;margin-left:%dpx}h1{padding-left:%dpx}"
+		"</style></head><body><h1>Home</h1>", tw, gap, gap,
+		5 * tw + 4 * gap, left, left);
+	if (top_count == 0)
+		fputs("<div class=empty>Sites you visit show up here.</div>", f);
+	else
+		fputs("<div class=grid>", f);
+	d = opendir(FAVICON_DIR);
+	for (i = 0; i < top_count; i++) {
+		struct top_site *s = &top_sites[i];
+		const char *h = strstr(s->url, "://") + 3, *t = s->title;
+		char icon[300];
+		size_t n, k;
+		int w;
+
+		if (strncmp(h, "www.", 4) == 0)
+			h += 4;
+		n = strcspn(h, "/:?#");
+		fprintf(f, "<a%s href=\"", i % 5 == 4 ? " class=e" : "");
+		start_text(f, s->url, (size_t) -1);
+		if (start_icon(d, h, n, icon, sizeof icon, &w)) {
+			/* the site's own icon; small ones at twice their size */
+			fprintf(f, "\"><div class=i><img%s alt=\"\" src=\"file://"
+				FAVICON_DIR "/%s\"></div>",
+				w > 0 && w < 32 ? " class=s" : "", icon);
+		} else {
+			int hash = 0, c = '?';
+			for (k = 0; k < n; k++)
+				hash = (int) ((unsigned) hash * 31 +
+						(unsigned char) h[k]);
+			for (k = n; k-- > 0; )
+				if (isalnum((unsigned char) h[k]))
+					c = toupper((unsigned char) h[k]);
+			fprintf(f, "\"><div class=b style=\"background:#%s\">%c</div>",
+				cols[(hash < 0 ? 0u - (unsigned) hash :
+					(unsigned) hash) % 7], c);
+		}
+		fputs("<div class=t>", f);
+		k = strspn(t, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
+		if (t[0] == 0 || (k > 0 && strncmp(t + k, "://", 3) == 0))
+			start_text(f, h, n);
+		else
+			start_text(f, t, (size_t) -1);
+		fputs("</div><div class=h>", f);
+		start_text(f, h, n);
+		fprintf(f, "</div>%s</a>", start_is_bookmark(s->url) ?
+			"<div class=r></div>" : "");
+		free(s->url);
+		free(s->title);
+	}
+	top_count = 0;
+	if (d != NULL)
+		closedir(d);
+	fputs("</div></body></html>", f);
+	if (fclose(f) != 0) {
+		free(out);
+		return NULL;
+	}
+	return out;
 }
 
 /* ---- file inputs: the card shows webOS's file picker and sends back the
@@ -2037,6 +2210,62 @@ static void webos_files_chosen(int id, const char *paths)
 	dom_node_unref(n);
 }
 
+/* a folder's files for the card's picker, as JSON in pieces (dirChunk...
+ * dirDone): only of the USB drive, and nothing hidden */
+#define PICK_ROOT "/media/internal"
+static void webos_list_dir(const char *dir)
+{
+	char real[PATH_MAX], root[PATH_MAX], path[PATH_MAX], tmp[64], chunk[4097];
+	char *buf = NULL;
+	size_t len = 0, cap = 0, i, n;
+	struct dirent *e;
+	int count = 0;
+	DIR *d = NULL;
+
+	if (realpath(PICK_ROOT, root) != NULL && realpath(dir, real) != NULL) {
+		n = strlen(root);
+		if (strncmp(real, root, n) == 0 &&
+		    (real[n] == 0 || real[n] == '/'))
+			d = opendir(real);
+	}
+	json_raw(&buf, &len, &cap, "{\"dir\":");
+	json_str(&buf, &len, &cap, dir);
+	json_raw(&buf, &len, &cap, ",\"items\":[");
+	while (d != NULL && count < 5000 && (e = readdir(d)) != NULL) {
+		struct stat st;
+		bool isdir;
+
+		if (e->d_name[0] == '.')
+			continue;
+		snprintf(path, sizeof path, "%s/%s", real, e->d_name);
+		/* (a link could lead out of the drive) */
+		if (lstat(path, &st) != 0 ||
+		    !(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode)))
+			continue;
+		isdir = S_ISDIR(st.st_mode);
+		json_raw(&buf, &len, &cap, count++ ? ",{\"n\":" : "{\"n\":");
+		json_str(&buf, &len, &cap, e->d_name);
+		snprintf(tmp, sizeof tmp, ",\"d\":%d,\"s\":%lld}", isdir,
+			 isdir ? 0LL : (long long) st.st_size);
+		json_raw(&buf, &len, &cap, tmp);
+	}
+	if (d != NULL)
+		closedir(d);
+	json_raw(&buf, &len, &cap, "]}");
+	for (i = 0; buf != NULL && i < len; i += n) {
+		n = len - i > 4096 ? 4096 : len - i;
+		/* never split a UTF-8 sequence between two calls */
+		while (n > 1 && i + n < len &&
+		       ((unsigned char) buf[i + n] & 0xC0) == 0x80)
+			n--;
+		memcpy(chunk, buf + i, n);
+		chunk[n] = 0;
+		webos_js_call("dirChunk", chunk);
+	}
+	free(buf);
+	webos_js_call("dirDone", "");
+}
+
 static void webos_run_command(char **a)
 {
 	if (strcmp(a[0], "loginFill") == 0) {
@@ -2065,7 +2294,6 @@ static void webos_run_command(char **a)
 			urldb_reset_url_visit_data(u);
 			nsurl_unref(u);
 		}
-		webos_write_top_sites();
 		webos_gui_reload_start();
 	} else if (strcmp(a[0], "key") == 0) {
 		/* a hardware keyboard key the card caught (SDL keysym, char) */
@@ -2078,6 +2306,8 @@ static void webos_run_command(char **a)
 		webos_gui_save_image(a[1], a[2]);
 	} else if (strcmp(a[0], "reader") == 0) {
 		webos_gui_reader();
+	} else if (strcmp(a[0], "listDir") == 0) {
+		webos_list_dir(a[1]);
 	} else if (strcmp(a[0], "filesChosen") == 0) {
 		webos_files_chosen(atoi(a[1]), a[2]);
 	} else if (strcmp(a[0], "find") == 0) {
@@ -2086,6 +2316,10 @@ static void webos_run_command(char **a)
 		webos_gui_report();
 	} else if (strcmp(a[0], "siteJs") == 0) {
 		webos_gui_toggle_site_js();
+	} else if (strcmp(a[0], "siteMobile") == 0) {
+		webos_gui_toggle_site_mobile();
+	} else if (strcmp(a[0], "siteAds") == 0) {
+		webos_gui_toggle_site_ads();
 	} else if (strcmp(a[0], "cancelDownload") == 0) {
 		webos_download_cancel(atoi(a[1]));
 	} else if (strcmp(a[0], "keyboard") == 0) {
@@ -2126,6 +2360,15 @@ static bool webos_user_abort(void)
 			if (nav)
 				return true;
 		}
+	}
+	/* Enter in the address bar */
+	if (webos_gui_url_focused()) {
+		n = SDL_PeepEvents(ev, 16, SDL_PEEKEVENT,
+				   SDL_EVENTMASK(SDL_KEYDOWN));
+		for (i = 0; i < n; i++)
+			if (ev[i].key.keysym.sym == SDLK_RETURN ||
+			    ev[i].key.keysym.sym == SDLK_KP_ENTER)
+				return true;
 	}
 	n = SDL_PeepEvents(ev, 16, SDL_PEEKEVENT,
 			   SDL_EVENTMASK(SDL_MOUSEBUTTONDOWN));
@@ -2172,6 +2415,9 @@ void webos_user_options(void)
 void webos_debug_init(void)
 {
 	framebuffer_schedule(10000, webos_mem_watch, NULL);
+	/* (the Home page's lists up to 0.4.0) */
+	unlink(WEBOS_USER_DIR "/topsites.js");
+	unlink(WEBOS_USER_DIR "/favicons.js");
 
 	if (access(WEBOS_USER_DIR "/cprof-start", F_OK) == 0) {
 		signal(SIGUSR2, cprof_usr2);
@@ -2191,55 +2437,11 @@ void webos_debug_init(void)
 
 /*
  * Favicons for the Home page: each site's icon is kept as
- * FAVICON_DIR/<host>.<width>.<ext> (host lower case, without "www."), and
- * FAVICON_INDEX lists them, window.radIcons = {host: [file, width]}.
+ * FAVICON_DIR/<host>.<width>.<ext> (host lower case, without "www.").
  */
 #include <strings.h>
 #include "content/hlcache.h"
-#define FAVICON_DIR "/media/internal/.netsurf/favicons"
-#define FAVICON_INDEX "/media/internal/.netsurf/favicons.js"
 #define FAVICON_MAX (64 * 1024)
-
-static void favicon_write_index(void)
-{
-	DIR *d = opendir(FAVICON_DIR);
-	struct dirent *e;
-	FILE *f;
-	bool first = true;
-
-	if (d == NULL)
-		return;
-	f = fopen(FAVICON_INDEX ".tmp", "w");
-	if (f == NULL) {
-		closedir(d);
-		return;
-	}
-	fputs("window.radIcons = {", f);
-	while ((e = readdir(d)) != NULL) {
-		/* host.width.ext: the host is the name up to the last two dots */
-		char name[300], *ext, *w;
-		if (e->d_name[0] == '.' || strlen(e->d_name) >= sizeof name ||
-		    strchr(e->d_name, '"') != NULL ||
-		    strchr(e->d_name, '\\') != NULL)
-			continue;
-		strcpy(name, e->d_name);
-		ext = strrchr(name, '.');
-		if (ext == NULL)
-			continue;
-		*ext = 0;
-		w = strrchr(name, '.');
-		if (w == NULL)
-			continue;
-		*w++ = 0;
-		fprintf(f, "%s\"%s\":[\"%s\",%d]", first ? "" : ",",
-			name, e->d_name, atoi(w));
-		first = false;
-	}
-	fputs("};\n", f);
-	closedir(d);
-	if (fclose(f) == 0)
-		rename(FAVICON_INDEX ".tmp", FAVICON_INDEX);
-}
 
 /* exported interface documented in webos.h */
 void webos_save_favicon(const char *page, struct hlcache_handle *icon)
@@ -2323,7 +2525,6 @@ void webos_save_favicon(const char *page, struct hlcache_handle *icon)
 		unlink(path);
 		return;
 	}
-	favicon_write_index();
 }
 
 

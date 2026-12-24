@@ -63,7 +63,7 @@ typedef enum {
 
 #define TMP_BUF_SIZE 128
 
-// invariant: is_unicode ^ unicode_sets (or neither, but not both)
+// unicode_sets (the "v" flag) implies is_unicode
 typedef struct {
     DynBuf byte_code;
     const uint8_t *buf_ptr;
@@ -808,8 +808,183 @@ static int re_emit_range(REParseState *s, const CharRange *cr)
     return 0;
 }
 
+/* The "v" flag's classes: nested ones, "--" (without) and "&&" (both).
+ * \q{} takes single characters only.  Matching goes by canonicalized
+ * characters: with "i" each operand is canonicalized before the sets are
+ * put together. */
+static int re_parse_class_set(REParseState *s, CharRange *cr,
+                              const uint8_t **pp);
+
+static bool re_is_set_syntax(int c)
+{
+    return c != 0 && strchr("()[]{}/-|", c) != NULL;
+}
+
+/* one character; -1 is an error */
+static int re_parse_set_char(REParseState *s, const uint8_t **pp)
+{
+    const uint8_t *p = *pp;
+    CharRange cr1_s;
+    int c;
+
+    if (*p == '\\') {
+        if (p[1] != 0 && strchr("&-!#%,:;<=>@`~", p[1]) != NULL) {
+            *pp = p + 2;
+            return p[1];
+        }
+    } else if (re_is_set_syntax(*p) ||
+               (*p != 0 && *p == p[1] &&
+                strchr("&!#$%*+,.:;<=>?@^`~", *p) != NULL)) {
+        return re_parse_error(s, "invalid character in class");
+    }
+    c = get_class_atom(s, &cr1_s, pp, true);
+    if (c >= (int)CLASS_RANGE_BASE) {
+        cr_free(&cr1_s);
+        return re_parse_error(s, "invalid class range");
+    }
+    return c;
+}
+
+/* one operand, into cr (initialized here; to be freed only on success);
+ * *pchar is its character, or -1 for a set */
+static int re_parse_set_operand(REParseState *s, CharRange *cr,
+                                const uint8_t **pp, int *pchar)
+{
+    const uint8_t *p = *pp;
+    int c;
+
+    *pchar = -1;
+    if (*p == '[')
+        return re_parse_class_set(s, cr, pp);
+    cr_init(cr, s->opaque, lre_realloc);
+    if (*p == '\\' && p[1] == 'q' && p[2] == '{') {
+        p += 3;
+        while (*p != '}') {
+            c = re_parse_set_char(s, &p);
+            if (c < 0)
+                goto fail;
+            if (cr_union_interval(cr, c, c))
+                goto memory_error;
+            if (*p == '|' && p[1] != '|' && p[1] != '}') {
+                p++;
+            } else if (*p != '}') {
+                re_parse_error(s, "strings in a class are not supported");
+                goto fail;
+            }
+        }
+        p++;
+    } else if (*p == '\\' && p[1] != 0 && strchr("dDsSwWpP", p[1])) {
+        cr_free(cr);
+        if (get_class_atom(s, cr, &p, true) < 0)
+            return -1;
+    } else {
+        c = re_parse_set_char(s, &p);
+        if (c < 0)
+            goto fail;
+        *pchar = c;
+        if (cr_union_interval(cr, c, c))
+            goto memory_error;
+    }
+    if (s->ignore_case && *pchar < 0 &&
+        cr_regexp_canonicalize(cr, s->is_unicode))
+        goto memory_error;
+    *pp = p;
+    return 0;
+ memory_error:
+    re_parse_out_of_memory(s);
+ fail:
+    cr_free(cr);
+    return -1;
+}
+
+/* *pp is at '['; cr is initialized here and to be freed only on success */
+static int re_parse_class_set(REParseState *s, CharRange *cr,
+                              const uint8_t **pp)
+{
+    const uint8_t *p = *pp + 1;
+    CharRange cr1_s, *cr1 = &cr1_s, cr2_s, *cr2 = &cr2_s;
+    bool invert = false, first = true;
+    int c, c2, op = 0, ret;     /* op: 0 union, '-' or '&' */
+
+    if (lre_check_stack_overflow(s->opaque, 0))
+        return re_parse_error(s, "stack overflow");
+    cr_init(cr, s->opaque, lre_realloc);
+    if (*p == '^') {
+        invert = true;
+        p++;
+    }
+    while (*p != ']') {
+        if (!first && (op != 0 || *p == '-' || *p == '&') && *p == p[1]) {
+            /* an operator: only one kind in a class, and only after a
+             * first operand by itself */
+            if ((*p != '-' && *p != '&') || (op != 0 && op != *p) ||
+                op == -1) {
+                re_parse_error(s, "invalid set operation in class");
+                goto fail;
+            }
+            op = *p;
+            p += 2;
+            if (op == '&' && *p == '&') {
+                re_parse_error(s, "invalid set operation in class");
+                goto fail;
+            }
+        } else if (op > 0) {
+            re_parse_error(s, "invalid set operation in class");
+            goto fail;
+        } else if (!first) {
+            op = -1;    /* a union */
+        }
+        if (re_parse_set_operand(s, cr1, &p, &c))
+            goto fail;
+        if (c >= 0) {
+            c2 = c;
+            if (*p == '-' && p[1] != '-' && op <= 0) {
+                p++;
+                c2 = re_parse_set_char(s, &p);
+                if (c2 >= 0 && c2 < c)
+                    re_parse_error(s, "invalid class range");
+                if (c2 < c)
+                    goto fail1;
+                if (cr_union_interval(cr1, c, c2))
+                    goto memory_error1;
+                op = -1;
+            }
+            if (s->ignore_case && cr_regexp_canonicalize(cr1, s->is_unicode))
+                goto memory_error1;
+        }
+        if (op <= 0) {
+            ret = cr_union1(cr, cr1->points, cr1->len);
+        } else {
+            if (op == '-' && cr_invert(cr1))
+                goto memory_error1;
+            cr_init(cr2, s->opaque, lre_realloc);
+            ret = cr_op(cr2, cr->points, cr->len, cr1->points, cr1->len,
+                        CR_OP_INTER);
+            cr_free(cr);
+            *cr = *cr2;
+        }
+        if (ret)
+            goto memory_error1;
+        cr_free(cr1);
+        first = false;
+    }
+    if (invert && cr_invert(cr))
+        goto memory_error;
+    *pp = p + 1;
+    return 0;
+ memory_error1:
+    re_parse_out_of_memory(s);
+ fail1:
+    cr_free(cr1);
+    goto fail;
+ memory_error:
+    re_parse_out_of_memory(s);
+ fail:
+    cr_free(cr);
+    return -1;
+}
+
 // s->unicode turns patterns like []] into syntax errors
-// s->unicode_sets turns more patterns into errors, like [a-] or [[]
 static int re_parse_char_class(REParseState *s, const uint8_t **pp)
 {
     const uint8_t *p;
@@ -818,28 +993,18 @@ static int re_parse_char_class(REParseState *s, const uint8_t **pp)
     CharRange cr1_s, *cr1 = &cr1_s;
     bool invert;
 
+    if (s->unicode_sets) {
+        if (re_parse_class_set(s, cr, pp))
+            return -1;
+        if (re_emit_range(s, cr))
+            goto fail;
+        cr_free(cr);
+        return 0;
+    }
+
     cr_init(cr, s->opaque, lre_realloc);
     p = *pp;
     p++;    /* skip '[' */
-
-    if (s->unicode_sets) {
-        static const char verboten[] =
-            "()[{}/-|"                              "\0"
-            "&&!!##$$%%**++,,..::;;<<==>>??@@``~~"  "\0"
-            "^^^_^^";
-        const char *s = verboten;
-        int n = 1;
-        do {
-            if (!memcmp(s, p, n))
-                if (p[n] == ']')
-                    goto invalid_class_range;
-            s += n;
-            if (!*s) {
-                s++;
-                n++;
-            }
-        } while (n < 4);
-    }
 
     invert = false;
     if (*p == '^') {
@@ -853,11 +1018,6 @@ static int re_parse_char_class(REParseState *s, const uint8_t **pp)
         c1 = get_class_atom(s, cr1, &p, true);
         if ((int)c1 < 0)
             goto fail;
-        if (*p == '-' && p[1] == ']' && s->unicode_sets) {
-            if (c1 >= CLASS_RANGE_BASE)
-                cr_free(cr1);
-            goto invalid_class_range;
-        }
         if (*p == '-' && p[1] != ']') {
             const uint8_t *p0 = p + 1;
             if (c1 >= CLASS_RANGE_BASE) {
@@ -1116,6 +1276,18 @@ static int re_parse_captures(REParseState *s, int *phas_named_captures,
             p++;
             break;
         case '[':
+            if (s->unicode_sets) {
+                int depth = 1;
+                for (p++; p < s->buf_end; p++) {
+                    if (*p == '\\')
+                        p++;
+                    else if (*p == '[')
+                        depth++;
+                    else if (*p == ']' && --depth == 0)
+                        break;
+                }
+                break;
+            }
             for (p += 1 + (*p == ']'); p < s->buf_end && *p != ']'; p++) {
                 if (*p == '\\')
                     p++;
@@ -1792,7 +1964,7 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
     s->buf_end = s->buf_ptr + buf_len;
     s->buf_start = s->buf_ptr;
     s->re_flags = re_flags;
-    s->is_unicode = ((re_flags & LRE_FLAG_UNICODE) != 0);
+    s->is_unicode = ((re_flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS)) != 0);
     is_sticky = ((re_flags & LRE_FLAG_STICKY) != 0);
     s->ignore_case = ((re_flags & LRE_FLAG_IGNORECASE) != 0);
     s->dotall = ((re_flags & LRE_FLAG_DOTALL) != 0);
@@ -2485,7 +2657,7 @@ int lre_exec(uint8_t **capture,
     re_flags = lre_get_flags(bc_buf);
     s->multi_line = (re_flags & LRE_FLAG_MULTILINE) != 0;
     s->ignore_case = (re_flags & LRE_FLAG_IGNORECASE) != 0;
-    s->is_unicode = (re_flags & LRE_FLAG_UNICODE) != 0;
+    s->is_unicode = (re_flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS)) != 0;
     s->capture_count = bc_buf[RE_HEADER_CAPTURE_COUNT];
     s->stack_size_max = bc_buf[RE_HEADER_STACK_SIZE];
     s->cbuf = cbuf;
@@ -2507,6 +2679,59 @@ int lre_exec(uint8_t **capture,
         capture[i] = NULL;
     alloca_size = s->stack_size_max * sizeof(stack_buf[0]);
     stack_buf = alloca(alloca_size);
+    {
+        /* NetSurf: a pattern that begins with fixed text can only match where
+         * that text is: look for it directly instead of running the matcher
+         * at every position */
+        const uint8_t *pc = bc_buf + RE_HEADER_LEN, *p;
+        uint16_t lit[16];
+        int n = 0, j, idx;
+
+        if (!s->ignore_case && !s->is_unicode &&
+            pc[0] == REOP_split_goto_first && get_u32(pc + 1) == 1 + 5 &&
+            pc[5] == REOP_any && pc[6] == REOP_goto &&
+            pc[11] == REOP_save_start) {
+            for (p = pc + 13; n < countof(lit); n++) {
+                if (*p == REOP_char8) {
+                    lit[n] = p[1];
+                    p += 2;
+                } else if (*p == REOP_char16) {
+                    lit[n] = get_u16(p + 1);
+                    p += 3;
+                } else {
+                    break;
+                }
+            }
+        }
+        if (n > 0) {
+            ret = 0;
+            for (idx = cindex; idx <= clen - n; idx++) {
+                if (cbuf_type == 0) {
+                    const uint8_t *q;
+                    if (lit[0] > 0xff)
+                        break;
+                    q = memchr(cbuf + idx, lit[0], clen - n + 1 - idx);
+                    if (q == NULL)
+                        break;
+                    idx = q - cbuf;
+                    for (j = 1; j < n && q[j] == lit[j]; j++);
+                } else {
+                    const uint16_t *q = (const uint16_t *)cbuf + idx;
+                    for (j = 0; j < n && q[j] == lit[j]; j++);
+                }
+                if (j < n)
+                    continue;
+                ret = lre_exec_backtrack(s, capture, stack_buf, 0, pc + 11,
+                                         cbuf + (idx << cbuf_type), false);
+                if (ret != 0)
+                    break;
+                for (j = 0; j < s->capture_count * 2; j++)
+                    capture[j] = NULL;
+            }
+            lre_realloc(s->opaque, s->state_stack, 0);
+            return ret;
+        }
+    }
     ret = lre_exec_backtrack(s, capture, stack_buf, 0, bc_buf + RE_HEADER_LEN,
                              cbuf + (cindex << cbuf_type), false);
     lre_realloc(s->opaque, s->state_stack, 0);

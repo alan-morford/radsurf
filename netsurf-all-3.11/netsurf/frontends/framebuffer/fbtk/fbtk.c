@@ -297,6 +297,19 @@ fbtk_destroy_widget(fbtk_widget_t *widget)
 
 	parent = widget->parent;
 	if (parent != NULL) {
+		fbtk_widget_t *root = fbtk_get_root_widget(widget);
+
+		/* the pointer, a drag or the input may be on it */
+		if (root->u.root.prev == widget)
+			root->u.root.prev = NULL;
+		if (root->u.root.grabbed == widget)
+			root->u.root.grabbed = NULL;
+		if (root->u.root.input == widget)
+			root->u.root.input = NULL;
+		if (root->u.root.caret.owner == widget) {
+			root->u.root.caret.owner = NULL;
+			root->u.root.caret.remove_cb = NULL;
+		}
 
 		/* unlink from siblings */
 		if (widget->prev != NULL) {
@@ -787,7 +800,21 @@ fbtk_post_callback(fbtk_widget_t *widget, fbtk_callback_type cbt, ...)
 	return ret;
 }
 
-/* exported function docuemnted in fbtk.h */
+/* exported function documented in fbtk.h */
+fbtk_widget_t *
+fbtk_get_focus(fbtk_widget_t *widget)
+{
+	return fbtk_get_root_widget(widget)->u.root.input;
+}
+
+/* exported function documented in fbtk.h */
+int
+fbtk_redraw_part(fbtk_widget_t *widget)
+{
+	return do_redraw(fbtk_get_root_widget(widget)->u.root.fb, widget);
+}
+
+/* exported function documented in fbtk.h */
 void
 fbtk_set_focus(fbtk_widget_t *widget)
 {

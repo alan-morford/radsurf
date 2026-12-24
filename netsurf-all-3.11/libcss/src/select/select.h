@@ -136,6 +136,10 @@ typedef struct css_select_state {
 	uint16_t rp_n;
 	bool rp_overflow;
 	bool is_root;			/* node is the root element */
+
+	/* its animations (names borrowed from the sheets), see ns_anim.c */
+	lwc_string *anim_name[CSS_PSEUDO_ELEMENT_COUNT];
+	uint16_t anim_fill[CSS_PSEUDO_ELEMENT_COUNT];
 	uint8_t rp_nattr;
 	lwc_string *rp_attr[8];
 	uint32_t rp_bits[CSS_NODE_REPLAY_MAX / 32];

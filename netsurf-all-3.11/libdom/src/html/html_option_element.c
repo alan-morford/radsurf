@@ -259,6 +259,9 @@ dom_exception dom_html_option_element_get_index(
 	int32_t idx = 0;
 	dom_node_internal *n = ((dom_node_internal *)option)->parent;
 
+	*index = 0;
+	if (n == NULL)
+		return DOM_NO_ERR;
 	for(n = n->first_child;n != NULL; n = n->next) {
 		if((dom_node_internal *)option == n) {
 			*index = idx;

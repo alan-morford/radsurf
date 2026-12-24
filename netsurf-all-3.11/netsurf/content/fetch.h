@@ -142,6 +142,18 @@ typedef void (*fetch_callback)(const fetch_msg *msg, void *p);
  */
 bool fetch_host_blocked(struct nsurl *url);
 
+/** Fetches begun and fetches over since the browser started. */
+extern unsigned int fetch_count_begun;
+extern unsigned int fetch_count_over;
+
+/** Set right before fetch_start() for a request made by a script, which waits
+ * its turn like a page's other resources */
+extern bool fetch_from_script;
+
+/** The page the next fetch_start() is made by, if it has no referer: cookies
+ * in the response are kept if they are for the same site */
+extern struct nsurl *fetch_script_page;
+
 /**
  * Start fetching data for the given URL.
  *

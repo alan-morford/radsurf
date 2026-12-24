@@ -208,49 +208,27 @@ dom_exception dom_html_table_cell_element_get_cell_index(
 		dom_html_table_cell_element *table_cell, dom_long *cell_index)
 {
 	dom_node_internal *n = ((dom_node_internal *)table_cell)->parent;
-	dom_html_document *doc = (dom_html_document *)(n->owner);
+	dom_html_document *doc;
 	int32_t cnt = 0;
-	dom_node_internal *root;
-	while(n != NULL) {
-		if(dom_string_caseless_isequal(
-				doc->elements[DOM_HTML_ELEMENT_TYPE_TR],
-				n->name)) {
-			break;
-		}
-		n = n->parent;
-	}
-	root = n;
-	while(n != NULL) {
-		if(n == (dom_node_internal *)table_cell) {
-			break;
-		} else if((n->type == DOM_ELEMENT_NODE) &&
-				(dom_string_caseless_isequal(
+
+	/* -1: not in a row (HTML 4.9.11) */
+	*cell_index = -1;
+	if (n == NULL || n->type != DOM_ELEMENT_NODE)
+		return DOM_NO_ERR;
+	doc = (dom_html_document *)(n->owner);
+	if (!dom_string_caseless_isequal(
+			doc->elements[DOM_HTML_ELEMENT_TYPE_TR], n->name))
+		return DOM_NO_ERR;
+	for (n = n->first_child; n != NULL &&
+			n != (dom_node_internal *)table_cell; n = n->next) {
+		if (n->type == DOM_ELEMENT_NODE &&
+		    (dom_string_caseless_isequal(
 				doc->elements[DOM_HTML_ELEMENT_TYPE_TD],
 				n->name) ||
-				dom_string_caseless_isequal(
+		     dom_string_caseless_isequal(
 				doc->elements[DOM_HTML_ELEMENT_TYPE_TH],
-				n->name))) {
+				n->name)))
 			cnt += 1;
-		}
-		if(n->first_child != NULL) {
-			n = n->first_child;
-		} else if(n->next != NULL) {
-			n = n->next;
-		} else {
-			/* No children and siblings */
-			struct dom_node_internal *parent = n->parent;
-			while (n == parent->last_child &&
-					n != root) {
-				n = parent;
-				parent = parent->parent;
-			}
-
-			if(n == root) {
-				n = NULL;
-			} else {
-				n = n->next;
-			}
-		}
 	}
 	*cell_index = cnt;
 	return DOM_NO_ERR;

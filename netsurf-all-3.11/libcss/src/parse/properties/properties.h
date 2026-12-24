@@ -549,6 +549,18 @@ css_error css__parse_border_bottom_left_radius(css_language *c,
 css_error css__parse_background_size(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		css_style *result);
+css_error css__parse_animation(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result);
+css_error css__parse_animation_name(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result);
+css_error css__parse_animation_fill_mode(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result);
+css_error css__parse_clip_path(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result);
 css_error css__parse_box_shadow(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		css_style *result);

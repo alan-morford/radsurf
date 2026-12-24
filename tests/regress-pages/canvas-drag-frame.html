@@ -1,0 +1,10 @@
+<!DOCTYPE html><body style="margin:0"><canvas id=c width=400 height=300 style="touch-action:none"></canvas><script>
+var c=document.getElementById('c'),g=c.getContext('2d'),im=new Image,x=20,y=20,on=null,n={},seq=[];
+function draw(){g.clearRect(0,0,400,300);g.fillStyle='#ddd';g.fillRect(0,0,400,300);g.drawImage(im,x,y,80,40)}
+im.onload=function(){draw();console.log('CD ready')};im.src='two.png?drag';
+function ev(e){var t=e.type;n[t]=(n[t]||0)+1;if(seq[seq.length-1]!==t)seq.push(t);var p=e.touches?(e.touches[0]||e.changedTouches[0]):e;
+if(/start|down/.test(t)&&!on)on=[p.clientX-x,p.clientY-y];
+if(/move/.test(t)&&on){x=p.clientX-on[0];y=p.clientY-on[1];draw();e.preventDefault()}
+if(/end|up$/.test(t)&&on){on=null;setTimeout(function(){console.log('CD end '+Math.round(x)+','+Math.round(y)+' '+JSON.stringify(n)+' '+seq.join(' '))},300)}}
+['pointerdown','pointermove','pointerup','pointercancel','touchstart','touchmove','touchend','touchcancel','mousedown','mousemove','mouseup'].forEach(function(t){c.addEventListener(t,ev,{passive:false})});
+</script>

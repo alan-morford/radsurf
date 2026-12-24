@@ -55,7 +55,7 @@ static css_error grid_collect(const parserutils_vector *vector, int32_t *ctx,
 {
 	const css_token *t;
 	int depth = 0;
-	bool space = false;
+	bool space = false, word = false, was;
 
 	b->s = NULL;
 	b->len = b->cap = 0;
@@ -73,8 +73,17 @@ static css_error grid_collect(const parserutils_vector *vector, int32_t *ctx,
 			space = true;
 			continue;
 		}
-		if (space && b->len > 0)
+		/* two words may touch where var() was: var(--a)1fr */
+		was = word;
+		word = t->type == CSS_TOKEN_IDENT ||
+				t->type == CSS_TOKEN_NUMBER ||
+				t->type == CSS_TOKEN_DIMENSION ||
+				t->type == CSS_TOKEN_PERCENTAGE ||
+				t->type == CSS_TOKEN_FUNCTION;
+		if ((space || (was && word)) && b->len > 0)
 			ok = gb_add(b, " ", 1);
+		if (t->type == CSS_TOKEN_FUNCTION)
+			word = false;
 		space = false;
 
 		switch (t->type) {

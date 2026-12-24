@@ -88,6 +88,7 @@ struct html_script {
 	bool async;
 	bool defer;
 	bool module;	/**< type="module" (run by js_exec_module) */
+	bool ordered;	/**< waits for the ordered ones before it */
 	struct dom_node *node;	/**< the element (external scripts), for its
 				 * load and error events */
 };

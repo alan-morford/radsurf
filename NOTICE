@@ -16,6 +16,10 @@ QuickJS-ng 0.10.1 (deps/qjs/)
   Copyright Fabrice Bellard, Charlie Gordon and the QuickJS-ng authors.
   MIT licence; see deps/qjs/quickjs-0.10.1/LICENSE.
 
+wasm3 (deps/wasm3/), modified: WebAssembly interpreter
+  Copyright Steven Massey, Volodymyr Shymanskyy and the wasm3 authors.
+  MIT licence; see deps/wasm3/LICENSE.
+
 The release package also statically links these unmodified libraries,
 built from their upstream release sources (see scripts/fetch-deps.sh):
   zlib 1.3.1 (zlib licence), libpng 1.6.44 (libpng licence),

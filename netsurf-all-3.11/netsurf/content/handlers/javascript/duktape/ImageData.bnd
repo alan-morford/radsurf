@@ -38,7 +38,14 @@ getter ImageData::height()
 getter ImageData::data()
 %{
 	duk_push_this(ctx);
+	/* the same object each time */
+	duk_get_prop_string(ctx, -1, MAGIC(VIEW));
+	if (!duk_is_undefined(ctx, -1))
+		return 1;
+	duk_pop(ctx);
 	duk_get_prop_string(ctx, -1, MAGIC(DATA));
 	duk_push_buffer_object(ctx, -1, 0, priv->width * priv->height * 4llu, DUK_BUFOBJ_UINT8CLAMPEDARRAY);
+	duk_dup(ctx, -1);
+	duk_put_prop_string(ctx, -4, MAGIC(VIEW));
 	return 1;
 %}

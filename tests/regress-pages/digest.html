@@ -1,0 +1,3 @@
+<!DOCTYPE html><title>digest</title><script>
+(async function(){var o=[];for(var a of ['SHA-1','SHA-256','SHA-384','SHA-512'])for(var t of ['','abc']){var d=new Uint8Array(await crypto.subtle.digest(a,new TextEncoder().encode('x'+t).subarray(1)));o.push(d.length+':'+Array.from(d.subarray(0,4),function(b){return ('0'+b.toString(16)).slice(-2)}).join(''))}console.log('DIG '+o.join(' '))})()
+</script>

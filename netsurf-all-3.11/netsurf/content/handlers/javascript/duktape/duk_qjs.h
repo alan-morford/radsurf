@@ -22,6 +22,7 @@
 #ifndef NETSURF_DUK_QJS_H
 #define NETSURF_DUK_QJS_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <limits.h>
@@ -187,6 +188,7 @@ duk_idx_t duk_push_c_function(duk_context *ctx, duk_c_function func,
 		duk_idx_t nargs);
 void *duk_qjs_push_buffer(duk_context *ctx, duk_size_t size, duk_bool_t dynamic);
 int duk_qjs_prof_on(void);
+void duk_qjs_wasm_install(duk_context *ctx);
 void duk_qjs_mem_report(FILE *f);
 int duk_qjs_own_realm(duk_context *ctx);
 void duk_qjs_defer_jobs(duk_context *ctx, int delta);
@@ -254,5 +256,8 @@ void duk_def_prop(duk_context *ctx, duk_idx_t obj_idx, duk_uint_t flags);
 void duk_get_prototype(duk_context *ctx, duk_idx_t idx);
 void duk_set_prototype(duk_context *ctx, duk_idx_t idx);
 void duk_set_finalizer(duk_context *ctx, duk_idx_t idx);
+
+/** is a script (or a promise job) of ctx's heap running now? */
+bool duk_qjs_busy(duk_context *ctx);
 
 #endif

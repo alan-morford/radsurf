@@ -1,0 +1,4 @@
+<!DOCTYPE html><meta name=viewport content="width=device-width"><title>Menu measured while the page is loading</title>
+<style>body{margin:0}#n{display:flex;white-space:nowrap;height:40px}#n.small div{display:none}#n div{padding:0 90px;flex-shrink:0}</style>
+<nav id=n><div>One</div><div>Two</div><div>Three</div><div>Four</div><div>Five</div><div>Six</div></nav>
+<script>var c=0;function fit(){c++;n.className='';if(n.scrollWidth>n.clientWidth+1)n.className='small'}fit();addEventListener('resize',fit);onload=function(){setTimeout(function(){console.log('EARLYM '+n.className+' doc '+document.documentElement.scrollWidth)},1500)}</script>

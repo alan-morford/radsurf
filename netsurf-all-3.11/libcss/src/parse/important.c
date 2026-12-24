@@ -128,6 +128,8 @@ void css__make_style_important(css_style *style)
 			case CSS_PROP_JUSTIFY_SELF:
 			case CSS_PROP_NS_GRADIENT:
 			case CSS_PROP_NS_SHADOW:
+			case CSS_PROP_NS_CLIP:
+			case CSS_PROP_NS_ANIM_NAME:
 				assert(BACKGROUND_IMAGE_URI ==
 				       (enum op_background_image)CUE_AFTER_URI);
 				assert(BACKGROUND_IMAGE_URI ==

@@ -29,6 +29,8 @@ ns_translate.c \
 ns_box.c \
 ns_gradient.c \
 ns_shadow.c \
+ns_clip.c \
+ns_anim.c \
 break_after.c \
 break_before.c \
 break_inside.c \

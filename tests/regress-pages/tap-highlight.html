@@ -1,0 +1,4 @@
+<!DOCTYPE html><title>tap highlight</title><style>body{font:18px Arial}</style>
+<p>Text with <a href="#x">a link in it</a> here. <button id=b>Busy for 5 s</button></p>
+<div style="background:#111;color:#eee;padding:20px"><div role=button id=d style="width:300px;padding:14px">Dark row, busy 5 s</div></div>
+<script>function busy(){var t=Date.now();while(Date.now()-t<5000);}['b','d'].forEach(function(i){document.getElementById(i).onclick=busy});document.querySelector('a').onclick=busy</script>

@@ -145,8 +145,14 @@ struct cookie_internal_data {
 	enum cookie_version version;	/**< Specification compliance */
 	bool no_destroy;	/**< Never destroy this cookie,
 				 * unless it's expired */
-
+	/* (private from here on: not in struct cookie_data) */
+	bool max_age;		/**< Expiry is from Max-Age, which wins */
+	bool legacy;		/**< Saved by a version that kept cookies with
+				 * a Domain without leading dot as host-only */
 };
+
+/** the cookie being set comes from a script */
+static bool urldb_cookie_from_script;
 
 
 /**
@@ -1748,33 +1754,58 @@ urldb_parse_avpair(struct cookie_internal_data *c,
 			break;
 	}
 
-	if (!c->comment && strcasecmp(n, "Comment") == 0) {
-		c->comment = strdup(v);
-		if (!c->comment)
+	/* RFC 6265 5.2: the first pair is the cookie, whatever its name; of
+	 * attributes given twice the last counts, and others are ignored */
+	if (c->name == NULL) {
+		if (n[0] == '\0')
+			return true;
+		c->name = strdup(n);
+		c->value = strdup(v);
+		c->value_was_quoted = was_quoted;
+		if (!c->name || !c->value) {
 			return false;
-	} else if (!c->domain && strcasecmp(n, "Domain") == 0) {
-		if (v[0] == '.') {
-			/* Domain must start with a dot */
-			c->domain_from_set = true;
-			c->domain = strdup(v);
-			if (!c->domain)
+		}
+	} else if (strcasecmp(n, "Domain") == 0) {
+		/* with or without a leading dot, it is for the domain and
+		 * all below it */
+		char *d;
+		if (v[0] == '.')
+			v++;
+		if (v[0] == '\0')
+			return true;
+		free(c->domain);
+		c->domain = malloc(strlen(v) + 2);
+		if (!c->domain)
+			return false;
+		c->domain[0] = '.';
+		strcpy(c->domain + 1, v);
+		for (d = c->domain; *d != '\0'; d++)
+			*d = ascii_to_lower(*d);
+		c->domain_from_set = true;
+	} else if (strcasecmp(n, "Max-Age") == 0) {
+		if (ascii_is_digit(v[0]) || v[0] == '-') {
+			long temp = strtol(v, NULL, 10);
+			time_t now = time(NULL);
+			if (temp <= 0)
+				/* delete */
+				c->expires = 0;
+			else if (temp > 0x7fffffffL - (long) now)
+				c->expires = (time_t) 0x7fffffff;
+			else
+				c->expires = now + temp;
+			c->max_age = true;
+		}
+	} else if (strcasecmp(n, "Path") == 0) {
+		free(c->path);
+		c->path = NULL;
+		c->path_from_set = false;
+		if (v[0] == '/') {
+			c->path_from_set = true;
+			c->path = strdup(v);
+			if (!c->path)
 				return false;
 		}
-	} else if (strcasecmp(n, "Max-Age") == 0) {
-		int temp = atoi(v);
-		if (temp == 0)
-			/* Special case - 0 means delete */
-			c->expires = 0;
-		else
-			c->expires = time(NULL) + temp;
-	} else if (!c->path && strcasecmp(n, "Path") == 0) {
-		c->path_from_set = true;
-		c->path = strdup(v);
-		if (!c->path)
-			return false;
-	} else if (strcasecmp(n, "Version") == 0) {
-		c->version = atoi(v);
-	} else if (strcasecmp(n, "Expires") == 0) {
+	} else if (strcasecmp(n, "Expires") == 0 && !c->max_age) {
 		char *datenoday;
 		time_t expires;
 		nserror res;
@@ -1801,13 +1832,6 @@ urldb_parse_avpair(struct cookie_internal_data *c,
 		c->secure = true;
 	} else if (strcasecmp(n, "HttpOnly") == 0) {
 		c->http_only = true;
-	} else if (!c->name) {
-		c->name = strdup(n);
-		c->value = strdup(v);
-		c->value_was_quoted = was_quoted;
-		if (!c->name || !c->value) {
-			return false;
-		}
 	}
 
 	return true;
@@ -1946,56 +1970,8 @@ urldb_parse_cookie(nsurl *url, const char **cookie)
 			continue;
 		}
 
-		/* And now handle commas. These are a pain as they may mean
-		 * any of the following:
-		 *
-		 * + End of cookie
-		 * + Day separator in Expires avpair
-		 * + (Invalid) comma in unquoted value
-		 *
-		 * Therefore, in order to handle all 3 cases (2 and 3 are
-		 * identical, the difference being that 2 is in the spec and
-		 * 3 isn't), we need to determine where the comma actually
-		 * lies. We use the following heuristic:
-		 *
-		 *   Given a comma at the current input position, find the
-		 *   immediately following semicolon (or end of input if none
-		 *   found). Then, consider the input characters between
-		 *   these two positions. If any of these characters is an
-		 *   '=', we must assume that the comma signified the end of
-		 *   the current cookie.
-		 *
-		 * This holds as the first avpair of any cookie must be
-		 * NAME=VALUE, so the '=' is guaranteed to appear in the
-		 * case where the comma marks the end of a cookie.
-		 *
-		 * This will fail, however, in the case where '=' appears in
-		 * the value of the current avpair after the comma or the
-		 * subsequent cookie does not start with NAME=VALUE. Neither
-		 * of these is particularly likely and if they do occur, the
-		 * website is more broken than we can be bothered to handle.
-		 */
-		if (!quoted && *cur == ',') {
-			/* Find semi-colon, if any */
-			const char *p;
-			const char *semi = strchr(cur + 1, ';');
-			if (!semi)
-				semi = cur + strlen(cur) - 2 /* CRLF */;
-
-			/* Look for equals sign between comma and semi */
-			for (p = cur + 1; p < semi; p++)
-				if (*p == '=')
-					break;
-
-			if (p == semi) {
-				/* none found => comma internal to value */
-				/* do nothing */
-			} else {
-				/* found one => comma marks end of cookie */
-				cur++;
-				break;
-			}
-		}
+		/* (a comma is part of the value: RFC 6265 has one cookie in
+		 * each header) */
 
 		/* Accumulate into buffers, always leaving space for a NUL */
 		/** \todo is silently truncating overlong names/values wise? */
@@ -2251,6 +2227,53 @@ static struct host_part *urldb_add_host(const char *host)
 
 
 /**
+ * Earlier versions kept a cookie whose Domain had no leading dot for the host
+ * alone. When the cookie is set again for the domain, that old copy goes: it
+ * would be sent as well, and first.
+ *
+ * \param c   The cookie being set
+ * \param url Where it comes from
+ */
+static void urldb_drop_legacy_cookie(const struct cookie_internal_data *c,
+		nsurl *url)
+{
+	lwc_string *host = nsurl_get_component(url, NSURL_HOST);
+	const struct host_part *h;
+	const struct path_data *p, *top;
+
+	if (host == NULL)
+		return;
+	h = urldb_search_find(urldb_get_search_tree(lwc_string_data(host)),
+			lwc_string_data(host));
+	lwc_string_unref(host);
+	if (h == NULL)
+		return;
+
+	top = p = &h->paths;
+	do {
+		struct cookie_internal_data *d;
+		for (d = p->cookies; d != NULL; d = d->next) {
+			if (d->legacy && d->domain[0] != '.' &&
+			    strcmp(d->name, c->name) == 0 &&
+			    strcmp(d->path, c->path) == 0)
+				d->expires = 1;	/* never sent or saved again */
+		}
+		if (p->children != NULL) {
+			p = p->children;
+		} else {
+			while (p != top) {
+				if (p->next != NULL) {
+					p = p->next;
+					break;
+				}
+				p = p->parent;
+			}
+		}
+	} while (p != top);
+}
+
+
+/**
  * Insert a cookie into the database
  *
  * \param c The cookie to insert
@@ -2283,6 +2306,8 @@ urldb_insert_cookie(struct cookie_internal_data *c,
 		}
 
 		p = (struct path_data *) &h->paths;
+		if (url != NULL)
+			urldb_drop_legacy_cookie(c, url);
 	} else {
 		/* Need to have a URL and scheme, if it's not a domain cookie */
 		assert(url != NULL);
@@ -2315,6 +2340,18 @@ urldb_insert_cookie(struct cookie_internal_data *c,
 		    !strcmp(d->path, c->path) &&
 		    !strcmp(d->name, c->name))
 			break;
+	}
+
+	if (d != NULL && d->http_only && urldb_cookie_from_script) {
+		/* not a script's to change */
+		urldb_free_cookie(c);
+		return true;
+	}
+
+	if (d == NULL && c->expires != -1 && c->expires < now) {
+		/* nothing to remove */
+		urldb_free_cookie(c);
+		return true;
 	}
 
 	if (d) {
@@ -2452,12 +2489,12 @@ urldb_concat_cookie(struct cookie_internal_data *c,
 		 10 + strlen(c->domain) + 2 : 0);
 
 	if (*used + max_len >= *alloc) {
-		char *temp = realloc(*buf, *alloc + 4096);
+		char *temp = realloc(*buf, *alloc + max_len + 4096);
 		if (!temp) {
 			return false;
 		}
 		*buf = temp;
-		*alloc += 4096;
+		*alloc += max_len + 4096;
 	}
 
 	if (version == COOKIE_NETSCAPE) {
@@ -2641,7 +2678,8 @@ static void urldb_save_cookie_paths(FILE *fp, struct path_data *parent)
 					"%d\t%s\t%d\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t"
 					"%s\t%s\t%d\t%s\t%s\t%s\n",
 					c->version, c->domain,
-					c->domain_from_set, c->path,
+					/* (2: known to be for the host alone) */
+					c->domain[0] == '.' ? 1 : 2, c->path,
 					c->path_from_set, c->secure,
 					c->http_only,
 					(int)c->expires, (int)c->last_used,
@@ -3747,7 +3785,7 @@ bool urldb_set_cookie(const char *header, nsurl *url, nsurl *referer)
 
 	/* Get defragmented URL, as 'urlt' */
 	if (nsurl_defragment(url, &urlt) != NSERROR_OK)
-		return NULL;
+		return false;
 
 	scheme = nsurl_get_component(url, NSURL_SCHEME);
 	if (scheme == NULL) {
@@ -3818,6 +3856,20 @@ bool urldb_set_cookie(const char *header, nsurl *url, nsurl *referer)
 			 * instead of just looking for embedded dots.
 			 */
 
+#ifdef WITH_NSPSL
+			{
+				/* the same site: the part below the public
+				 * suffix is the same */
+				const char *hs = nspsl_getpublicsuffix(host_data);
+				const char *rs = nspsl_getpublicsuffix(rhost_data);
+				if (hs == NULL || rs == NULL ||
+				    strcasecmp(hs, rs) != 0) {
+					lwc_string_unref(rhost);
+					goto error;
+				}
+			}
+#endif
+
 			hptr = host_data + lwc_string_length(host) - 1;
 			rptr = rhost_data + lwc_string_length(rhost) - 1;
 
@@ -3853,10 +3905,8 @@ bool urldb_set_cookie(const char *header, nsurl *url, nsurl *referer)
 
 	do {
 		struct cookie_internal_data *c;
+#ifndef WITH_NSPSL
 		char *dot;
-		size_t len;
-#ifdef WITH_NSPSL
-		const char *suffix;
 #endif
 
 		c = urldb_parse_cookie(url, &cur);
@@ -3873,25 +3923,33 @@ bool urldb_set_cookie(const char *header, nsurl *url, nsurl *referer)
 			goto error;
 		}
 
-		/* 4.3.2:i Cookie path must be a prefix of URL path */
-		len = strlen(c->path);
-		if (len > lwc_string_length(path) ||
-		    strncmp(c->path, lwc_string_data(path),
-			    len) != 0) {
+		/* (RFC 6265: a page may set a cookie for any path) */
+
+		if (urldb_cookie_from_script && c->http_only) {
 			urldb_free_cookie(c);
 			goto error;
 		}
 
+		/* a Domain that is just this host, and that is an address or
+		 * may not have domain cookies: for this host only */
+		if (c->domain[0] == '.' &&
+		    strcasecmp(c->domain + 1, lwc_string_data(host)) == 0 &&
+		    (urldb__host_is_ip_address(lwc_string_data(host))
 #ifdef WITH_NSPSL
-		/* check domain is not a public suffix */
-		dot = c->domain;
-		if (*dot == '.') {
-			dot++;
+		     || nspsl_getpublicsuffix(c->domain + 1) == NULL
+#endif
+		     )) {
+			memmove(c->domain, c->domain + 1, strlen(c->domain));
+			c->domain_from_set = false;
 		}
-		suffix = nspsl_getpublicsuffix(dot);
-		if (suffix == NULL) {
+
+#ifdef WITH_NSPSL
+		/* a cookie for a whole domain: not a public suffix */
+		if (c->domain[0] == '.' &&
+		    nspsl_getpublicsuffix(c->domain + 1) == NULL) {
 			NSLOG(netsurf, INFO,
-			      "domain %s was a public suffix domain", dot);
+			      "domain %s was a public suffix domain",
+			      c->domain);
 			urldb_free_cookie(c);
 			goto error;
 		}
@@ -3998,6 +4056,17 @@ error:
 }
 
 
+/** RFC 6265 5.1.4: is a request path within a cookie's? */
+static bool urldb_cookie_path_match(const char *cookie, const char *path)
+{
+	size_t n = strlen(cookie);
+
+	return strncmp(cookie, path, n) == 0 &&
+		(path[n] == '\0' || path[n] == '/' ||
+		 (n > 0 && cookie[n - 1] == '/'));
+}
+
+
 /* exported interface documented in content/urldb.h */
 char *urldb_get_cookie(nsurl *url, bool include_http_only)
 {
@@ -4005,7 +4074,8 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 	const struct host_part *h;
 	lwc_string *path_lwc;
 	struct cookie_internal_data *c;
-	int count = 0, version = COOKIE_RFC2965;
+	int count = 0;
+	const int version = COOKIE_NETSCAPE;	/* ($Version is long obsolete) */
 	struct cookie_internal_data **matched_cookies;
 	int matched_cookies_size = 20;
 	int ret_alloc = 4096, ret_used = 1;
@@ -4068,7 +4138,7 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 		return NULL;
 	}
 	path = lwc_string_data(path_lwc);
-	lwc_string_unref(path_lwc);
+	lwc_string_unref(path_lwc);	/* (the url keeps it) */
 
 	now = time(NULL);
 
@@ -4087,7 +4157,7 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 					continue;
 
 				if (c->secure && lwc_string_isequal(
-					    q->scheme,
+					    scheme,
 					    corestring_lwc_https,
 					    &match) &&
 				    match == false)
@@ -4096,15 +4166,11 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 					continue;
 
 				if (c->http_only && !include_http_only)
-					/* Ignore HttpOnly */
 					continue;
 
 				matched_cookies[count++] = c;
 
 				GROW_MATCHED_COOKIES;
-
-				if (c->version < (unsigned int)version)
-					version = c->version;
 
 				c->last_used = now;
 
@@ -4127,7 +4193,7 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 					continue;
 
 				if (c->secure && lwc_string_isequal(
-					    q->scheme,
+					    scheme,
 					    corestring_lwc_https,
 					    &match) &&
 				    match == false)
@@ -4135,12 +4201,12 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 					 * => ignore */
 					continue;
 
+				if (c->http_only && !include_http_only)
+					continue;
+
 				matched_cookies[count++] = c;
 
 				GROW_MATCHED_COOKIES;
-
-				if (c->version < (unsigned int) version)
-					version = c->version;
 
 				c->last_used = now;
 
@@ -4167,11 +4233,11 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 				continue;
 
 			/* Ensure cookie path is a prefix of the resource */
-			if (strncmp(c->path, path, strlen(c->path)) != 0)
+			if (!urldb_cookie_path_match(c->path, path))
 				/* paths don't match => ignore */
 				continue;
 
-			if (c->secure && lwc_string_isequal(p->scheme,
+			if (c->secure && lwc_string_isequal(scheme,
 							    corestring_lwc_https,
 							    &match) &&
 			    match == false)
@@ -4179,12 +4245,12 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 				 * => ignore */
 				continue;
 
+			if (c->http_only && !include_http_only)
+				continue;
+
 			matched_cookies[count++] = c;
 
 			GROW_MATCHED_COOKIES;
-
-			if (c->version < (unsigned int) version)
-				version = c->version;
 
 			c->last_used = now;
 
@@ -4202,7 +4268,7 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 				continue;
 
 			/* Ensure cookie path is a prefix of the resource */
-			if (strncmp(c->path, path, strlen(c->path)) != 0)
+			if (!urldb_cookie_path_match(c->path, path))
 				/* paths don't match => ignore */
 				continue;
 
@@ -4213,12 +4279,12 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 				/* secure cookie for insecure host. ignore */
 				continue;
 
+			if (c->http_only && !include_http_only)
+				continue;
+
 			matched_cookies[count++] = c;
 
 			GROW_MATCHED_COOKIES;
-
-			if (c->version < (unsigned int)version)
-				version = c->version;
 
 			c->last_used = now;
 
@@ -4271,6 +4337,18 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 	return ret;
 
 #undef GROW_MATCHED_COOKIES
+}
+
+
+/* exported interface documented in content/urldb.h */
+bool urldb_set_cookie_from_script(const char *header, nsurl *url)
+{
+	bool ok;
+
+	urldb_cookie_from_script = true;
+	ok = urldb_set_cookie(header, url, NULL);
+	urldb_cookie_from_script = false;
+	return ok;
 }
 
 
@@ -4394,7 +4472,8 @@ void urldb_load_cookies(const char *filename)
 		c->value = strdup(value);
 		c->value_was_quoted = value_quoted;
 		c->comment = strdup(comment);
-		c->domain_from_set = domain_specified;
+		c->domain_from_set = domain_specified == 1;
+		c->legacy = domain[0] != '.' && domain_specified != 2;
 		c->domain = strdup(domain);
 		c->path_from_set = path_specified;
 		c->path = strdup(path);

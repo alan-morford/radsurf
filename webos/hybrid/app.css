@@ -91,14 +91,14 @@ body { background: #141416; }
 .netsurf-qr-box { text-align: center; padding: 0 0 8px 0; }
 .netsurf-qr { width: 240px; height: 240px; }
 .netsurf-qr-url { padding: 0 4px 14px 4px; text-align: center; font-size: 12px; color: #666; word-break: break-all; max-height: 48px; overflow: hidden; }
-/* the update offer: a dark panel like YouTube's (vitayt), RadSurf red */
-.rad-update { width: 620px; background: #212121 !important; border-radius: 24px; padding: 30px 36px 32px 36px;
+/* the update offer: a dark panel like YouTube's (vitayt) */
+.rad-update { width: 620px; background: #212121 !important; border-radius: 24px; padding: 24px 32px 24px 32px;
 	-webkit-border-image: none !important; border: none !important; color: #f1f1f1; -webkit-box-sizing: border-box; }
-.rad-update-title { font-size: 30px; font-weight: bold; color: #f1f1f1; }
-.rad-update-sub { font-size: 19px; color: #aaa; padding-top: 6px; }
-.rad-update-heading { font-size: 21px; font-weight: bold; color: #f1f1f1; padding-top: 22px; padding-bottom: 6px; }
+.rad-update-title { font-size: 26px; font-weight: bold; color: #f1f1f1; }
+.rad-update-sub { font-size: 17px; color: #aaa; padding-top: 6px; }
+.rad-update-heading { font-size: 21px; font-weight: bold; color: #f1f1f1; padding-top: 14px; padding-bottom: 6px; }
 .rad-update-notes { height: 214px; }
-.rad-update-notes-text { font-size: 19px; line-height: 23px; color: #f1f1f1; }
+.rad-update-notes-text { font-size: 17px; line-height: 21px; color: #f1f1f1; }
 .rad-note-h { font-weight: bold; padding-top: 4px; }
 .rad-note-li { padding-left: 1.1em; text-indent: -1.1em; }
 .rad-update-buttons { text-align: right; padding-top: 18px; }
@@ -106,7 +106,7 @@ body { background: #141416; }
 	margin: 0 0 0 16px; font-size: 21px; font-weight: bold; border: none !important; -webkit-border-image: none !important;
 	min-width: 0 !important; }
 .rad-btn-later { background: #3f3f3f !important; color: #f1f1f1 !important; }
-.rad-btn-update { background: #e60012 !important; color: #fff !important; padding: 0 34px; }
+.rad-btn-update { background: #1e6fd9 !important; color: #fff !important; padding: 0 34px; }
 .rad-btn.enyo-button-down { opacity: 0.8; }
 
 /* offers to save or fill in a login, under the address bar */
@@ -128,3 +128,32 @@ body { background: #141416; }
 .find-bar-count { color: #ccc; font-size: 16px; line-height: 54px; min-width: 84px; text-align: center; padding-right: 10px; }
 .find-bar { height: 54px; -webkit-box-shadow: none; }
 .find-bar .login-bar-button { margin-top: 8px; margin-bottom: 8px; }
+
+/* the saved passwords' list and PIN */
+.login-list-show { width: 96px; min-width: 96px !important; -webkit-box-sizing: border-box; }
+.pin-dots { text-align: center; font-size: 30px; letter-spacing: 14px; line-height: 40px; color: #222; }
+.pin-note { min-height: 20px; padding-bottom: 6px; }
+.pin-pad { width: 288px; margin: 0 auto 10px auto; }
+.pin-key { display: inline-block; width: 84px; height: 52px; line-height: 52px; margin: 6px; border-radius: 8px;
+	text-align: center; font-size: 24px; color: #fff; background: #555; }
+.pin-key:active { background: #1e6fd9; }
+.pin-none { visibility: hidden; }
+
+/* choosing files to upload */
+.pick-box { padding: 0 !important; border-width: 0 !important; -webkit-border-image: none !important; background: #f2f2f2;
+	border-radius: 10px; overflow: hidden; -webkit-box-shadow: 0 4px 18px rgba(0, 0, 0, 0.6); }
+.pick-box .enyo-popup-inner { padding: 0 !important; margin: 0 !important; }
+.pick-head, .pick-foot { background: #282828; min-height: 56px; }
+.pick-title { color: #fff; font-size: 19px; line-height: 56px; padding: 0 16px; }
+.pick-up { margin-left: 10px; }
+.pick-list { background: #f2f2f2; }
+.pick-item { padding: 6px 14px; min-height: 60px; -webkit-box-sizing: border-box; }
+.pick-icon { width: 48px; height: 48px; margin-right: 14px; background: #d4d4d4; border-radius: 4px; overflow: hidden; text-align: center; }
+.pick-folder { background: #1e6fd9; height: 34px; margin-top: 7px; margin-bottom: 7px; border-radius: 3px 10px 4px 4px; }
+.pick-thumb { width: 48px; height: 48px; }
+.pick-ext { font-size: 14px; line-height: 48px; color: #555; }
+.pick-name { font-size: 18px; color: #111; }
+.pick-info { color: #666; font-size: 15px; padding-left: 12px; min-width: 70px; text-align: right; }
+.pick-on { background: #cfe2fb; }
+.pick-on .pick-info { color: #1e6fd9; font-size: 24px; }
+.pick-empty { text-align: center; color: #888; padding-top: 60px; -webkit-box-sizing: border-box; }

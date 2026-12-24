@@ -1,0 +1,6 @@
+<!DOCTYPE html><title>frame in a hidden popup, shown later, contents swapped</title>
+<div id=p style="visibility:hidden;position:absolute;top:-10000px;left:0;width:100%;opacity:0;transition:visibility 0s linear .3s,opacity .3s linear"><div style="position:fixed;inset:0;opacity:.05;background:#fff"></div><div id=q style="position:absolute;top:0;left:0;border:1px solid #ccc;background:#fff;z-index:3"><iframe src="td-opacity-swap.html?late" width=300 height=300 style="border:0"></iframe></div></div>
+<p>Expected (5 s): a frame at 60,60 with an empty cell, a blue one and an orange one</p>
+<script>
+setTimeout(function () { var p = document.getElementById('p').style; p.visibility = 'visible'; p.top = '60px'; p.opacity = 1; document.getElementById('q').style.left = '60px'; }, 1000);
+</script>

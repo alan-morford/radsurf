@@ -20,6 +20,8 @@
 #ifndef _NETSURF_UTILS_USERAGENT_H_
 #define _NETSURF_UTILS_USERAGENT_H_
 
+#include <stdbool.h>
+
 /** Retrieve the core user agent for this release.
  *
  * The string returned can be relied upon to exist for the duration of
@@ -33,5 +35,32 @@ const char * user_agent_string(void);
  * is to be considered invalid.
  */
 void free_user_agent_string(void);
+
+#ifdef __webos__
+struct nsurl;
+
+/** A page is about to be fetched: it and what it loads are asked for with
+ * the agent its site is to be given. */
+void user_agent_page(struct nsurl *url);
+
+/** Whether a site is asked for its mobile pages: the preference, unless
+ * chosen otherwise for that site. */
+bool user_agent_site_mobile(struct nsurl *url);
+
+/** Ask a site for its mobile pages or not from now on.
+ * \param keep whether the choice is saved */
+void user_agent_site_set(struct nsurl *url, bool mobile, bool keep);
+
+/** Whether the user allowed adverts on a site ("Allow Ads"). */
+bool site_ads_allowed(struct nsurl *url);
+
+/** Whether adverts are allowed on the page being loaded or shown (what its
+ * frames load counts as the page's). */
+bool site_ads_page_allowed(void);
+
+/** Allow adverts on a site or not from now on.
+ * \param keep whether the choice is saved */
+void site_ads_set(struct nsurl *url, bool allow, bool keep);
+#endif
 
 #endif

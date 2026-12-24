@@ -1,0 +1,10 @@
+<!DOCTYPE html><title>min-width percentage in flex</title><style>body{margin:0}.o{width:400px;margin-bottom:6px;border:1px solid}.c{display:flex;flex-direction:column}.w{width:0;min-width:100%}.f{display:flex;gap:8px;padding:0 16px;box-sizing:border-box}.g{flex:1 1 0;min-width:0}</style>
+<div class="o c"><div class="w f" id=a><i>x</i><div class=g>Couldn't sign you in, try again</div></div></div>
+<div class="o c"><div class="w" id=b>Couldn't sign you in, try again</div></div>
+<div class="o"><div class="w f" id=c><i>x</i><div class=g>Couldn't sign you in, try again</div></div></div>
+<div class="o" style="display:flex"><div class="w" id=d>Couldn't sign you in, try again</div></div>
+<div class="o c"><div style="max-width:50%" id=e>Couldn't sign you in, try again</div></div>
+<div class="o c" style="align-items:flex-start"><div class="w" id=f>Couldn't sign you in</div></div>
+<div class="o" style="display:flex;flex-wrap:wrap"><div style="flex:1 1 100%">button</div><div class="w f" id=g><i>x</i><div class=g>Couldn't sign you in, try again</div></div></div>
+<div class="o" style="display:flex;flex-wrap:wrap;gap:12px"><div style="flex:1 1 40%">b</div><div style="flex:1 1 40%">b</div><div class="w f" id=h><i>x</i><div class=g>Couldn't sign you in, try again</div></div></div>
+<script>onload=function(){console.log('FMW '+'abcdefgh'.split('').map(function(i){var r=document.getElementById(i).getBoundingClientRect();return i+':'+Math.round(r.width)+'x'+Math.round(r.height)}).join(' '))}</script>

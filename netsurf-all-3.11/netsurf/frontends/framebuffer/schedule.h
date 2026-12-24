@@ -56,6 +56,9 @@ void schedule_ui_callback(void (*callback)(void *p));
  */
 void schedule_script_safe_callback(void (*callback)(void *p));
 
+/** Run the due callbacks to the listed functions (ended by NULL) only. */
+void schedule_run_only(void (*const fn[])(void *p));
+
 /** Run the due script-safe callbacks (from a script's interrupt check). */
 void schedule_run_script_safe(void);
 

@@ -34,6 +34,7 @@
 #endif
 
 #include "utils/errors.h"
+#include "utils/webos_busy.h"
 #include "utils/nsoption.h"
 #include "utils/corestrings.h"
 #include "utils/talloc.h"
@@ -543,6 +544,7 @@ box_construct_generate(dom_node *n,
 	if (box->type == BOX_FLEX || box->type == BOX_INLINE_FLEX) {
 		if (display == CSS_DISPLAY_INLINE ||
 		    display == CSS_DISPLAY_INLINE_BLOCK ||
+		    display == CSS_DISPLAY_INLINE_FLEX ||
 		    display == CSS_DISPLAY_LIST_ITEM)
 			display = CSS_DISPLAY_BLOCK;
 		if (display != CSS_DISPLAY_BLOCK && display != CSS_DISPLAY_TABLE)
@@ -559,6 +561,14 @@ box_construct_generate(dom_node *n,
 		box_add_child(box, gen);
 		return;
 	}
+
+	/* the other inline-level kinds: these never stand in a block without
+	 * an inline container */
+	if (display == CSS_DISPLAY_INLINE_FLEX)
+		display = CSS_DISPLAY_INLINE_BLOCK;
+	else if (display == CSS_DISPLAY_RUN_IN ||
+		 display == CSS_DISPLAY_TABLE_CAPTION)
+		display = CSS_DISPLAY_INLINE;
 
 	/* where the boxes go: an inline element's are its siblings in the
 	 * inline container; a block's are its children */
@@ -1418,6 +1428,23 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
 		return true;
 	}
 
+	/* white space alone between the parts of a table, or between the items
+	 * of a flex or grid container, makes no box, whatever its white-space
+	 * is (CSS 2.1 17.2.1, css-flexbox 4): a table in a <pre>, say */
+	if (props.containing_block->type == BOX_TABLE ||
+	    props.containing_block->type == BOX_TABLE_ROW_GROUP ||
+	    props.containing_block->type == BOX_TABLE_ROW ||
+	    (box__is_flex(props.containing_block) &&
+	     props.inline_container == NULL)) {
+		const char *t = dom_string_data(content);
+		size_t len = dom_string_byte_length(content);
+
+		if (strspn(t, " \t\r\n\f") == len) {
+			dom_string_unref(content);
+			return true;
+		}
+	}
+
 	if (css_computed_white_space(props.parent_style) ==
 			CSS_WHITE_SPACE_NORMAL ||
 			css_computed_white_space(props.parent_style) ==
@@ -1660,6 +1687,8 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
 #ifdef __webos__
 /** when set, convert_xml_to_box runs to completion without yielding */
 static bool box_construct_sync = false;
+
+void (*webos_busy_hook)(void);
 #endif
 
 static void convert_xml_to_box(struct box_construct_ctx *ctx)
@@ -1681,6 +1710,7 @@ static void convert_xml_to_box(struct box_construct_ctx *ctx)
 		convert_children = true;
 
 		assert(ctx->n != NULL);
+		WEBOS_BUSY();
 
 		if (box_construct_element(ctx, &convert_children) == false) {
 			ctx->cb(ctx->content, false);

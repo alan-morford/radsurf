@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.5.0 (alpha), 2026-12-24
+
+### New
+- **Sign-in popups:** "Continue with Google" and similar windows open over the page. Google and Gmail sign-in work.
+- **WebAssembly**, partly compiled to native code.
+- **Captchas** (hCaptcha, reCAPTCHA) can be completed.
+- **Allow Ads on This Site**, in the app menu.
+- **Instant Home page**, and a loading bar that shows real progress.
+- **PIN** for viewing saved passwords, and mobile site per site.
+
+### Websites
+- **Cookies** set by background requests are kept, so more logins stick.
+- **Menus and buttons:** menus that never opened now do; taps reach the right item, also in embedded frames.
+- **Touch dragging** inside pages (maps, sliders).
+- **Fixed headers** stay in place while scrolling.
+- **Embedded frames** are no longer reloaded when a page changes.
+
+### Fixes
+- Crash on every MDN page, a crash when leaving script-heavy pages such as NPR, and several others.
+- Downloads from archive.org's file lists.
+- Pages no longer jump back to the top or show unstyled while loading.
+- Heavy pages run scripts 15-18% faster.
+
+### Known issues
+- AP News and NPR can take over a minute or never finish loading; eBay sign-in fails; Box can lock up.
+- Script-heavy sites are slow: Gmail takes over a minute to open.
+
 ## 0.4.0 (alpha), 2026-12-23
 
 ### New

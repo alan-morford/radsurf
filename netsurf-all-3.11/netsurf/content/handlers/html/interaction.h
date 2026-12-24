@@ -122,4 +122,34 @@ void html_set_focus(html_content *html, html_focus_type focus_type,
 		int x, int y, int height, const struct rect *clip);
 
 
+/**
+ * The tap whose events are being dispatched: scripts see them as pointer
+ * and mouse events at this point of the page.
+ */
+extern struct html_tap_event {
+	bool on;
+	int x, y;
+} html_tap_event;
+
+/**
+ * Whether a tap passes through a box: visibility: hidden, or
+ * pointer-events: none.
+ */
+bool html_hit_skip(const struct box *b);
+
+/** The topmost box found so far at a point; all zero to begin with */
+struct html_hit {
+	struct box *last;
+};
+
+/**
+ * Whether a box at a point is painted over those found before it there.
+ *
+ * Boxes are offered in document order (box_at_point()).
+ *
+ * \param b    the next box at the point
+ * \param hit  what was found so far, updated if b is over it
+ */
+bool html_hit_over(struct box *b, struct html_hit *hit);
+
 #endif

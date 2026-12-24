@@ -1,0 +1,9 @@
+<!DOCTYPE html><body style="margin:0;background:#cde"><script>
+document.body.append(name);
+parent.postMessage({ load: name }, '*');
+addEventListener('message', function (e) {
+  if (e.data.go) { var s = parent.frames['a-x']; parent.postMessage({ say: [typeof s, typeof parent.frames[0], typeof parent.frames['zz'], parent.length].join(',') }, '*'); s.postMessage({ hi: name }, '*'); }
+  if (e.data.hi) { parent.postMessage({ say: name + '<' + e.data.hi }, '*'); if (e.source) e.source.postMessage({ back: name }, '*'); }
+  if (e.data.back) parent.postMessage({ say: name + '<<' + e.data.back }, '*');
+});
+</script>

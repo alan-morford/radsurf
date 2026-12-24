@@ -62,11 +62,15 @@
 #include "framebuffer/bitmap.h"
 #include "framebuffer/local_history.h"
 #include "framebuffer/webos.h"
+extern bool nsweb_popup_close(struct browser_window *bw);
+extern bool browser_window_owns_heap(struct browser_window *bw, void *heap);
 #include "desktop/searchweb.h"
 #include "desktop/global_history.h"
 #include "content/urldb.h"
 #include "content/handlers/css/css.h"
 #include "content/handlers/html/site_js.h"
+#include "utils/webos_busy.h"
+#include "utils/useragent.h"
 #include "content/handlers/html/webos_sel.h"
 #include "content/hlcache.h"
 #include "content/textsearch.h"
@@ -169,6 +173,30 @@ fb_queue_redraw(struct fbtk_widget_s *widget, int x0, int y0, int x1, int y1)
 	}
 }
 
+#ifdef __webos__
+#define SCROLL_REST_MS 110
+extern void html_webos_scrolled(struct hlcache_handle *h, int x, int y, int w,
+		int ht);
+
+/* the page has not moved for a moment: its fixed parts follow and it is told */
+static void webos_scroll_rest(void *p)
+{
+	struct gui_window *gw = p;
+	struct browser_widget_s *bwidget = fbtk_get_userpw(gw->browser);
+	float sc = browser_window_get_scale(gw->bw);
+
+	if (bwidget->pan_required) {
+		framebuffer_schedule(SCROLL_REST_MS, webos_scroll_rest, gw);
+		return;
+	}
+	if (browser_window_get_content(gw->bw) != NULL && sc > 0)
+		html_webos_scrolled(browser_window_get_content(gw->bw),
+				bwidget->scrollx / sc, bwidget->scrolly / sc,
+				fbtk_get_width(gw->browser) / sc,
+				fbtk_get_height(gw->browser) / sc);
+}
+#endif
+
 /* queue a window scroll */
 static void
 widget_scroll_y(struct gui_window *gw, int y, bool abs)
@@ -204,6 +232,9 @@ widget_scroll_y(struct gui_window *gw, int y, bool abs)
 	bwidget->pan_required = true;
 
 	fbtk_request_redraw(gw->browser);
+#ifdef __webos__
+	framebuffer_schedule(SCROLL_REST_MS, webos_scroll_rest, gw);
+#endif
 
 	fbtk_set_scroll_position(gw->vscroll, bwidget->scrolly + bwidget->pany);
 }
@@ -242,6 +273,9 @@ widget_scroll_x(struct gui_window *gw, int x, bool abs)
 	bwidget->pan_required = true;
 
 	fbtk_request_redraw(gw->browser);
+#ifdef __webos__
+	framebuffer_schedule(SCROLL_REST_MS, webos_scroll_rest, gw);
+#endif
 
 	fbtk_set_scroll_position(gw->hscroll, bwidget->scrollx + bwidget->panx);
 }
@@ -660,6 +694,161 @@ static void sbi_poke(struct gui_window *gw)
 	}
 }
 
+/*
+ * Tap highlight: what is under the finger (a link, a button) is shaded from
+ * just after it is touched until shortly after the tap was dealt with, so a
+ * tap is seen to land even while the page is busy.  As with the scroll
+ * indicators the pixels beneath are kept and put back.
+ */
+#define TAPHL_DELAY 70		/* ms down before it shows: not for scrolls */
+#define TAPHL_HOLD 180		/* ms it stays after the tap */
+
+static struct {
+	struct gui_window *gw;
+	struct rect page;	/* where, in page pixels */
+	bool on;		/* wanted */
+	bool drawn;
+	nsfb_bbox_t r;		/* on screen, absolute */
+	uint32_t *under;
+	int cap;
+} taphl;
+
+static void taphl_restore(void)
+{
+	nsfb_t *nsfb;
+	uint8_t *fb;
+	int ll, y, w;
+	bool bars = sbi.n != 0;
+
+	if (!taphl.drawn || taphl.gw == NULL)
+		return;
+	if (bars)
+		sbi_restore();
+	taphl.drawn = false;
+	nsfb = fbtk_get_nsfb(taphl.gw->browser);
+	if (sbi_buffer(nsfb, &fb, &ll)) {
+		w = taphl.r.x1 - taphl.r.x0;
+		nsfb_claim(nsfb, &taphl.r);
+		for (y = taphl.r.y0; y < taphl.r.y1; y++)
+			memcpy((uint32_t *)(fb + y * ll) + taphl.r.x0,
+			       taphl.under + (y - taphl.r.y0) * w, w * 4);
+		nsfb_update(nsfb, &taphl.r);
+	}
+	if (bars)
+		sbi_draw();
+}
+
+static void taphl_draw(void)
+{
+	struct gui_window *gw = taphl.gw;
+	struct browser_widget_s *bw;
+	nsfb_t *nsfb;
+	uint8_t *fb;
+	int ll, x, y, w, h, ax, ay, vw, vh, k;
+	unsigned long sum = 0;
+	nsfb_bbox_t r;
+	bool bars = sbi.n != 0, dark;
+
+	if (gw == NULL || !taphl.on || taphl.drawn || gw != window_list)
+		return;
+	bw = fbtk_get_userpw(gw->browser);
+	nsfb = fbtk_get_nsfb(gw->browser);
+	if (bw == NULL || !sbi_buffer(nsfb, &fb, &ll))
+		return;
+	ax = fbtk_get_absx(gw->browser);
+	ay = fbtk_get_absy(gw->browser);
+	vw = fbtk_get_width(gw->browser);
+	vh = fbtk_get_height(gw->browser);
+	r.x0 = ax + max(0, taphl.page.x0 - bw->scrollx);
+	r.y0 = ay + max(0, taphl.page.y0 - bw->scrolly);
+	r.x1 = ax + min(vw, taphl.page.x1 - bw->scrollx);
+	r.y1 = ay + min(vh, taphl.page.y1 - bw->scrolly);
+	w = r.x1 - r.x0;
+	h = r.y1 - r.y0;
+	/* (most of the page is no button) */
+	if (w <= 0 || h <= 0 || (long) w * h > (long) vw * vh * 2 / 5)
+		return;
+	if (taphl.cap < w * h) {
+		uint32_t *n = realloc(taphl.under, w * h * 4);
+		if (n == NULL)
+			return;
+		taphl.under = n;
+		taphl.cap = w * h;
+	}
+	if (bars)
+		sbi_restore();
+	nsfb_claim(nsfb, &r);
+	for (y = 0; y < h; y++) {
+		uint32_t *row = (uint32_t *)(fb + (r.y0 + y) * ll) + r.x0;
+		memcpy(taphl.under + y * w, row, w * 4);
+		for (x = 0; x < w; x += 4)
+			sum += (row[x] >> 8) & 0xff;	/* (green) */
+	}
+	/* darker on a light page, lighter on a dark one */
+	dark = sum / (h * ((w + 3) / 4)) < 100;
+	for (y = 0; y < h; y++) {
+		uint32_t *row = (uint32_t *)(fb + (r.y0 + y) * ll) + r.x0;
+		int cy = min(y, h - 1 - y), in = cy < 4 ? 4 - cy : 0;
+		if (in > w / 2)
+			in = 0;
+		for (x = in > 1 ? in - 1 : 0; x < w - (in > 1 ? in - 1 : 0);
+				x++) {
+			uint32_t p = row[x];
+			for (k = 0; k < 24; k += 8) {
+				int c = (p >> k) & 0xff;
+				c = dark ? c + (255 - c) * 5 / 16 : c * 12 / 16;
+				p = (p & ~(0xffu << k)) | ((uint32_t) c << k);
+			}
+			row[x] = p;
+		}
+	}
+	nsfb_update(nsfb, &r);
+	taphl.r = r;
+	taphl.drawn = true;
+	if (bars)
+		sbi_draw();
+}
+
+/* draw it and put it on the screen now: the tap that follows may keep the
+ * page busy for seconds */
+static void taphl_show(void *p)
+{
+	extern void nsfb_webos_flush(nsfb_t *nsfb);
+	(void) p;
+	taphl_draw();
+	if (taphl.drawn)
+		nsfb_webos_flush(fbtk_get_nsfb(taphl.gw->browser));
+}
+
+static void taphl_off(void *p)
+{
+	(void) p;
+	framebuffer_schedule(-1, taphl_show, NULL);
+	taphl_restore();
+	taphl.on = false;
+}
+
+/* a finger came down at (x, y) of the page */
+static void taphl_down(struct gui_window *gw, int x, int y)
+{
+	framebuffer_schedule(-1, taphl_off, NULL);
+	taphl_off(NULL);
+	taphl.gw = gw;
+	taphl.on = browser_window_webos_tap_rect(gw->bw, x, y, &taphl.page);
+	if (taphl.on)
+		framebuffer_schedule(TAPHL_DELAY, taphl_show, NULL);
+}
+
+/* the finger was lifted: a tap */
+static void taphl_tap(void)
+{
+	if (!taphl.on)
+		return;
+	framebuffer_schedule(-1, taphl_show, NULL);
+	taphl_show(NULL);
+	framebuffer_schedule(TAPHL_HOLD, taphl_off, NULL);
+}
+
 /* off at once (a pinch, a new page, the window going) */
 static void sbi_hide(void)
 {
@@ -928,6 +1117,8 @@ fb_browser_window_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		sbi_restore();
 	if (selh.n != 0 && selh.gw == gw)
 		selh_restore();
+	if (taphl.drawn && taphl.gw == gw)
+		taphl_restore();
 #endif
 
 	if (bwidget->pan_required) {
@@ -944,6 +1135,8 @@ fb_browser_window_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		fb_redraw(widget, bwidget, gw->bw);
 	}
 #ifdef __webos__
+	if (taphl.gw == gw && taphl.on)
+		taphl_draw();
 	if (selh.gw == gw && selh.on)
 		selh_draw();
 	if (sbi.gw == gw && sbi.alpha > 0)
@@ -1260,20 +1453,39 @@ static int fb_url_enter(void *pw, char *text);
 
 /* exported interface documented in webos.h */
 /* exported interface documented in webos.h */
+bool webos_gui_url_focused(void)
+{
+	return window_list != NULL && window_list->url != NULL &&
+		fbtk_get_focus(fbtk) == window_list->url;
+}
+
+/*
+ * A window a page opened (window.open) lies over that page's, which stays as
+ * it is underneath: the first of window_list is the one on screen.
+ */
+
+/** Going back at the start of an opened window closes it */
+static bool webos_back_available(struct gui_window *gw)
+{
+	return gw->next != NULL || browser_window_back_available(gw->bw);
+}
+
+/* exported interface documented in webos.h */
 bool webos_gui_toolbar_nav_hit(int x, int y)
 {
-	struct fbtk_widget_s *w[4];
+	struct fbtk_widget_s *w[5];
 	int i;
 	if (window_list == NULL)
 		return false;
 	/* back/forward only when they would do something */
-	w[0] = browser_window_back_available(window_list->bw) ?
+	w[0] = webos_back_available(window_list) ?
 			window_list->back : NULL;
 	w[1] = browser_window_forward_available(window_list->bw) ?
 			window_list->forward : NULL;
 	w[2] = window_list->stop;
 	w[3] = window_list->reload;
-	for (i = 0; i < 4; i++) {
+	w[4] = window_list->home;
+	for (i = 0; i < 5; i++) {
 		int ax, ay;
 		if (w[i] == NULL)
 			continue;
@@ -1327,6 +1539,15 @@ void webos_gui_login_fill(const char *origin, const char *user,
 	if (h != NULL)
 		html_login_fill(hlcache_handle_get_content(h), origin, user,
 				pass);
+}
+
+/* exported interface documented in webos.h */
+void webos_gui_drop_covered(void)
+{
+	if (window_list != NULL && window_list->next != NULL) {
+		fprintf(stderr, "memory: closing the page underneath\n");
+		browser_window_destroy(window_list->next->bw);
+	}
 }
 
 /* exported interface documented in webos.h */
@@ -1436,6 +1657,48 @@ void webos_gui_reload_start(void)
 		browser_window_reload(window_list->bw, true);
 }
 
+static uint64_t webos_load_start;	/* when the last page load began */
+
+/* exported interface documented in webos.h */
+bool webos_gui_wants_start(void)
+{
+	nsurl *u = window_list != NULL ?
+		browser_window_loading_url(window_list->bw) : NULL;
+
+	return u != NULL && webos_is_start_page(nsurl_access(u));
+}
+
+/* exported interface documented in webos.h */
+bool webos_gui_start_loading(void)
+{
+	uint64_t now;
+	nsurl *u;
+
+	if (window_list == NULL || window_list->throbber_index < 0)
+		return false;
+	u = browser_window_loading_url(window_list->bw);
+	if (u == NULL)
+		u = browser_window_access_url(window_list->bw);
+	if (u == NULL || !webos_is_start_page(nsurl_access(u)))
+		return false;
+	nsu_getmonotonic_ms(&now);
+	return now - webos_load_start < 2000;
+}
+
+/* exported interface documented in webos.h */
+int webos_gui_page_width(void)
+{
+	return window_list != NULL && window_list->browser != NULL ?
+		fbtk_get_width(window_list->browser) : 1024;
+}
+
+/* the Home page is made for one width */
+static void webos_start_turned(void *p)
+{
+	(void) p;
+	webos_gui_reload_start();
+}
+
 /* tell the app which site is showing and whether its scripts run, for the
  * "JavaScript on this site" menu item */
 static void webos_site_state(nsurl *url)
@@ -1448,9 +1711,11 @@ static void webos_site_state(nsurl *url)
 	for (i = 0; k != NULL && k[i] != 0; i++)
 		if (k[i] == '"' || k[i] == '\\' || (unsigned char)k[i] < 0x20)
 			k = NULL;
-	snprintf(json, sizeof json, "{\"site\":\"%s\",\"js\":%s,\"reader\":%s}",
+	snprintf(json, sizeof json, "{\"site\":\"%s\",\"js\":%s,\"mobile\":%s,\"ads\":%s,\"reader\":%s}",
 		 k != NULL ? k : "",
 		 k != NULL && site_js_effective(k) ? "true" : "false",
+		 user_agent_site_mobile(url) ? "true" : "false",
+		 site_ads_allowed(url) ? "true" : "false",
 		 webos_reader_is_page(url) ? "true" : "false");
 	webos_js_call("siteState", json);
 	free(key);
@@ -1460,6 +1725,28 @@ void webos_gui_site_refresh(void)
 {
 	if (window_list != NULL)
 		webos_site_state(browser_window_access_url(window_list->bw));
+}
+
+void webos_gui_toggle_site_mobile(void)
+{
+	nsurl *url;
+	if (window_list == NULL)
+		return;
+	url = browser_window_access_url(window_list->bw);
+	user_agent_site_set(url, !user_agent_site_mobile(url), !webos_private);
+	webos_site_state(url);
+	browser_window_reload(window_list->bw, true);
+}
+
+void webos_gui_toggle_site_ads(void)
+{
+	nsurl *url;
+	if (window_list == NULL)
+		return;
+	url = browser_window_access_url(window_list->bw);
+	site_ads_set(url, !site_ads_allowed(url), !webos_private);
+	webos_site_state(url);
+	browser_window_reload(window_list->bw, true);
 }
 
 void webos_gui_toggle_site_js(void)
@@ -1515,7 +1802,9 @@ static void gui_quit(void)
 
 static struct {
 	enum { TOUCH_NONE, TOUCH_DOWN, TOUCH_PAN, TOUCH_LEGACY,
-	       TOUCH_PINCH, TOUCH_HELD, TOUCH_HANDLE } state;
+	       TOUCH_PINCH, TOUCH_HELD, TOUCH_HANDLE,
+	       TOUCH_PAGE /* the page's scripts have it */ } state;
+	bool page_may;         /* scripts there want to know of a drag */
 	struct gui_window *gw;
 	fbtk_widget_t *widget;
 	int sx, sy;            /* press position, widget relative */
@@ -1665,16 +1954,39 @@ static bool card_menu_open;
 static bool in_script_input = false;
 
 /* whether the next queued event can be handled while a script is paused:
- * only a finger scrolling the page (down on the page, moves, a lift that
- * ends a scroll).  A tap, keys, a second finger or anything aimed at the
- * toolbar wait for the script to finish, as they may call into the page. */
-static bool script_input_safe(void)
+ * a finger scrolling the page (down on the page, moves, a lift that ends a
+ * scroll), and the address bar, which has nothing to do with the page: taps
+ * in it and typing, up to Enter.  A tap on the page, keys for it, a second
+ * finger or the toolbar's buttons wait for the script to finish, as they may
+ * call into the page.
+ * \param page false: not the page's, only the address bar's */
+static bool script_input_safe(bool page)
 {
+	static bool url_down = false;
 	int x = 0, y = 0;
+	enum webos_input_kind k = webos_peek_input(&x, &y);
 
-	switch (webos_peek_input(&x, &y)) {
+	if (k == WEBOS_INPUT_KEY)
+		return x != NSFB_KEY_RETURN && x != NSFB_KEY_ESCAPE &&
+			x != NSFB_KEY_TAB && webos_gui_url_focused();
+	if (k == WEBOS_INPUT_DOWN) {
+		url_down = touch.state == TOUCH_NONE && !selh.on &&
+			window_list != NULL && window_list->url != NULL &&
+			fbtk_get_widget_at(fbtk, x, y) == window_list->url;
+		if (url_down)
+			return true;
+	} else if (url_down && k == WEBOS_INPUT_MOVE) {
+		return true;
+	} else if (url_down && k == WEBOS_INPUT_UP) {
+		url_down = false;
+		return true;
+	}
+	if (!page)
+		return false;
+	switch (k) {
 	case WEBOS_INPUT_MOVE:
-		return touch.state == TOUCH_PAN || touch.state == TOUCH_DOWN;
+		return touch.state == TOUCH_PAN ||
+			(touch.state == TOUCH_DOWN && !touch.page_may);
 	case WEBOS_INPUT_DOWN:
 		return touch.state == TOUCH_NONE && !card_menu_open &&
 			window_list != NULL &&
@@ -1716,7 +2028,7 @@ static void webos_script_input(void)
 	in_script_input = true;
 	/* one event at a time: fbtk_event would read on past a move into
 	 * whatever comes next */
-	while (n < 32 && script_input_safe() &&
+	while (n < 32 && script_input_safe(true) &&
 	       nsfb_event(fbtk_get_nsfb(fbtk), &event, 0)) {
 		n++;
 		switch (event.type) {
@@ -1728,6 +2040,8 @@ static void webos_script_input(void)
 		case NSFB_EVENT_KEY_UP:
 			if (event.value.keycode == NSFB_KEY_MOUSE_1)
 				fbtk_click(fbtk, &event);
+			else
+				fbtk_input(fbtk, &event);
 			break;
 		default:
 			break;
@@ -1756,10 +2070,69 @@ static void webos_script_input(void)
 	busy = false;
 }
 
+static void uh_update(void *p);
+
+/* address bar work that is due, and nothing of the page's */
+static void schedule_run_url_safe(void)
+{
+	static void (*const fn[])(void *) = {
+		uh_update, webos_keyboard_apply, NULL
+	};
+	schedule_run_only(fn);
+}
+
+/**
+ * As webos_script_input, for the engine's own long jobs (making and laying
+ * out the boxes of a page): the boxes are incomplete meanwhile, so only the
+ * address bar is served and only the toolbar is drawn.
+ */
+static void webos_layout_input(void)
+{
+	static bool busy = false;
+	static uint64_t last;
+	nsfb_event_t event;
+	uint64_t now;
+	int n = 0;
+
+	if (busy || in_script_input || !in_schedule_run || webos_pinching ||
+	    window_list == NULL || window_list->toolbar == NULL)
+		return;
+	nsu_getmonotonic_ms(&now);
+	if (now - last < 30)
+		return;
+	last = now;
+	if (!script_input_safe(false) && !webos_gui_url_focused())
+		return;
+
+	busy = true;
+	in_script_input = true;
+	while (n < 32 && script_input_safe(false) &&
+	       nsfb_event(fbtk_get_nsfb(fbtk), &event, 0)) {
+		n++;
+		if (event.type == NSFB_EVENT_MOVE_ABSOLUTE)
+			fbtk_warp_pointer(fbtk, event.value.vector.x,
+					  event.value.vector.y, false);
+		else if (event.type == NSFB_EVENT_KEY_DOWN ||
+			 event.type == NSFB_EVENT_KEY_UP) {
+			if (event.value.keycode == NSFB_KEY_MOUSE_1)
+				fbtk_click(fbtk, &event);
+			else
+				fbtk_input(fbtk, &event);
+		}
+	}
+	schedule_run_url_safe();
+	if (n > 0) {
+		extern void nsfb_webos_flush(nsfb_t *nsfb);
+		fbtk_redraw_part(window_list->toolbar);
+		nsfb_webos_flush(fbtk_get_nsfb(fbtk));
+	}
+	in_script_input = false;
+	busy = false;
+}
+
 static void touch_longpress(void *p);
 static void webos_progress_tick(void *pw);
 static void webos_progress_hide(void *pw);
-static void webos_progress_cap(void *pw);
 static void touch_hold_init(void)
 {
 	schedule_set_hold(touch_hold_page);
@@ -1767,13 +2140,19 @@ static void touch_hold_init(void)
 	schedule_ui_callback(touch_longpress);
 	schedule_ui_callback(sbi_fade);
 	schedule_ui_callback(sbi_start_fade);
+	schedule_ui_callback(taphl_show);
+	schedule_ui_callback(taphl_off);
 	schedule_ui_callback(webos_progress_tick);
 	schedule_ui_callback(webos_progress_hide);
-	schedule_ui_callback(webos_progress_cap);
 
 	schedule_script_safe_callback(touch_kinetic_step);
 	schedule_script_safe_callback(sbi_fade);
 	schedule_script_safe_callback(sbi_start_fade);
+	schedule_script_safe_callback(taphl_show);
+	schedule_script_safe_callback(taphl_off);
+	schedule_script_safe_callback(uh_update);
+	schedule_script_safe_callback(webos_keyboard_apply);
+	webos_busy_hook = webos_layout_input;
 	{
 		extern void (*duk_qjs_interrupt_hook)(void);
 		duk_qjs_interrupt_hook = webos_script_input;
@@ -2375,9 +2754,20 @@ static void touch_longpress(void *p)
 	if (touch.state != TOUCH_DOWN || gw == NULL)
 		return;
 
+	taphl_off(NULL);
 	bwidget = fbtk_get_userpw(touch.widget);
 	x = touch.sx + bwidget->scrollx;
 	y = touch.sy + bwidget->scrolly;
+	if (touch.page_may) {
+		/* something to drag, held before it is moved */
+		webos_note_activation();
+		if (browser_window_webos_touch(gw->bw, 0, x, y, x, y) == 1) {
+			touch.state = TOUCH_PAGE;
+			return;
+		}
+		browser_window_webos_touch(gw->bw, 3, x, y, x, y);
+		touch.page_may = false;
+	}
 	touch.state = TOUCH_LEGACY;
 
 	selmenu_hide();
@@ -2473,6 +2863,7 @@ static void webos_set_scroll(struct gui_window *gw, int x, int y)
 	fbtk_set_scroll_position(gw->hscroll, x);
 	fbtk_set_scroll_position(gw->vscroll, y);
 	fbtk_request_redraw(gw->browser);
+	framebuffer_schedule(SCROLL_REST_MS, webos_scroll_rest, gw);
 }
 
 static void pinch_render(void)
@@ -2545,6 +2936,7 @@ static void pinch_start(int f2x, int f2y)
 	framebuffer_schedule(-1, touch_longpress, NULL);
 	touch_stop_kinetic();
 	sbi_hide();
+	taphl_off(NULL);
 	touch.state = TOUCH_PINCH;
 
 	pinch.gw = gw;
@@ -2728,6 +3120,9 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 				touch.grabbed = fbtk_tgrab_pointer(widget);
 			framebuffer_schedule(TOUCH_LONGPRESS,
 					     touch_longpress, NULL);
+			taphl_down(gw, x, y);
+			touch.page_may = browser_window_webos_touch(gw->bw,
+					-1, x, y, x, y) != 0;
 			return 1;
 		}
 
@@ -2746,6 +3141,7 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 			webos_note_activation();
 			touch_release_grab();
 			touch.state = TOUCH_NONE;
+			taphl_tap();
 			browser_window_mouse_track(gw->bw, 0, x, y);
 			browser_window_mouse_click(gw->bw,
 					BROWSER_MOUSE_PRESS_1, x, y);
@@ -2797,6 +3193,13 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 				fbtk_request_redraw(gw->browser);
 				selh_menu(gw);
 			}
+			return 1;
+
+		case TOUCH_PAGE:
+			touch_release_grab();
+			touch.state = TOUCH_NONE;
+			webos_note_activation();
+			browser_window_webos_touch(gw->bw, 2, x, y, x, y);
 			return 1;
 
 		case TOUCH_HELD:
@@ -2986,7 +3389,24 @@ fb_browser_window_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	    (abs(cbi->x - touch.sx) > TOUCH_SLOP ||
 	     abs(cbi->y - touch.sy) > TOUCH_SLOP)) {
 		framebuffer_schedule(-1, touch_longpress, NULL);
+		taphl_off(NULL);
 		touch.state = TOUCH_PAN;
+		if (touch.page_may && !in_script_input) {
+			int fx = touch.sx + bwidget->scrollx;
+			int fy = touch.sy + bwidget->scrolly;
+			if (browser_window_webos_touch(gw->bw, 0, x, y,
+					fx, fy) == 1)
+				touch.state = TOUCH_PAGE;
+			else
+				browser_window_webos_touch(gw->bw, 3, x, y,
+						fx, fy);
+			return 0;
+		}
+	}
+	if (touch.state == TOUCH_PAGE) {
+		if (!in_script_input)
+			browser_window_webos_touch(gw->bw, 1, x, y, x, y);
+		return 0;
 	}
 	if (touch.state == TOUCH_PAN) {
 		uint64_t now;
@@ -3275,7 +3695,11 @@ fb_update_back_forward(struct gui_window *gw)
 	struct browser_window *bw = gw->bw;
 
 	fbtk_set_bitmap(gw->back,
+#ifdef __webos__
+			webos_back_available(gw) ?
+#else
 			(browser_window_back_available(bw)) ?
+#endif
 			&left_arrow : &left_arrow_g);
 	fbtk_set_bitmap(gw->forward,
 			(browser_window_forward_available(bw)) ?
@@ -3296,6 +3720,12 @@ fb_leftarrow_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		;
 	else if (browser_window_back_available(bw))
 		browser_window_history_back(bw, false);
+#ifdef __webos__
+	else if (gw->next != NULL) {
+		nsweb_popup_close(bw);
+		return 1;
+	}
+#endif
 
 	fb_update_back_forward(gw);
 
@@ -3330,7 +3760,10 @@ fb_home_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 	if (cbi->event->type != NSFB_EVENT_KEY_UP)
 		return 0;
-	webos_write_top_sites();
+	/* (from an opened window: that one is done with) */
+	if (window_list != NULL && window_list->next != NULL)
+		nsweb_popup_close(window_list->bw);
+	else
 	webos_gui_navigate(home[0] != '\0' ? home : webos_start_url());
 	return 1;
 }
@@ -3348,6 +3781,10 @@ fb_reload_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	return 1;
 }
 
+#ifdef __webos__
+static void webos_progress_finish(struct gui_window *g);
+#endif
+
 /* stop icon click routine */
 static int
 fb_stop_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
@@ -3358,6 +3795,10 @@ fb_stop_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		return 0;
 
 	browser_window_stop(bw);
+#ifdef __webos__
+	if (window_list != NULL && window_list->bw == bw)
+		webos_progress_finish(window_list);
+#endif
 	return 0;
 }
 
@@ -3778,6 +4219,12 @@ fb_url_enter(void *pw, char *text)
 		browser_window_navigate(bw, url, NULL, BW_NAVIGATE_HISTORY,
 				NULL, NULL, NULL);
 		nsurl_unref(url);
+#ifdef __webos__
+		/* the address is done with: the page has the keys now */
+		if (webos_gui_url_focused())
+			fbtk_set_focus(window_list->browser);
+		webos_keyboard_dismiss();
+#endif
 	}
 
 	return 0;
@@ -4265,7 +4712,10 @@ static int webos_url_strip(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	uh_close_list();
 	if (gw == NULL || gw->bw == NULL)
 		return r;
-	u = browser_window_access_url(gw->bw);
+	/* (the page on its way, if one is) */
+	u = browser_window_loading_url(gw->bw);
+	if (u == NULL)
+		u = browser_window_access_url(gw->bw);
 	if (u == NULL)
 		return r;
 	fbtk_set_text(gw->url, webos_is_start_page(nsurl_access(u)) ?
@@ -4273,9 +4723,6 @@ static int webos_url_strip(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	webos_update_lock(gw, nsurl_access(u));
 	return r;
 }
-
-/* the share, new card and bookmarks buttons, moved when the card turns */
-static fbtk_widget_t *webos_right_buttons[3];
 
 /**
  * Create the webOS style action bar, as the stock browser's:
@@ -4303,7 +4750,7 @@ create_webos_toolbar(struct gui_window *gw)
 	gw->forward = fbtk_create_button(toolbar, 8 + left_arrow.width, 0,
 			right_arrow.width, bh, FBTK_CHROME_BG,
 			&right_arrow, fb_rightarrow_click, gw);
-	(void) fbtk_create_button(toolbar,
+	gw->home = fbtk_create_button(toolbar,
 			8 + left_arrow.width + right_arrow.width, 0,
 			home_image.width, bh, FBTK_CHROME_BG,
 			&home_image, fb_home_click, gw);
@@ -4315,7 +4762,7 @@ create_webos_toolbar(struct gui_window *gw)
 			&share_image, &newcard_image, &bookmarks_image};
 		int i, x = width - WEBOS_CHROME_BUTTONS_X;
 		for (i = 0; i < 3; i++, x += WEBOS_CHROME_BUTTON_W) {
-			webos_right_buttons[i] = fbtk_create_button(toolbar, x, 0,
+			gw->right[i] = fbtk_create_button(toolbar, x, 0,
 				WEBOS_CHROME_BUTTON_W, bh, FBTK_CHROME_BG,
 				icons[i], webos_chrome_button_click,
 				(void *)names[i]);
@@ -4370,8 +4817,8 @@ static void webos_relayout_window(struct gui_window *gw, int width, int height)
 	if (gw->toolbar != NULL) {
 		fbtk_set_pos_and_size(gw->toolbar, 0, 0, width, bh);
 		for (i = 0; i < 3; i++)
-			if (webos_right_buttons[i] != NULL)
-				fbtk_set_pos_and_size(webos_right_buttons[i],
+			if (gw->right[i] != NULL)
+				fbtk_set_pos_and_size(gw->right[i],
 					width - WEBOS_CHROME_BUTTONS_X +
 					i * WEBOS_CHROME_BUTTON_W, 0,
 					WEBOS_CHROME_BUTTON_W, bh);
@@ -4391,6 +4838,9 @@ static void webos_relayout_window(struct gui_window *gw, int width, int height)
 	}
 	if (gw->browser != NULL) {
 		sbi_hide();
+	taphl_off(NULL);
+		if (fbtk_get_width(gw->browser) != width)
+			framebuffer_schedule(100, webos_start_turned, NULL);
 		fbtk_set_pos_and_size(gw->browser, 0, bh, width, height - bh);
 		browser_window_schedule_reformat(gw->bw);
 	}
@@ -4644,6 +5094,82 @@ static void gui_window_remove_from_window_list(struct gui_window *gw)
 }
 
 
+#ifdef __webos__
+/** see dukky_heap_covered in dukky.c */
+static bool webos_heap_covered(void *heap)
+{
+	return window_list != NULL && window_list->next != NULL &&
+		window_list->throbber_index >= 0 &&
+		!browser_window_owns_heap(window_list->bw, heap);
+}
+
+/** What is going on in a window (touch, menus, handles) ends */
+static void webos_window_let_go(struct gui_window *gw)
+{
+	touch_stop_kinetic();
+	touch.state = TOUCH_NONE;
+	touch.grabbed = false;
+	if (touch.gw == gw) {
+		touch.gw = NULL;
+		touch.widget = NULL;
+	}
+	sbi_hide();
+	taphl_off(NULL);
+	if (sbi.gw == gw)
+		sbi.gw = NULL;
+	if (taphl.gw == gw)
+		taphl.gw = NULL;
+	if (selh.gw == gw) {
+		selh.on = false;
+		selh.n = 0;
+		selh.gw = NULL;
+	}
+	if (selmenu.gw == gw)
+		selmenu_hide();
+	if (pinch.gw == gw) {
+		pinch.scroll_pending = false;
+		pinch.gw = NULL;
+	}
+	if (url_lp_gw == gw)
+		url_lp_gw = NULL;
+	uh_close_list();
+	if (uh_gw == gw)
+		uh_gw = NULL;
+	if (webos_find_open) {
+		webos_find_open = false;
+		webos_js_call("findResult", "{\"gone\":1}");
+	}
+}
+
+/** The window under the one on screen went: no going back to it */
+static void webos_back_update(void *p)
+{
+	(void) p;
+	if (window_list != NULL)
+		fb_update_back_forward(window_list);
+}
+
+/** The window under a closed one is on screen again */
+static void webos_window_show(struct gui_window *gw)
+{
+	nsurl *u = browser_window_access_url(gw->bw);
+
+	webos_keyboard_dismiss();
+	fbtk_set_mapping(gw->window, true);
+	fbtk_set_focus(gw->browser);
+	fb_queue_redraw(gw->browser, 0, 0, fbtk_get_width(gw->browser),
+			fbtk_get_height(gw->browser));
+	webos_chrome_set_progress(!gw->progress_capped ? gw->progress : -1);
+	if (!gw->progress_capped)
+		framebuffer_schedule(66, webos_progress_tick, gw);
+	if (u != NULL) {
+		webos_update_lock(gw, nsurl_access(u));
+		webos_site_state(u);
+	}
+	fb_update_back_forward(gw);
+}
+#endif
+
 static struct gui_window *
 gui_window_create(struct browser_window *bw,
 		struct gui_window *existing,
@@ -4657,11 +5183,22 @@ gui_window_create(struct browser_window *bw,
 		return NULL;
 
 	gw->throbber_index = -1; /* not loading */
+	gw->progress_capped = true;
 
 	/* associate the gui window with the underlying browser window
 	 */
 	gw->bw = bw;
 
+#ifdef __webos__
+	if (window_list != NULL) {
+		extern bool (*dukky_heap_covered)(void *heap);
+		dukky_heap_covered = webos_heap_covered;
+		/* over the page that opens it */
+		webos_window_let_go(window_list);
+		webos_keyboard_dismiss();
+		fbtk_set_mapping(window_list->window, false);
+	}
+#endif
 	create_normal_browser_window(gw, nsoption_int(fb_furniture_size));
 
 	/* map and request redraw of gui window */
@@ -4669,6 +5206,9 @@ gui_window_create(struct browser_window *bw,
 
 	/* Add it to the window list */
 	gui_window_add_to_window_list(gw);
+#ifdef __webos__
+	fb_update_back_forward(gw);
+#endif
 
 	return gw;
 }
@@ -4684,11 +5224,20 @@ gui_window_destroy(struct gui_window *gw)
 		sbi.alpha = 0;
 		sbi.gw = NULL;
 	}
+	if (taphl.gw == gw) {
+		taphl.drawn = taphl.on = false;
+		taphl.gw = NULL;
+	}
 	if (ctxmenu.gw == gw)
 		ctxmenu.gw = NULL;
 	framebuffer_schedule(-1, webos_progress_tick, gw);
-	framebuffer_schedule(-1, webos_progress_cap, gw);
 	framebuffer_schedule(-1, webos_progress_hide, gw);
+	webos_window_let_go(gw);
+	framebuffer_schedule(-1, webos_scroll_rest, gw);
+	if (gw == window_list && gw->next != NULL)
+		webos_window_show(gw->next);
+	else if (gw->prev != NULL && gw->next == NULL)
+		framebuffer_schedule(0, webos_back_update, NULL);
 #endif
 	gui_window_remove_from_window_list(gw);
 
@@ -4731,8 +5280,10 @@ gui_window_get_scroll(struct gui_window *g, int *sx, int *sy)
 {
 	struct browser_widget_s *bwidget = fbtk_get_userpw(g->browser);
 
-	*sx = bwidget->scrollx;
-	*sy = bwidget->scrolly;
+	/* (and what the next redraw will scroll: a script that sets the
+	 * position reads it back at once) */
+	*sx = bwidget->scrollx + (bwidget->pan_required ? bwidget->panx : 0);
+	*sy = bwidget->scrolly + (bwidget->pan_required ? bwidget->pany : 0);
 
 	return true;
 }
@@ -4844,15 +5395,19 @@ static nserror
 gui_window_set_url(struct gui_window *g, nsurl *url)
 {
 #ifdef __webos__
-	/* the start page leaves the address bar empty, ready to type in */
-	fbtk_set_text(g->url, webos_is_start_page(nsurl_access(url)) ?
-		      "" : nsurl_access(url));
+	/* the start page leaves the address bar empty, ready to type in.
+	 * An address being typed is left alone: webos_url_strip() shows the
+	 * page's when it is given up */
+	if (fbtk_get_focus(fbtk) != g->url)
+		fbtk_set_text(g->url, webos_is_start_page(nsurl_access(url)) ?
+			      "" : nsurl_access(url));
 #else
 	fbtk_set_text(g->url, nsurl_access(url));
 #endif
 #ifdef __webos__
 	webos_update_lock(g, nsurl_access(url));
-	webos_site_state(url);
+	if (g == window_list || window_list == NULL)
+		webos_site_state(url);
 #endif
 	return NSERROR_OK;
 }
@@ -4915,20 +5470,95 @@ throbber_advance(void *pw)
 }
 
 #ifdef __webos__
-/* NetSurf does not report fractional progress, so like other browsers
- * ease the bar towards the end while loading and complete it when done.
- */
+/* The load bar shows what has arrived out of what was asked for.  Until the
+ * page is first drawn it stays in the first part; it completes when the load
+ * is over and what the page's scripts went on to fetch is there too.
+ * Something that never answers (an ad server) does not hold it for ever. */
+#define WEBOS_PROGRESS_MS 66
+#define WEBOS_PROGRESS_STALL (15000 / WEBOS_PROGRESS_MS)
+#define WEBOS_PROGRESS_SETTLE (10000 / WEBOS_PROGRESS_MS)
+#define WEBOS_PROGRESS_QUIET (800 / WEBOS_PROGRESS_MS)
+
+static void webos_progress_hide(void *pw);
+
+
+/* The button in the address bar stops for as long as the page loads or the
+ * load bar moves, and reloads after */
+static void
+webos_stop_button(struct gui_window *g)
+{
+	bool stop = g->page_loading || !g->progress_capped;
+
+	if (stop == g->stop_shown || g->reload == NULL)
+		return;
+	g->stop_shown = stop;
+	fbtk_set_bitmap(g->reload, stop ? &stop_image : &reload);
+	fbtk_set_handler(g->reload, FBTK_CBT_CLICK,
+			stop ? fb_stop_click : fb_reload_click, g->bw);
+	fbtk_request_redraw(g->toolbar);
+}
+
+/* the bar runs to its end and goes */
+static void
+webos_progress_finish(struct gui_window *g)
+{
+	if (g->progress_capped)
+		return;
+	g->progress_capped = true;
+	webos_stop_button(g);
+	if (webos_chrome_set_progress(1))
+		fbtk_request_redraw(g->toolbar);
+	framebuffer_schedule(300, webos_progress_hide, g);
+}
+
 static void
 webos_progress_tick(void *pw)
 {
 	struct gui_window *g = pw;
+	unsigned int begun = fetch_count_begun - g->progress_base;
+	unsigned int over = fetch_count_over - g->progress_base;
+	bool loading = g->throbber_index >= 0, done;
+	float to;
 
-	if (g->throbber_index < 0 || g->progress_capped)
+	if (g->progress_capped || g != window_list)
+		return;		/* (goes on when it is on screen again) */
+
+	/* (counted in ticks, not time: while a script runs nothing can
+	 * arrive, and that is no stall) */
+	if (begun + over != g->progress_seen) {
+		g->progress_seen = begun + over;
+		g->progress_quiet = 0;
+	} else {
+		g->progress_quiet++;
+	}
+	if (loading) {
+		g->progress_settle = 0;
+		done = g->progress_shown &&
+				g->progress_quiet > WEBOS_PROGRESS_STALL;
+	} else {
+		g->progress_settle++;
+		done = (begun == over &&
+				g->progress_quiet > WEBOS_PROGRESS_QUIET) ||
+			g->progress_settle > WEBOS_PROGRESS_SETTLE;
+	}
+	if (done) {
+		{
+			uint64_t now;
+			nsu_getmonotonic_ms(&now);
+			fprintf(stderr, "BENCH bar ms=%u fetches %u of %u%s\n",
+				(unsigned) (now - webos_load_start), over,
+				begun, loading ? " (stalled)" : "");
+		}
+		webos_progress_finish(g);
 		return;
-	g->progress += (0.9f - g->progress) * 0.05f;
+	}
+	to = begun > 0 ? (float) over / begun : 0;
+	to = g->progress_shown ? 0.35f + 0.6f * to : 0.08f + 0.27f * to;
+	if (to > g->progress)	/* (never back, when more is asked for) */
+		g->progress += (to - g->progress) * 0.15f;
 	if (webos_chrome_set_progress(g->progress))
 		fbtk_request_redraw(g->toolbar);
-	framebuffer_schedule(66, webos_progress_tick, g);
+	framebuffer_schedule(WEBOS_PROGRESS_MS, webos_progress_tick, g);
 }
 
 static void
@@ -4938,33 +5568,14 @@ webos_progress_hide(void *pw)
 
 	if (g->throbber_index >= 0 && !g->progress_capped)
 		return;
+	if (g != window_list)
+		return;
 	if (webos_chrome_set_progress(-1))
 		fbtk_request_redraw(g->toolbar);
-}
-
-/* the load bar completes at the latest this long after the page is first
- * shown: a stalled subresource (an ad server that never answers, a slow
- * trickle) would otherwise hold it near the end for a minute or more.  The
- * stop button stays until the load really ends. */
-#define WEBOS_PROGRESS_CAP_MS 10000
-
-static void
-webos_progress_cap(void *pw)
-{
-	struct gui_window *g = pw;
-
-	if (g->throbber_index < 0 || g->progress_capped)
-		return;
-	g->progress_capped = true;
-	framebuffer_schedule(-1, webos_progress_tick, g);
-	if (webos_chrome_set_progress(1))
-		fbtk_request_redraw(g->toolbar);
-	framebuffer_schedule(300, webos_progress_hide, g);
 }
 #endif
 
 #ifdef __webos__
-static uint64_t webos_load_start;
 
 /* ---- reftest runner (debug injection: "reftests FILE") ----
  * FILE lists "test-url ref-url" pairs.  Each page is loaded, given
@@ -5188,32 +5799,45 @@ static void
 gui_window_start_throbber(struct gui_window *g)
 {
 #ifdef __webos__
-	bool was_loading = g->throbber_index >= 0;
 #endif
 	g->throbber_index = 0;
 #ifdef __webos__
-	fbtk_set_bitmap(g->reload, &stop_image);
-	fbtk_set_handler(g->reload, FBTK_CBT_CLICK, fb_stop_click, g->bw);
-	fbtk_request_redraw(g->toolbar);
 	if (!browser_window_is_loading(g->bw)) {
 		/* only a frame of the page is loading: the bar carries on
 		 * as it was, and does not appear for a page already shown
 		 * (ads reloading their frames would flash it) */
-		if (!was_loading)
-			g->progress_capped = true;
 		return;
 	}
-	/* a navigation of the page itself */
+	/* a navigation of the page itself.  The keyboard goes, unless the
+	 * user is typing the next address meanwhile */
+	if (!webos_gui_url_focused() &&
+	    (g == window_list || window_list == NULL))
+		webos_keyboard_dismiss();
 	nsu_getmonotonic_ms(&webos_load_start);
+	{
+		nsurl *u = browser_window_loading_url(g->bw);
+		if (u != NULL && webos_is_start_page(nsurl_access(u))) {
+			/* the Home page is there at once: no bar, no stop */
+			g->progress_capped = true;
+			g->page_loading = false;
+			webos_stop_button(g);
+			framebuffer_schedule(-1, webos_progress_tick, g);
+			webos_progress_hide(g);
+			return;
+		}
+	}
 	g->progress_capped = false;
-	/* the bar completes at most 30 s in; a page shown sooner moves this
-	 * to 10 s after it is shown (GW_EVENT_NEW_CONTENT) */
-	framebuffer_schedule(30000, webos_progress_cap, g);
+	g->page_loading = true;
+	webos_stop_button(g);
+	g->progress_shown = false;
+	g->progress_base = fetch_count_over;
+	g->progress_seen = g->progress_quiet = g->progress_settle = 0;
 	framebuffer_schedule(-1, webos_progress_hide, g);
 	g->progress = 0.08f;
-	if (webos_chrome_set_progress(g->progress))
+	if ((g == window_list || window_list == NULL) &&
+	    webos_chrome_set_progress(g->progress))
 		fbtk_request_redraw(g->toolbar);
-	framebuffer_schedule(66, webos_progress_tick, g);
+	framebuffer_schedule(WEBOS_PROGRESS_MS, webos_progress_tick, g);
 	return;
 #endif
 	framebuffer_schedule(100, throbber_advance, g);
@@ -5223,26 +5847,20 @@ static void
 gui_window_stop_throbber(struct gui_window *gw)
 {
 #ifdef __webos__
-	/* (also called when nothing was loading, as a navigation starts) */
-	bool was_loading = gw->throbber_index >= 0;
+	if (gw->throbber_index < 0)
+		return;		/* (nothing was loading) */
 #endif
 	gw->throbber_index = -1;
 #ifdef __webos__
 	webos_log_load(gw);
 	rt_loaded();
-	framebuffer_schedule(-1, webos_progress_tick, gw);
-	framebuffer_schedule(-1, webos_progress_cap, gw);
-	fbtk_set_bitmap(gw->reload, &reload);
-	fbtk_set_handler(gw->reload, FBTK_CBT_CLICK, fb_reload_click, gw->bw);
-	fbtk_request_redraw(gw->toolbar);
-	if (was_loading && !gw->progress_capped) {
-		/* (a capped bar has completed and gone already) */
-		webos_chrome_set_progress(1);
-		framebuffer_schedule(300, webos_progress_hide, gw);
-	}
+	gw->page_loading = false;
+	webos_stop_button(gw);	/* (the bar may have some way to go) */
 	/* for the app's history list and share menu */
-	webos_page_loaded(nsurl_access(browser_window_access_url(gw->bw)),
-			  browser_window_get_title(gw->bw));
+	if (gw == window_list || window_list == NULL)
+		webos_page_loaded(
+			nsurl_access(browser_window_access_url(gw->bw)),
+			browser_window_get_title(gw->bw));
 #else
 	fbtk_set_bitmap(gw->throbber, &throbber0);
 #endif
@@ -5274,6 +5892,10 @@ gui_window_place_caret(struct gui_window *g, int x, int y, int height,
 {
 	struct browser_widget_s *bwidget = fbtk_get_userpw(g->browser);
 
+#ifdef __webos__
+	if (g != window_list && window_list != NULL)
+		return;		/* under an opened window */
+#endif
 	/* set new pos */
 	fbtk_set_caret(g->browser, true, x, y, height,
 			gui_window_remove_caret_cb);
@@ -5340,16 +5962,15 @@ gui_window_event(struct gui_window *gw, enum gui_window_event event)
 
 #ifdef __webos__
 	case GW_EVENT_NEW_CONTENT:
+		if (gw != window_list && window_list != NULL)
+			break;
 		user_scroll_ms = 0;
 		if (webos_find_open) {
 			/* the matches went with the page */
 			webos_find_open = false;
 			webos_js_call("findResult", "{\"gone\":1}");
 		}
-		/* the page is on screen: the bar has 10 s left to complete */
-		if (gw->throbber_index >= 0)
-			framebuffer_schedule(WEBOS_PROGRESS_CAP_MS,
-					     webos_progress_cap, gw);
+		gw->progress_shown = true;
 		break;
 #endif
 
@@ -5573,8 +6194,6 @@ main(int argc, char** argv)
 #endif
 #ifdef __webos__
 	webos_debug_init();
-	/* the Home page's sites, before it loads */
-	webos_write_top_sites();
 #endif
 
 	/* create an initial browser window */

@@ -2143,11 +2143,13 @@ box_svg(dom_node *n,
 	 * then 300x150 */
 	w = h = 0;
 	wtype = css_computed_width(box->style, &value, &wunit);
-	if (wtype == CSS_WIDTH_SET && wunit == CSS_UNIT_PX)
-		w = FIXTOFLT(value);
+	if (wtype == CSS_WIDTH_SET && wunit != CSS_UNIT_PCT)
+		w = FIXTOFLT(css_unit_len2css_px(box->style,
+				&content->unit_len_ctx, value, wunit));
 	htype = css_computed_height(box->style, &value, &hunit);
-	if (htype == CSS_HEIGHT_SET && hunit == CSS_UNIT_PX)
-		h = FIXTOFLT(value);
+	if (htype == CSS_HEIGHT_SET && hunit != CSS_UNIT_PCT)
+		h = FIXTOFLT(css_unit_len2css_px(box->style,
+				&content->unit_len_ctx, value, hunit));
 	{
 		/* a percentage of a parent with a fixed size in px: an
 		 * icon box with an <svg width="100%" height="100%"> */
@@ -2157,11 +2159,13 @@ box_svg(dom_node *n,
 			css_fixed pv = 0;
 			css_unit pu = CSS_UNIT_PX;
 			if (css_computed_width(ps, &pv, &pu) ==
-					CSS_WIDTH_SET && pu == CSS_UNIT_PX)
-				pw = FIXTOFLT(pv);
+					CSS_WIDTH_SET && pu != CSS_UNIT_PCT)
+				pw = FIXTOFLT(css_unit_len2css_px(ps,
+						&content->unit_len_ctx, pv, pu));
 			if (css_computed_height(ps, &pv, &pu) ==
-					CSS_HEIGHT_SET && pu == CSS_UNIT_PX)
-				ph = FIXTOFLT(pv);
+					CSS_HEIGHT_SET && pu != CSS_UNIT_PCT)
+				ph = FIXTOFLT(css_unit_len2css_px(ps,
+						&content->unit_len_ctx, pv, pu));
 		}
 		if (w <= 0 && wtype == CSS_WIDTH_SET &&
 		    wunit == CSS_UNIT_PCT)

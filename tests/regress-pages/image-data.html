@@ -1,0 +1,12 @@
+<!DOCTYPE html><title>ImageData</title><canvas id=c width=20 height=20></canvas><script>
+var L=function(s){console.log('ID '+s)};var g=document.getElementById('c').getContext('2d');function p(x,y){return [].join.call(g.getImageData(x,y,1,1).data)}
+function T(n,f){try{L(n+' '+f())}catch(e){L(n+' threw '+e.name)}}
+T('put own',function(){var d=new ImageData(4,4);for(var i=0;i<64;i+=4){d.data[i]=10;d.data[i+3]=255}g.putImageData(d,5,5);return p(4,5)+' '+p(5,5)+' '+p(8,8)+' '+p(9,9)});
+T('put array',function(){var d=new ImageData(new Uint8ClampedArray([1,2,3,255,4,5,6,255]),2,1);g.putImageData(d,0,0);return p(0,0)+' '+p(1,0)});
+T('put dirty',function(){var d=new ImageData(4,4);d.data.fill(255);g.clearRect(0,0,20,20);g.putImageData(d,10,10,1,1,2,2);return p(10,10)+' '+p(11,11)+' '+p(12,12)+' '+p(13,13)});
+T('put got',function(){g.fillStyle='#123456';g.fillRect(2,2,3,3);g.putImageData(g.getImageData(2,2,3,3),15,15);return p(15,15)+' '+p(17,17)+' '+p(18,18)});
+T('instance',function(){return (g.getImageData(0,0,1,1) instanceof ImageData)+' '+(new ImageData(1,1) instanceof ImageData)+' '+(g.createImageData(2,3).data.length)+' '+g.createImageData(new ImageData(2,2)).width});
+T('put junk',function(){g.putImageData({},0,0)});T('put null',function(){g.putImageData(null,0,0)});
+T('clone',function(){var d=structuredClone(g.getImageData(15,15,1,1));return d.width+' '+[].join.call(d.data)});
+createImageBitmap(new ImageData(3,2)).then(function(b){L('bitmap '+b.width+'x'+b.height);L('end')});
+</script>

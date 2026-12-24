@@ -1,0 +1,8 @@
+<!DOCTYPE html><title>module worker</title><script>
+var L=function(s){console.log('WM '+s)};function W(src,o){var w=new Worker(URL.createObjectURL(new Blob([src],{type:'text/javascript'})),o);return new Promise(function(k){w.onmessage=function(e){k('msg '+JSON.stringify(e.data))};w.onerror=function(e){if(e.preventDefault)e.preventDefault();k('error')};w.postMessage(5)})}
+(async function(){
+L(await W('onmessage=function(e){postMessage([e.data*2,onmessageerror===null])}'));
+L(await W('self.onmessage=e=>{let s=(function(){return this===undefined})();self.postMessage([e.data+1,s,typeof WebAssembly])}',{type:'module'}));
+L(await W('const a=1;self.addEventListener("message",({data})=>postMessage(data+a))',{type:'module',name:'x'}));
+var m=new WebAssembly.Module(new Uint8Array([0,0x61,0x73,0x6d,1,0,0,0])),w=new Worker(URL.createObjectURL(new Blob(['onmessage=async e=>{let i=await WebAssembly.instantiate(e.data);postMessage(i instanceof WebAssembly.Instance)}'])));L('sent '+await new Promise(function(k){w.onmessage=function(e){k(e.data)};w.onerror=function(){k('error')};w.postMessage(m)}));
+L('end')})()</script>

@@ -1,0 +1,7 @@
+<!DOCTYPE html><title>classList.toggle</title><p id=p class="a b">x</p><p id=q class="one
+	two">x</p>
+<script>var c=p.classList,o=[];function t(){var r=c.toggle.apply(c,arguments);o.push(r+':'+p.className)}
+t('x');t('x');t('a');t('a',true);t('a',true);t('a',1);t('a',0);t('a',null);t('b',undefined);t('b',undefined);t('z','');
+c.add('k');p.className='m';o.push(c.contains('m'));p.className='b k';o.push(c.contains('m'),c.contains('k'));
+o.push(q.classList.contains('two'),q.classList.length);p.className='';o.push(c.toggle('s')+':'+p.className);p.className='';o.push(c.toggle('s',undefined)+':'+p.className);
+console.log('TOGGLE '+o.join(' | '))</script>

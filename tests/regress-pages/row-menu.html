@@ -1,0 +1,12 @@
+<!DOCTYPE html><title>menu opened inside a table row</title><style>
+*{box-sizing:border-box}body{margin:0;font:14px Arial}
+.table-container{background:#fff;border-radius:8px;overflow-x:auto;margin:10px;padding-bottom:150px}table{width:100%;border-collapse:collapse}
+th,td{padding:12px 15px;text-align:left;border-bottom:1px solid #ddd}tr:hover{background:#f8f9fa}
+.status-badge{display:inline-block;padding:4px 10px;border-radius:20px;font-size:12px;background:#d4edda;color:#155724}
+.btn{display:inline-block;padding:4px 10px;border:none;border-radius:4px;background:#95a5a6;color:#fff;cursor:pointer}
+.action-menu{position:relative;display:inline-block}.action-menu-toggle::after{content:"\25BE";margin-left:5px}
+.action-menu-list{display:none;position:absolute;right:0;top:100%;margin-top:4px;min-width:140px;background:#fff;border:1px solid #ddd;border-radius:4px;box-shadow:0 2px 8px rgba(0,0,0,.15);z-index:50}
+.action-menu.open .action-menu-list{display:block}.action-menu-list a{display:block;padding:8px 14px;color:#2c3e50;text-decoration:none;white-space:nowrap}
+</style><div class=table-container><table><thead><tr><th>Id<th>Icon<th>Title<th>Category<th>Status<th>Actions</tr></thead><tbody id=b></tbody></table></div>
+<script>var h='';for(var i=0;i<7;i++)h+='<tr><td>'+i+'</td><td><img width=32 height=32 alt=""></td><td><strong>App '+i+'</strong><br><small>by someone</small></td><td>Games</td><td><span class="status-badge status-active">Active</span></td><td class=actions><div class=action-menu><button type=button class="btn btn-sm action-menu-toggle">Actions</button><div class=action-menu-list><a href="#e'+i+'">Edit</a><a href="#m'+i+'">Metadata</a><a href="#i'+i+'">Images</a><a href="#v'+i+'">View</a></div></div></td></tr>';document.getElementById('b').innerHTML=h;
+document.addEventListener('click',function(e){var t=e.target.closest('.action-menu-toggle'),o=document.querySelector('.action-menu.open');if(o)o.classList.remove('open');if(t&&t.parentNode!==o)t.parentNode.classList.add('open');console.log('RM '+location.hash)})</script>

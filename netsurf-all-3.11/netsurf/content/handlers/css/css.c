@@ -380,6 +380,15 @@ bool nscss_supports_declaration(const char *decl, size_t len)
 		}
 	}
 
+	/* scroll snapping: boxes that scroll do so here, without the stops.
+	 * Pages ask only to choose between a scrolling strip and one that is
+	 * not clipped at all (eBay's carousels), so the scrolling is what the
+	 * answer is about. */
+	if (len - i > 18 &&
+	    (strncasecmp(decl + i, "scroll-snap-align:", 18) == 0 ||
+	     strncasecmp(decl + i, "scroll-snap-type:", 17) == 0))
+		return true;
+
 	/* a feature test is not a dropped declaration */
 	hook = css_dropped_hook;
 	css_dropped_hook = NULL;

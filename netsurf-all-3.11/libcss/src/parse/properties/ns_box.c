@@ -18,6 +18,7 @@
 #include "bytecode/opcodes.h"
 #include "parse/properties/properties.h"
 #include "parse/properties/utils.h"
+#include "select/helpers.h"
 #include "utils/utils.h"
 
 #define SZ_AUTO		INTTOFIX(-1)
@@ -438,4 +439,242 @@ css_error css__parse_box_shadow(css_language *c,
 invalid:
 	*ctx = orig_ctx;
 	return CSS_INVALID;
+}
+
+/* clip-path: inset(top right bottom left), stored as text "value unit" for
+ * each side; none and the other shapes (not supported) clip nothing */
+css_error css__parse_clip_path(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result)
+{
+	int32_t orig_ctx = *ctx;
+	const css_token *t;
+	enum flag_value flag_value;
+	css_fixed v[4];
+	uint32_t u[4], sn;
+	int n = 0;
+	char buf[128];
+	lwc_string *s;
+	css_error error;
+
+	t = parserutils_vector_peek(vector, *ctx);
+	if (t == NULL)
+		return CSS_INVALID;
+	flag_value = get_css_flag_value(c, t);
+	if (flag_value != FLAG_VALUE__NONE) {
+		parserutils_vector_iterate(vector, ctx);
+		return css_stylesheet_style_flag_value(result, flag_value,
+				CSS_PROP_NS_CLIP);
+	}
+	if (t->type != CSS_TOKEN_FUNCTION ||
+	    lwc_string_length(t->idata) != 5 ||
+	    strncasecmp(lwc_string_data(t->idata), "inset", 5) != 0) {
+		if (t->type != CSS_TOKEN_FUNCTION &&
+		    t->type != CSS_TOKEN_IDENT && t->type != CSS_TOKEN_URI)
+			return CSS_INVALID;
+		skip_rest(vector, ctx);
+		return css__stylesheet_style_appendOPV(result,
+				CSS_PROP_NS_CLIP, 0, GRID_RAW_NONE);
+	}
+	parserutils_vector_iterate(vector, ctx);
+	while (1) {
+		consumeWhitespace(vector, ctx);
+		t = parserutils_vector_peek(vector, *ctx);
+		if (t == NULL)
+			goto invalid;
+		if (tokenIsChar(t, ')') || t->type == CSS_TOKEN_IDENT)
+			break;	/* (the end, or "round" and its radii) */
+		if (n == 4)
+			goto invalid;
+		if (t->type == CSS_TOKEN_NUMBER) {
+			size_t consumed = 0;
+			v[n] = css__number_from_lwc_string(t->idata, false,
+					&consumed);
+			if (v[n] != 0)
+				goto invalid;
+			u[n] = UNIT_PX;
+			parserutils_vector_iterate(vector, ctx);
+		} else if (css__parse_unit_specifier(c, vector, ctx, UNIT_PX,
+				&v[n], &u[n]) != CSS_OK ||
+				!(u[n] & (UNIT_LENGTH | UNIT_PCT))) {
+			goto invalid;
+		}
+		n++;
+	}
+	if (n == 0)
+		goto invalid;
+	skip_rest(vector, ctx);
+	if (n < 2) { v[1] = v[0]; u[1] = u[0]; }
+	if (n < 3) { v[2] = v[0]; u[2] = u[0]; }
+	if (n < 4) { v[3] = v[1]; u[3] = u[1]; }
+	snprintf(buf, sizeof(buf), "%d %d %d %d %d %d %d %d",
+			(int) v[0], (int) css__to_css_unit(u[0]),
+			(int) v[1], (int) css__to_css_unit(u[1]),
+			(int) v[2], (int) css__to_css_unit(u[2]),
+			(int) v[3], (int) css__to_css_unit(u[3]));
+	if (lwc_intern_string(buf, strlen(buf), &s) != lwc_error_ok)
+		return CSS_NOMEM;
+	error = css__stylesheet_string_add(c->sheet, s, &sn);
+	if (error == CSS_OK)
+		error = css__stylesheet_style_appendOPV(result,
+				CSS_PROP_NS_CLIP, 0, GRID_RAW_SET);
+	if (error == CSS_OK)
+		error = css__stylesheet_style_append(result, sn);
+	if (error != CSS_OK)
+		*ctx = orig_ctx;
+	return error;
+invalid:
+	*ctx = orig_ctx;
+	return CSS_INVALID;
+}
+
+/* animation, animation-name, animation-fill-mode: which animations there are
+ * and which of them hold their last keyframe (see css__select_animations).
+ * One that never ends, or runs backwards, holds nothing. */
+#define ANIM_ALL 12	/* bits of the fill mask that a value sets */
+
+static css_error anim_emit(css_language *c, css_style *result,
+		const char *names, uint32_t mask, bool do_name, bool do_fill)
+{
+	css_error error = CSS_OK;
+	lwc_string *s;
+	uint32_t sn;
+
+	if (do_name && names[0] == '\0') {
+		error = css__stylesheet_style_appendOPV(result,
+				CSS_PROP_NS_ANIM_NAME, 0, GRID_RAW_NONE);
+	} else if (do_name) {
+		if (lwc_intern_string(names, strlen(names), &s) !=
+				lwc_error_ok)
+			return CSS_NOMEM;
+		error = css__stylesheet_string_add(c->sheet, s, &sn);
+		if (error == CSS_OK)
+			error = css__stylesheet_style_appendOPV(result,
+					CSS_PROP_NS_ANIM_NAME, 0, GRID_RAW_SET);
+		if (error == CSS_OK)
+			error = css__stylesheet_style_append(result, sn);
+	}
+	if (error == CSS_OK && do_fill)
+		error = css__stylesheet_style_appendOPV(result,
+				CSS_PROP_NS_ANIM_FILL, 0, mask);
+	return error;
+}
+
+static bool anim_is(const css_token *t, const char *list)
+{
+	size_t l = lwc_string_length(t->idata), n;
+
+	for (; *list != '\0'; list += n + (list[n] == ' ')) {
+		n = strcspn(list, " ");
+		if (n == l && strncasecmp(lwc_string_data(t->idata), list,
+				n) == 0)
+			return true;
+	}
+	return false;
+}
+
+static css_error anim_parse(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result, bool do_name, bool do_fill)
+{
+	const css_token *t;
+	enum flag_value flag_value;
+	char names[256];
+	size_t used = 0;
+	uint32_t mask = 0;
+	int n = 0, depth = 0, i;
+	bool name = false, fill = false, never = false;
+	css_error error = CSS_OK;
+
+	t = parserutils_vector_peek(vector, *ctx);
+	if (t == NULL)
+		return CSS_INVALID;
+	flag_value = get_css_flag_value(c, t);
+	if (flag_value != FLAG_VALUE__NONE) {
+		parserutils_vector_iterate(vector, ctx);
+		if (do_name)
+			error = css_stylesheet_style_flag_value(result,
+					flag_value, CSS_PROP_NS_ANIM_NAME);
+		if (error == CSS_OK && do_fill)
+			error = css_stylesheet_style_flag_value(result,
+					flag_value, CSS_PROP_NS_ANIM_FILL);
+		return error;
+	}
+	while (1) {
+		t = parserutils_vector_peek(vector, *ctx);
+		if (t == NULL || (depth == 0 && (tokenIsChar(t, ',') ||
+				tokenIsChar(t, '!')))) {
+			/* the end of one */
+			if (fill && !never && n < ANIM_ALL)
+				mask |= 1u << n;
+			n++;
+			if (t == NULL || tokenIsChar(t, '!'))
+				break;
+			if (used < sizeof(names) - 1)
+				names[used++] = ',';
+			name = fill = never = false;
+			parserutils_vector_iterate(vector, ctx);
+			continue;
+		}
+		parserutils_vector_iterate(vector, ctx);
+		if (t->type == CSS_TOKEN_FUNCTION || tokenIsChar(t, '(')) {
+			depth++;
+		} else if (tokenIsChar(t, ')')) {
+			depth--;
+		} else if (depth == 0 && (t->type == CSS_TOKEN_IDENT ||
+				t->type == CSS_TOKEN_STRING)) {
+			if (do_fill && t->type == CSS_TOKEN_IDENT &&
+					anim_is(t, "forwards both")) {
+				fill = true;
+			} else if (do_fill && t->type == CSS_TOKEN_IDENT &&
+					anim_is(t, "infinite reverse "
+						"alternate-reverse")) {
+				never = true;
+			} else if (t->type == CSS_TOKEN_IDENT && anim_is(t,
+					do_fill ? "none backwards normal "
+					"alternate linear ease ease-in "
+					"ease-out ease-in-out step-start "
+					"step-end running paused auto" :
+					"none")) {
+				/* of no matter here */
+			} else if (do_name && !name && used + 1 +
+					lwc_string_length(t->idata) <
+					sizeof(names)) {
+				memcpy(names + used, lwc_string_data(t->idata),
+						lwc_string_length(t->idata));
+				used += lwc_string_length(t->idata);
+				name = true;
+			}
+		}
+	}
+	names[used] = '\0';
+	if (strspn(names, ",") == used)
+		names[0] = '\0';
+	/* a shorter list is repeated */
+	if (!do_name)
+		for (i = n; i < ANIM_ALL; i++)
+			if (mask & (1u << (i % n)))
+				mask |= 1u << i;
+	return anim_emit(c, result, names, mask, do_name, do_fill);
+}
+
+css_error css__parse_animation(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result)
+{
+	return anim_parse(c, vector, ctx, result, true, true);
+}
+
+css_error css__parse_animation_name(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result)
+{
+	return anim_parse(c, vector, ctx, result, true, false);
+}
+
+css_error css__parse_animation_fill_mode(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result)
+{
+	return anim_parse(c, vector, ctx, result, false, true);
 }

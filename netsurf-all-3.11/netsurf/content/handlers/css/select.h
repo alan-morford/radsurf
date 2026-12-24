@@ -89,6 +89,24 @@ css_error named_ancestor_node(void *pw, void *node,
 
 css_error node_is_visited(void *pw, void *node, bool *match);
 
+/** States of a form control, for :placeholder-shown and so on. */
+enum {
+	NSCSS_STATE_PLACEHOLDER	= 1,
+	NSCSS_STATE_REQUIRED	= 2,
+	NSCSS_STATE_OPTIONAL	= 4,
+	NSCSS_STATE_WRITABLE	= 8,
+	NSCSS_STATE_VALID	= 16,
+	NSCSS_STATE_INVALID	= 32,
+	/* those that change by typing */
+	NSCSS_STATE_TYPED	= 1 | 16 | 32
+};
+
+/** The states an element has. */
+unsigned int nscss_form_state(struct dom_node *node);
+
+/** Whether a style sheet has asked for a state that typing changes. */
+bool nscss_form_state_used(void);
+
 #ifdef __webos__
 /** drop libcss's cached per-node selection data under root, so the
  * document can be restyled from scratch with a new selection context */

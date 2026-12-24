@@ -1,0 +1,37 @@
+<!DOCTYPE html><title>css animation end</title>
+<style>
+@keyframes in { from { opacity: 0; transform: translateY(20px) } to { opacity: 1; transform: none } }
+@keyframes w { 0% { width: 10px } 50%, 100% { width: 120px } }
+@-webkit-keyframes old { to { width: 130px } }
+@keyframes v { to { width: var(--w) } }
+@keyframes dup { to { width: 1px } }
+@keyframes dup { to { width: 140px } }
+@keyframes nofrom { from { width: 5px } }
+@media all { @keyframes inmedia { to { width: 150px } } }
+div { width: 50px; height: 4px }
+#a { opacity: 0; animation: in 1ms ease forwards }
+#b { animation: w 1ms cubic-bezier(.1, .2, .3, 1) both }
+#c { -webkit-animation: old 1ms forwards }
+#d { --w: 77px; animation: v 1ms forwards }
+#e { animation: dup 1ms forwards }
+#f { animation: nofrom 1ms forwards }
+#g { animation: w 1ms }
+#h { animation: w 9s infinite both paused; animation-play-state: paused }
+#i { animation-name: w; animation-duration: 1ms; animation-fill-mode: forwards }
+#j { animation: w 1ms forwards; animation: none }
+#k { animation: in 1ms forwards, w 1ms forwards }
+#l { animation: in 1ms, w 1ms forwards }
+#m { animation: inmedia 1ms forwards }
+#n { --an: w 1ms forwards; animation: var(--an) }
+#o { width: 60px !important; animation: w 1ms forwards }
+#p { animation: missing 1ms forwards }
+#q { animation: w 1ms forwards; }
+#after { width: 33px }
+</style>
+<div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div><div id=f></div><div id=g></div><div id=h></div><div id=i></div><div id=j></div><div id=k></div><div id=l></div><div id=m></div><div id=n></div><div id=o></div><div id=p></div><div id=q style="width:70px"></div><div id=r style="animation:w 1ms forwards"></div><div id=after></div>
+<script>
+addEventListener('load', function () { setTimeout(function () {
+  console.log('ANIM ' + [].map.call(document.querySelectorAll('div'), function (d) {
+    var c = getComputedStyle(d); return d.id + ':' + parseFloat(c.width) + (c.opacity !== '1' ? '/' + c.opacity : ''); }).join(' '));
+}, 300); });
+</script>

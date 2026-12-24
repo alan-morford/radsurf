@@ -1,0 +1,4 @@
+Random WebAssembly modules: V8's results against wasm3 (interpreter "i", native code "j") on the tablet.
+  node gen.js SEED COUNT out.bin
+  cross-compile run.c with ~/ns/deps/wasm3/source/m3_*.c (flags as in scripts/build-deps.sh, plus -lm -lrt)
+  on the tablet: run out.bin i|j [module number]     -> "bad 0" is a pass

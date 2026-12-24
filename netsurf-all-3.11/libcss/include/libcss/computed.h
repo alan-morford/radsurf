@@ -605,6 +605,10 @@ uint8_t css_computed_ns_gradient(const css_computed_style *style,
 /** first outer box-shadow "x y blur spread aarrggbb" (px), or NULL */
 uint8_t css_computed_ns_shadow(const css_computed_style *style,
 		lwc_string **text);
+/** clip-path: inset() as "top unit right unit bottom unit left unit" (each a
+ * css_fixed and a css_unit), or NULL */
+uint8_t css_computed_ns_clip(const css_computed_style *style,
+		lwc_string **text);
 uint8_t css_computed_grid_auto_flow(
 		const css_computed_style *style, lwc_string **text);
 uint8_t css_computed_grid_column_start(

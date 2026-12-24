@@ -104,6 +104,7 @@ style = {
     ('container_name', 1, 'string'),
     ('ns_gradient', 1, 'string'),
     ('ns_shadow', 1, 'string'),
+    ('ns_clip', 1, 'string'),
     ('grid_column_start', 1, 'string'),
     ('grid_column_end', 1, 'string'),
     ('grid_row_start', 1, 'string'),

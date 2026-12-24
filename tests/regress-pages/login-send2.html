@@ -1,0 +1,6 @@
+<!DOCTYPE html><title>when a filled login is not sent</title><style>form,div.f{float:left;width:230px;height:150px}</style>
+<form id=a>captcha field<input name=u autocomplete=username><input name=p type=password><input name=code placeholder="Type the letters"><button>Go</button></form>
+<form id=b>new password<input name=u autocomplete=username><input name=p type=password autocomplete=new-password><input name=p2 type=password autocomplete=new-password><button>Join</button></form>
+<form id=c>name first<input name=u type=email autocomplete=username><button>Next</button></form>
+<form id=d>stays disabled<input name=u autocomplete=username><input name=p type=password><button disabled>Go</button></form>
+<script>'abcd'.split('').forEach(function(i){document.getElementById(i).onsubmit=function(e){e.preventDefault();console.log('LS '+i+' submit')}});window.LS=function(){console.log('LS '+'abcd'.split('').map(function(i){var f=document.getElementById(i);return i+':'+f.u.value.length+'/'+(f.p?f.p.value.length:'-')}))}</script>

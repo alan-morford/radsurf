@@ -59,6 +59,7 @@
 #include "desktop/textarea.h"
 #include "desktop/gui_internal.h"
 
+#include "image/svg.h"
 #include "html/box.h"
 #include "html/box_inspect.h"
 #include "html/box_manipulate.h"
@@ -703,6 +704,36 @@ static bool html_redraw_bg_is_mask(const css_computed_style *style)
 		memcmp(lwc_string_data(u) + len - 8, "#ns-mask", 8) == 0;
 }
 
+/**
+ * The part of an SVG image that a background's address asks for,
+ * "image.svg#svgView(viewBox(x,y,width,height))"; NULL if it does not.
+ */
+static const float *html_bg_svg_view(const css_computed_style *style)
+{
+	static float v[4];
+	lwc_string *u = NULL;
+	const char *p;
+	char *end;
+	int i;
+
+	if (style == NULL || css_computed_background_image(style, &u) !=
+			CSS_BACKGROUND_IMAGE_IMAGE || u == NULL)
+		return NULL;
+	p = strstr(lwc_string_data(u), "#svgView(");
+	if (p == NULL || (p = strstr(p, "viewBox(")) == NULL)
+		return NULL;
+	p += 8;
+	for (i = 0; i < 4; i++) {
+		while (*p == ',' || *p == ' ' || strncmp(p, "%20", 3) == 0)
+			p += *p == '%' ? 3 : 1;
+		v[i] = strtof(p, &end);
+		if (end == p)
+			return NULL;
+		p = end;
+	}
+	return v[2] > 0 && v[3] > 0 ? v : NULL;
+}
+
 /* plot a mask image: shape of the content in the colour */
 static void html_redraw_mask(struct hlcache_handle *h,
 		struct content_redraw_data *data, const struct rect *r,
@@ -964,6 +995,74 @@ static bool html_redraw_rounded_border(struct box *box,
 		return true;
 	return html_redraw_rounded(ctx, &html_rr.bb, &html_rr.rad, w,
 			nscss_color_to_ns(c), clip);
+}
+
+/** a point of a rounded contour: corner i, \a t of the way along it */
+static void html_rr_point(const struct rect *bb, const struct html_radii *rad,
+		const int *inset, int i, float t, float *x, float *y)
+{
+	/* from the middle of the left edge's end, clockwise */
+	float a = (float) M_PI * (1 + i / 2.f + t / 2.f);
+	float bx = (i == 0 || i == 3) ? inset[3] : inset[1];
+	float by = (i < 2) ? inset[0] : inset[2];
+	float rx = rad->rx[i] - bx, ry = rad->ry[i] - by;
+
+	if (rx < 0 || ry < 0)
+		rx = ry = 0;
+	*x = ((i == 0 || i == 3) ? bb->x0 + bx + rx : bb->x1 - bx - rx) +
+		cosf(a) * rx;
+	*y = ((i < 2) ? bb->y0 + by + ry : bb->y1 - by - ry) + sinf(a) * ry;
+}
+
+/* rounded border whose sides differ (a spinner has one or two of them
+ * coloured): each side by itself, up to the middle of its corners */
+static bool html_redraw_rounded_sides(struct box *box,
+		const struct redraw_context *ctx, const struct rect *clip,
+		float scale)
+{
+	static const float ident[6] = { 1, 0, 0, 1, 0, 0 };
+	static const int none[4] = { 0, 0, 0, 0 };
+	float path[3 * 4 * 9 + 1];
+	int w[4], i, j;
+
+	for (i = 0; i < 4; i++) {
+		const struct box_border *b = &box->border[i];
+		bool shown = b->width > 0 && b->style != CSS_BORDER_STYLE_NONE &&
+				b->style != CSS_BORDER_STYLE_HIDDEN;
+		if (shown && b->style != CSS_BORDER_STYLE_SOLID)
+			return false;
+		w[i] = shown ? (int) (b->width * scale + 0.5f) : 0;
+		if (shown && w[i] < 1)
+			w[i] = 1;
+	}
+	ctx->plot->clip(ctx, clip);
+	for (i = 0; i < 4; i++) {
+		unsigned int n = 0;
+		plot_style_t ps = {
+			.fill_type = PLOT_OP_TYPE_SOLID,
+			.fill_colour = nscss_color_to_ns(box->border[i].c),
+			.stroke_type = PLOT_OP_TYPE_NONE,
+			.stroke_colour = NS_TRANSPARENT,
+		};
+		if (w[i] == 0 || nscss_color_is_transparent(box->border[i].c))
+			continue;
+		/* out along the outer edge, back along the inner one */
+		for (j = 0; j < 36; j++) {
+			int k = j < 18 ? j : 35 - j;
+			path[n] = n == 0 ? PLOTTER_PATH_MOVE :
+					PLOTTER_PATH_LINE;
+			html_rr_point(&html_rr.bb, &html_rr.rad,
+					j < 18 ? none : w,
+					k < 9 ? i : (i + 1) % 4,
+					k < 9 ? 0.5f + k / 16.f :
+					(k - 9) / 16.f,
+					&path[n + 1], &path[n + 2]);
+			n += 3;
+		}
+		path[n++] = PLOTTER_PATH_CLOSE;
+		ctx->plot->path(ctx, &ps, path, n, ident);
+	}
+	return true;
 }
 
 
@@ -1643,6 +1742,8 @@ bg_repeat:
 				bg_data.repeat_x = repeat_x;
 				bg_data.repeat_y = repeat_y;
 
+				svg_redraw_view = html_bg_svg_view(
+						background->style);
 				/* We just continue if redraw fails */
 				if (mask)
 					html_redraw_mask(background->background,
@@ -1651,6 +1752,7 @@ bg_repeat:
 				else
 					content_redraw(background->background,
 							&bg_data, &r, ctx);
+				svg_redraw_view = NULL;
 			}
 		}
 		/* a gradient over the image */
@@ -1829,6 +1931,7 @@ static bool html_redraw_inline_background(int x, int y, struct box *box,
 			bg_data.repeat_x = repeat_x;
 			bg_data.repeat_y = repeat_y;
 
+			svg_redraw_view = html_bg_svg_view(box->style);
 			/* We just continue if redraw fails */
 			if (html_redraw_bg_is_mask(box->style))
 				html_redraw_mask(box->background, &bg_data,
@@ -1836,6 +1939,7 @@ static bool html_redraw_inline_background(int x, int y, struct box *box,
 			else
 				content_redraw(box->background, &bg_data,
 						&r, ctx);
+			svg_redraw_view = NULL;
 		}
 	}
 
@@ -2219,8 +2323,14 @@ static int redraw_hoisted_z(const struct box *b, int depth, int *budget)
 	for (c = b->children; c != NULL && *budget > 0; c = c->next) {
 		int z;
 		(*budget)--;
-		if (c->style == NULL)
+		if (c->style == NULL) {
+			/* a line, or a block made up around some: looked
+			 * through (a menu in a table cell is in one) */
+			z = redraw_hoisted_z(c, depth, budget);
+			if (z > best)
+				best = z;
 			continue;
+		}
 		if ((css_computed_position(c->style) != CSS_POSITION_STATIC ||
 		     redraw_is_flex_item(c)) &&
 		    css_computed_z_index(c->style, &z) == CSS_Z_INDEX_SET) {
@@ -2240,8 +2350,7 @@ static int redraw_hoisted_z(const struct box *b, int depth, int *budget)
 /**
  * Where a child is painted among its siblings.
  *
- * 
-eturn false for in-flow, non-layered children; else true and *z its
+ * \return false for in-flow, non-layered children; else true and *z its
  *	z level: its z-index, or for a positioned box with z-index auto, the
  *	highest z-index inside it (CSS 2.1 appendix E places those in the
  *	enclosing stacking context, above lower siblings)
@@ -2341,13 +2450,41 @@ static bool redraw_lifted_fixed(const html_content *html, struct box *child,
 	return true;
 }
 
+/* is b placed below the text of its stacking context, and how far */
+static inline bool redraw_below(const struct box *b, int *z)
+{
+	return b->style != NULL &&
+		css_computed_position(b->style) != CSS_POSITION_STATIC &&
+		css_computed_z_index(b->style, z) == CSS_Z_INDEX_SET && *z < 0;
+}
+
+/* The boxes in a line that go below the text (a backdrop made with ::before
+ * or ::after and z-index: -1) go below the lines and blocks beside it too:
+ * the line's parent draws them.  Whether a line has any is kept with it. */
+static bool redraw_line_below(const struct box *line)
+{
+	const struct box *b;
+	int z;
+
+	if (line->type != BOX_INLINE_CONTAINER)
+		return false;
+	if (!(line->flags & HOIST_Z_DONE)) {
+		for (b = line->children; b != NULL; b = b->next)
+			if (redraw_below(b, &z))
+				break;
+		((struct box *) line)->hoist_z = b != NULL;
+		((struct box *) line)->flags |= HOIST_Z_DONE;
+	}
+	return line->hoist_z != 0;
+}
+
 static bool html_redraw_box_children(const html_content *html, struct box *box,
 		int x_parent, int y_parent,
 		const struct rect *clip, float scale,
 		colour current_background_color,
 		const struct redraw_context *ctx)
 {
-	struct box *c;
+	struct box *c, *b;
 	bool positioned = false;
 	int zmin = 0, zmax = 0;
 
@@ -2356,6 +2493,12 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
 	 * positive z-index.  Most parents have no positioned child. */
 	for (c = box->children; c; c = c->next) {
 		int z;
+		if (redraw_line_below(c)) {
+			positioned = true;
+			for (b = c->children; b != NULL; b = b->next)
+				if (redraw_below(b, &z) && z < zmin)
+					zmin = z;
+		}
 		if (!redraw_child_layer(c, &z))
 			continue;
 		positioned = true;
@@ -2370,7 +2513,8 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
 		int pass, z, lo;
 		/* passes: 0 negative z, 1 in-flow, 2 floats, 3 auto/0,
 		 * 4 positive z (each z level in turn, lowest first) */
-		for (pass = 0; pass < 5; pass++) {
+		for (pass = box->type == BOX_INLINE_CONTAINER ? 1 : 0;
+				pass < 5; pass++) {
 			if (pass == 2) {
 				for (c = box->float_children; c; c = c->next_float)
 					if (!(c->flags & FLOAT_IN_LAYER) &&
@@ -2399,6 +2543,24 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
 							c->type == BOX_FLOAT_RIGHT ||
 							(c->flags & FLOAT_IN_LAYER))
 						continue;
+					for (b = pass == 0 && redraw_line_below(c) ?
+							c->children : NULL;
+							b != NULL; b = b->next) {
+						int bz;
+						if (!redraw_below(b, &bz) || bz < z)
+							continue;
+						if (bz == z) {
+							if (!html_redraw_box(html, b,
+								dx + c->x, dy + c->y,
+								clip, scale,
+								current_background_color,
+								ctx))
+								return false;
+						} else if (!have_next || bz < next) {
+							next = bz;
+							have_next = true;
+						}
+					}
 					pos = redraw_child_layer(c, &cz);
 					if (pass == 3 && !pos &&
 					    c->layer_floats != NULL &&
@@ -2626,6 +2788,36 @@ static void redraw_map_rect(const float *m, bool inverse,
 	}
 }
 
+/* the rectangle clip-path: inset() leaves of a box; x, y, w, h: its border
+ * box on the screen */
+static bool redraw_clip_inset(const html_content *html, const struct box *box,
+		int x, int y, int w, int h, float scale, struct rect *out)
+{
+	lwc_string *text = NULL;
+	int v[4], u[4], d[4], i;
+
+	css_computed_ns_clip(box->style, &text);
+	if (text == NULL || sscanf(lwc_string_data(text),
+			"%d %d %d %d %d %d %d %d", &v[0], &u[0], &v[1], &u[1],
+			&v[2], &u[2], &v[3], &u[3]) != 8)
+		return false;
+	for (i = 0; i < 4; i++) {
+		if (u[i] == CSS_UNIT_PCT)
+			d[i] = (int) (FIXTOFLT((css_fixed) v[i]) *
+					((i & 1) ? w : h) / 100);
+		else
+			d[i] = (int) (FIXTOFLT(css_unit_len2device_px(
+					box->style, &html->unit_len_ctx,
+					(css_fixed) v[i], (css_unit) u[i])) *
+					scale);
+	}
+	out->x0 = x + d[3];
+	out->y0 = y + d[0];
+	out->x1 = x + w - d[1];
+	out->y1 = y + h - d[2];
+	return true;
+}
+
 /**
  * Recursively draw a box.
  *
@@ -2657,7 +2849,7 @@ bool html_redraw_box(const html_content *html, struct box *box,
 	bool have_rot = false;
 	float rot_deg = 0;
 	int rot_ox = 0, rot_oy = 0;
-	struct rect r;
+	struct rect r, clip_inset;
 	struct rect rect;
 	int x_scrolled, y_scrolled;
 	struct box *bg_box = NULL;
@@ -2828,6 +3020,32 @@ bool html_redraw_box(const html_content *html, struct box *box,
 		}
 	}
 
+	/* clip-path: inset() cuts the box, what hangs out of it and its
+	 * shadow to a rectangle (which may be larger than the box) */
+	if (box->parent != NULL && box->style != NULL &&
+	    box->type != BOX_TEXT && box->type != BOX_INLINE_END &&
+	    redraw_clip_inset(html, box, x - border_left, y - border_top,
+			border_left + padding_width + border_right,
+			border_top + padding_height + border_bottom,
+			scale, &clip_inset)) {
+		if (clip_inset.x0 < clip->x0) clip_inset.x0 = clip->x0;
+		if (clip_inset.y0 < clip->y0) clip_inset.y0 = clip->y0;
+		if (clip_inset.x1 > clip->x1) clip_inset.x1 = clip->x1;
+		if (clip_inset.y1 > clip->y1) clip_inset.y1 = clip->y1;
+		if (clip_inset.x0 >= clip_inset.x1 ||
+		    clip_inset.y0 >= clip_inset.y1)
+			return true;
+		clip = &clip_inset;
+		if (r.x0 < clip->x0) r.x0 = clip->x0;
+		if (r.y0 < clip->y0) r.y0 = clip->y0;
+		if (r.x1 > clip->x1) r.x1 = clip->x1;
+		if (r.y1 > clip->y1) r.y1 = clip->y1;
+		if (r.x0 >= r.x1 || r.y0 >= r.y1)
+			return true;
+		if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
+			return false;
+	}
+
 	/* a transformed or translucent box: drawn off-screen, then put
 	 * on the page through its transform */
 	if (box->parent != NULL && redraw_layer_box == NULL &&
@@ -2907,6 +3125,14 @@ bool html_redraw_box(const html_content *html, struct box *box,
 	/* if visibility is hidden render children only */
 	if (box->style && css_computed_visibility(box->style) ==
 			CSS_VISIBILITY_HIDDEN) {
+		/* only what is in the clip: an area off the screen can't be
+		 * clipped to, and the error would end the whole redraw */
+		if (r.x0 < clip->x0) r.x0 = clip->x0;
+		if (r.y0 < clip->y0) r.y0 = clip->y0;
+		if (clip->x1 < r.x1) r.x1 = clip->x1;
+		if (clip->y1 < r.y1) r.y1 = clip->y1;
+		if (r.x0 >= r.x1 || r.y0 >= r.y1)
+			return true;
 		if ((ctx->plot->group_start) &&
 		    (ctx->plot->group_start(ctx, "hidden box") != NSERROR_OK))
 			return false;
@@ -2969,7 +3195,7 @@ bool html_redraw_box(const html_content *html, struct box *box,
 		if (clip->x1 < r.x1) r.x1 = clip->x1;
 		if (clip->y1 < r.y1) r.y1 = clip->y1;
 		/* no point trying to draw 0-width/height boxes */
-		if (r.x0 == r.x1 || r.y0 == r.y1)
+		if (r.x0 >= r.x1 || r.y0 >= r.y1)
 			/* not an error */
 			return ((!ctx->plot->group_end) ||
 				(ctx->plot->group_end(ctx) == NSERROR_OK));
@@ -3108,6 +3334,8 @@ bool html_redraw_box(const html_content *html, struct box *box,
 			}
 			if (html_rr.box == box)
 				rounded = html_redraw_rounded_border(box,
+						ctx, &r, scale) ||
+					html_redraw_rounded_sides(box,
 						ctx, &r, scale);
 		}
 		if (!rounded && !html_redraw_borders(box, x_parent, y_parent,

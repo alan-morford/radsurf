@@ -6,7 +6,8 @@
  * localStorage.  The list is one entry.  An entry cannot be replaced, so
  * two names take turns: the new list is stored before the old one goes.
  *
- * list: {seq, logins: [{o: origin, u: user name, p: password}], never: [origin]}
+ * list: {seq, logins: [{o: origin, u: user name, p: password}], never: [origin],
+ *	pin: what is asked before the list is shown}
  */
 var NetSurfLogins = {
 	names: ["logins-a", "logins-b"],
@@ -173,6 +174,13 @@ var NetSurfLogins = {
 		this.change(function(l) {
 			l.logins = [];
 			l.never = [];
+			delete l.pin;
+		}, inDone);
+	},
+	/* the PIN that opens the list of passwords: kept with them */
+	setPin: function(inPin, inDone) {
+		this.change(function(l) {
+			l.pin = inPin;
 		}, inDone);
 	},
 	/* whether to offer saving (Preferences) */
@@ -238,6 +246,9 @@ enyo.kind({
 	kind: "ModalDialog",
 	width: "600px",
 	caption: $L("Saved Passwords"),
+	events: {
+		onChangePin: ""
+	},
 	components: [
 		{name: "scroller", kind: "Scroller", height: "360px", autoHorizontal: false, horizontal: false, components: [
 			{name: "list", kind: "VirtualRepeater", onSetupRow: "setupRow", components: [
@@ -246,7 +257,7 @@ enyo.kind({
 						{name: "site", className: "enyo-text-ellipsis"},
 						{name: "user", className: "login-list-user enyo-text-ellipsis"}
 					]},
-					{kind: "Button", name: "show", caption: $L("Show"), onclick: "showClick"},
+					{kind: "Button", name: "show", className: "login-list-show", caption: $L("Show"), onclick: "showClick"},
 					{kind: "Button", caption: $L("Delete"), className: "enyo-button-negative", onclick: "deleteClick"}
 				]}
 			]},
@@ -254,6 +265,7 @@ enyo.kind({
 		]},
 		{layoutKind: "HFlexLayout", components: [
 			{kind: "Button", flex: 1, name: "all", className: "enyo-button-negative", onclick: "allClick"},
+			{kind: "Button", flex: 1, name: "pin", caption: $L("Change PIN"), onclick: "doChangePin"},
 			{kind: "Button", flex: 1, caption: $L("Done"), onclick: "close"}
 		]}
 	],
@@ -276,6 +288,7 @@ enyo.kind({
 			this.$.empty.setContent(l ? $L("No saved passwords") : $L("The saved passwords could not be read."));
 			this.$.empty.setShowing(!this.items.length);
 			this.$.all.setDisabled(!this.items.length && !this.nevers);
+			this.$.pin.setShowing(!!(l && l.pin));
 			this.$.all.setCaption($L("Delete All"));
 			this.sure = false;
 			this.$.list.render();
@@ -320,5 +333,144 @@ enyo.kind({
 		if (this.$.list) {
 			this.$.list.render();
 		}
+	}
+});
+
+/* asks for the PIN of the saved passwords, or for a new one (twice) */
+enyo.kind({
+	name: "NetSurfPinDialog",
+	kind: "ModalDialog",
+	width: "340px",
+	dismissWithClick: false,
+	length: 4,
+	components: [
+		{name: "text", className: "netsurf-prompt-text"},
+		{name: "dots", className: "pin-dots"},
+		{name: "note", className: "netsurf-prompt-sub pin-note"},
+		{className: "pin-pad", components: [
+			{kind: "Control", className: "pin-key", content: "1", value: "1", onclick: "keyClick"},
+			{kind: "Control", className: "pin-key", content: "2", value: "2", onclick: "keyClick"},
+			{kind: "Control", className: "pin-key", content: "3", value: "3", onclick: "keyClick"},
+			{kind: "Control", className: "pin-key", content: "4", value: "4", onclick: "keyClick"},
+			{kind: "Control", className: "pin-key", content: "5", value: "5", onclick: "keyClick"},
+			{kind: "Control", className: "pin-key", content: "6", value: "6", onclick: "keyClick"},
+			{kind: "Control", className: "pin-key", content: "7", value: "7", onclick: "keyClick"},
+			{kind: "Control", className: "pin-key", content: "8", value: "8", onclick: "keyClick"},
+			{kind: "Control", className: "pin-key", content: "9", value: "9", onclick: "keyClick"},
+			{kind: "Control", className: "pin-key pin-none", content: "\u00a0", value: "", onclick: "keyClick"},
+			{kind: "Control", className: "pin-key", content: "0", value: "0", onclick: "keyClick"},
+			{kind: "Control", className: "pin-key", content: "\u2190", value: "\u2190", onclick: "keyClick"}
+		]},
+		{name: "forgot", kind: "Button", className: "enyo-button-negative", onclick: "forgotClick"},
+		{kind: "Button", caption: $L("Cancel"), onclick: "close"}
+	],
+	/* inPin: the PIN to ask for, or "" to have one chosen */
+	start: function(inPin, inDone) {
+		this.pin = inPin;
+		this.done = inDone;
+		this.first = "";
+		this.sure = false;
+		this.openAtCenter();
+		this.$.forgot.setCaption($L("Forgot PIN"));
+		this.$.forgot.setShowing(!!inPin);
+		this.ask("");
+	},
+	close: function() {
+		this.inherited(arguments);
+		this.pin = this.typed = this.first = "";
+	},
+	ask: function(inNote) {
+		this.typed = "";
+		this.$.text.setContent(this.pin ? $L("Enter your PIN") :
+			this.first ? $L("Enter the new PIN again") : $L("Choose a PIN for your saved passwords"));
+		this.$.note.setContent(inNote || "\u00a0");
+		this.dots();
+	},
+	dots: function() {
+		var s = "", i;
+		for (i = 0; i < this.length; i++) {
+			s += i < this.typed.length ? "\u25CF" : "\u25CB";
+		}
+		this.$.dots.setContent(s);
+	},
+	/* five wrong ones in a row, and the next has to wait */
+	wait: function() {
+		var t = Number(localStorage.getItem("netsurf.pinWait") || 0) - new Date().getTime();
+		return t > 0 && t <= 60000 ? Math.ceil(t / 1000) : 0;
+	},
+	keyClick: function(inSender) {
+		var k = inSender.value, n;
+		if (!k || this.busy) {
+			return;
+		}
+		if (k == "\u2190") {
+			this.typed = this.typed.slice(0, -1);
+			this.dots();
+			return;
+		}
+		if (this.pin && (n = this.wait())) {
+			this.$.note.setContent($L("Too many tries. Wait ") + n + $L(" seconds."));
+			return;
+		}
+		if (this.typed.length < this.length) {
+			this.typed += k;
+			this.dots();
+		}
+		if (this.typed.length == this.length) {
+			this.busy = true;
+			setTimeout(enyo.bind(this, "check"), 120);
+		}
+	},
+	check: function() {
+		var t = this.typed, n;
+		this.busy = false;
+		if (!this.isOpen) {
+			return;
+		}
+		if (this.pin) {
+			if (t == this.pin) {
+				localStorage.removeItem("netsurf.pinTries");
+				this.finish();
+				return;
+			}
+			n = Number(localStorage.getItem("netsurf.pinTries") || 0) + 1;
+			if (n >= 5) {
+				n = 0;
+				localStorage.setItem("netsurf.pinWait", String(new Date().getTime() + 60000));
+			}
+			localStorage.setItem("netsurf.pinTries", String(n));
+			this.ask(n ? $L("Wrong PIN") : $L("Too many tries. Wait a minute."));
+		} else if (!this.first) {
+			this.first = t;
+			this.ask("");
+		} else if (t != this.first) {
+			this.first = "";
+			this.ask($L("Those did not match. Try again."));
+		} else {
+			NetSurfLogins.setPin(t, enyo.bind(this, function(ok) {
+				if (ok) {
+					this.finish();
+				} else {
+					this.first = "";
+					this.ask($L("The PIN could not be saved."));
+				}
+			}));
+		}
+	},
+	finish: function() {
+		var f = this.done;
+		this.close();
+		if (f) {
+			f();
+		}
+	},
+	forgotClick: function() {
+		if (!this.sure) {
+			this.sure = true;
+			this.$.note.setContent($L("This deletes all your saved passwords."));
+			this.$.forgot.setCaption($L("Delete All and Reset PIN"));
+			return;
+		}
+		NetSurfLogins.clear(enyo.bind(this, "finish"));
 	}
 });

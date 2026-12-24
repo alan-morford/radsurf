@@ -24,12 +24,18 @@
 #include "netsurf/browser_window.h"
 #include "desktop/browser_private.h"
 #include "desktop/textarea.h"
+#include "desktop/gui_internal.h"
+#include "netsurf/misc.h"
+#include "netsurf/keypress.h"
+#include "netsurf/mouse.h"
 
 #include "html/html.h"
 #include "html/private.h"
 #include "html/box.h"
 #include "html/form_internal.h"
+#include "html/interaction.h"
 #include "html/login.h"
+#include "html/box_inspect.h"
 
 /* front end (webos.c) */
 void webos_login_submitted(const char *origin, const char *user,
@@ -318,6 +324,106 @@ static bool login_set(html_content *html, struct form_control *c,
 	return true;
 }
 
+/** how long after filling a login in it is sent: scripts that watch the
+ * fields enable the button in this time */
+#define LOGIN_SEND_MS 500
+
+/** whether a node is in a form */
+static bool login_in_form(dom_node *n, const void *form)
+{
+	dom_node *p;
+	bool in = false;
+
+	n = dom_node_ref(n);
+	while (n != NULL && !in) {
+		in = (const void *) n == form;
+		p = NULL;
+		if (!in && dom_node_get_parent_node(n, &p) != DOM_NO_ERR)
+			p = NULL;
+		dom_node_unref(n);
+		n = p;
+	}
+	if (n != NULL)
+		dom_node_unref(n);
+	return in;
+}
+
+/**
+ * Press the button of the form a login was just filled in, as the user
+ * would.  Not when the form wants more than the login: another field, a
+ * captcha, a button that is still disabled.
+ */
+static void login_send(void *p)
+{
+	html_content *html = p;
+	struct content_html_iframe *fr;
+	struct form_control *c, *button = NULL, *field;
+	struct login_fields l;
+	struct form *f;
+	struct html_hit over = { NULL };
+	struct box *b, *hit = NULL;
+	int x, y, bx = 0, by = 0;
+
+	if (html->webos_closed || html->bw == NULL || html->layout == NULL ||
+	    tapped_page != html || tapped_form == NULL)
+		return;
+	login_find(html, tapped_form, &l);
+	field = l.npass == 1 ? l.pass[0] : l.user;
+	if (l.new_pass || field == NULL || !login_has_text(field) ||
+	    (l.user != NULL && !login_has_text(l.user)))
+		return;
+
+	for (f = html->forms; f != NULL; f = f->prev) {
+		for (c = f->controls; c != NULL; c = c->next) {
+			if (c->node == NULL || !login_visible(c) ||
+			    login_form_of(c) != tapped_form)
+				continue;
+			if ((c->type == GADGET_TEXTBOX ||
+			     c->type == GADGET_TEXTAREA ||
+			     c->type == GADGET_PASSWORD) && !c->disabled &&
+			    !login_has_text(c))
+				return;
+			if (c->type == GADGET_SUBMIT && button == NULL)
+				button = c;
+		}
+	}
+	for (fr = html->iframe; fr != NULL; fr = fr->next)
+		if (fr->box != NULL && fr->box->node != NULL &&
+		    fr->box->width > 40 && fr->box->height > 30 &&
+		    login_in_form(fr->box->node, tapped_form))
+			return;
+
+	if (button == NULL) {
+		/* sent by a script: Enter in the field, where the user is */
+		if (html->focus_type == HTML_FOCUS_TEXTAREA)
+			browser_window_key_press(html->bw, NS_KEY_NL);
+		return;
+	}
+	if (button->disabled)
+		return;
+	box_coords(button->box, &x, &y);
+	x += button->box->padding[LEFT] + button->box->width / 2;
+	y += button->box->padding[TOP] + button->box->height / 2;
+	/* something may lie over it (a dialog that came up) */
+	for (b = html->layout; (b = box_at_point(&html->unit_len_ctx, b, x, y,
+			&bx, &by)) != NULL; )
+		if (!html_hit_skip(b) && html_hit_over(b, &over))
+			hit = b;
+	while (hit != NULL && hit != button->box)
+		hit = hit->parent;
+	if (hit == NULL)
+		return;
+	html_mouse_action(&html->base, html->bw, BROWSER_MOUSE_CLICK_1, x, y);
+}
+
+/* exported interface documented in html/login.h */
+void html_login_forget(html_content *html)
+{
+	guit->misc->schedule(-1, login_send, html);
+	if (tapped_page == html)
+		tapped_page = tapped_form = NULL;
+}
+
 /* exported interface documented in html/login.h */
 bool html_login_fill(struct content *c, const char *origin,
 		const char *user, const char *pass)
@@ -344,6 +450,8 @@ bool html_login_fill(struct content *c, const char *origin,
 	login_find(html, tapped_form, &l);
 	if (l.npass == 1 && !l.new_pass)
 		done = login_set(html, l.pass[0], pass) || done;
+	if (done)
+		guit->misc->schedule(LOGIN_SEND_MS, login_send, html);
 	return done;
 }
 

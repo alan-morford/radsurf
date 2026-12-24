@@ -1,0 +1,16 @@
+<!DOCTYPE html><title>frames by name</title><body><script>
+/* page 'top' holds a and b; b finds a by name through parent.frames and by
+ * number, posts to it; a answers its sender.  Then c is added and a hidden:
+ * neither may load again (count stays 1). */
+var got = [], loads = {};
+addEventListener('message', function (e) { if (e.data.load) loads[e.data.load] = (loads[e.data.load] || 0) + 1; if (e.data.say) got.push(e.data.say); });
+function add(n) { var f = document.createElement('iframe'); f.name = n; f.id = 'f' + n; f.width = 120; f.height = 40; f.src = 'frame-find-child.html?' + n; document.body.appendChild(f); return f; }
+add('a-x'); add('b-x');
+setTimeout(function () { document.getElementById('fb-x').contentWindow.postMessage({ go: 1 }, '*'); }, 2500);
+setTimeout(function () { add('c-x'); }, 3500);
+setTimeout(function () { document.getElementById('fa-x').style.display = 'none'; }, 4500);
+setTimeout(function () { document.getElementById('fa-x').style.display = ''; }, 5200);
+setTimeout(function () { document.getElementById('fc-x').remove(); }, 5900);
+setTimeout(function () { document.getElementById('fb-x').contentWindow.postMessage({ go: 1 }, '*'); }, 6500);
+setTimeout(function () { console.log('FF ' + JSON.stringify(loads) + ' ' + got.join(' ') + ' len ' + frames.length); }, 7500);
+</script>

@@ -65,6 +65,9 @@ void webos_pdl_init(void);
 /** Text entry focus changed; show/hide the system keyboard. */
 void webos_keyboard_want(bool want);
 
+/** Put the keyboard away: a page starts to load. */
+void webos_keyboard_dismiss(void);
+
 /* the caret is being put back after a new layout: not a user action */
 extern bool webos_caret_restoring;
 
@@ -159,8 +162,14 @@ void webos_gui_navigate(const char *url);
 /** reload the Home page (and the data it loads), if it is showing */
 void webos_gui_reload_start(void);
 
-/** write the Home page's most visited pages (topsites.js) */
-void webos_write_top_sites(void);
+/** the Home page's HTML, to be freed, or NULL */
+char *webos_start_page(size_t *len);
+/** is the page on screen on its way to the Home page */
+bool webos_gui_wants_start(void);
+/** the same, until its icons are there too (two seconds at most) */
+bool webos_gui_start_loading(void);
+/** the width pages are laid out for */
+int webos_gui_page_width(void);
 
 /** the Shift / Ctrl keys held when the key being handled was pressed, as
  * fbtk_modifier_type bits: widgets track them from their own key events,
@@ -180,9 +189,20 @@ void webos_save_favicon(const char *page, struct hlcache_handle *icon);
 
 /** whether a tap at x,y is on back/forward (when usable), stop or reload */
 bool webos_gui_toolbar_nav_hit(int x, int y);
+
+/** whether the address bar has the input focus */
+bool webos_gui_url_focused(void);
+
+/** raise or lower the keyboard as last wanted (a scheduled callback) */
+void webos_keyboard_apply(void *p);
 void webos_gui_paste(const char *text);
 void webos_gui_reload(void);
 void webos_gui_toggle_site_js(void);
+/** ask the site showing for its mobile pages, or no longer */
+void webos_gui_toggle_site_mobile(void);
+
+/** let the adverts of the site showing through, or no longer */
+void webos_gui_toggle_site_ads(void);
 void webos_gui_site_refresh(void);
 void webos_gui_reader(void);
 
@@ -254,7 +274,8 @@ enum webos_input_kind {
 	WEBOS_INPUT_MOVE,	/**< first finger moved */
 	WEBOS_INPUT_DOWN,	/**< first finger down */
 	WEBOS_INPUT_UP,		/**< first finger lifted */
-	WEBOS_INPUT_OTHER	/**< anything else (keys, second finger...) */
+	WEBOS_INPUT_KEY,	/**< a key; *x is its nsfb code */
+	WEBOS_INPUT_OTHER	/**< anything else (second finger...) */
 };
 
 /**
@@ -271,5 +292,8 @@ bool webos_is_start_page(const char *url);
 
 /** a finger went down anywhere (closes the card's edit bar) */
 void webos_touch_down_hook(void);
+
+/** Nearly out of memory: close the page under an opened window (window.open) */
+void webos_gui_drop_covered(void);
 
 #endif

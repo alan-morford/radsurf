@@ -44,6 +44,7 @@
 #include <dom/dom.h>
 
 #include "utils/log.h"
+#include "utils/webos_busy.h"
 #include "utils/talloc.h"
 #include "utils/utils.h"
 #include "utils/utf8.h"
@@ -1295,7 +1296,7 @@ static void layout_flex_item_contribution(struct box *child,
 	const css_unit_ctx *ctx = &content->unit_len_ctx;
 	css_fixed value = 0;
 	css_unit unit = CSS_UNIT_PX;
-	int fixed = 0, base = AUTO, floor = 0;
+	int fixed = 0, inner = 0, base = AUTO, floor = 0;
 	float frac = 0;
 	bool border_box, basis = false;
 
@@ -1305,12 +1306,17 @@ static void layout_flex_item_contribution(struct box *child,
 	border_box = css_computed_box_sizing(child->style) ==
 			CSS_BOX_SIZING_BORDER_BOX;
 	calculate_mbp_width(ctx, child->style, LEFT,
-			true, !border_box, !border_box, &fixed, &frac);
+			true, false, false, &fixed, &frac);
 	calculate_mbp_width(ctx, child->style, RIGHT,
-			true, !border_box, !border_box, &fixed, &frac);
+			true, false, false, &fixed, &frac);
+	calculate_mbp_width(ctx, child->style, LEFT,
+			false, true, true, &inner, &frac);
+	calculate_mbp_width(ctx, child->style, RIGHT,
+			false, true, true, &inner, &frac);
 
-#define OUTER(v, u) (FIXTOINT(css_unit_len2device_px(child->style, ctx, \
-		(v), (u))) + fixed)
+	/* (never less than its padding and border) */
+#define OUTER(v, u) (max(FIXTOINT(css_unit_len2device_px(child->style, ctx, \
+		(v), (u))) - (border_box ? inner : 0), 0) + inner + fixed)
 
 	if (css_computed_flex_basis(child->style, &value, &unit) ==
 			CSS_FLEX_BASIS_SET) {
@@ -1676,8 +1682,11 @@ static void layout_minmax_block(
 		}
 	}
 
-	/* fixed width takes priority */
-	if (block->type != BOX_TABLE_CELL && !lh__box_is_flex_item(block)) {
+	/* fixed width takes priority (a row's or grid's items: see
+	 * layout_flex_item_contribution) */
+	if (block->type != BOX_TABLE_CELL && (!lh__box_is_flex_item(block) ||
+			(!layout_box_is_grid(block->parent) &&
+			 !lh__flex_main_is_horizontal(block->parent)))) {
 		bool border_box = bs == CSS_BOX_SIZING_BORDER_BOX;
 		enum css_max_width_e max_type;
 		enum css_min_width_e min_type;
@@ -2349,6 +2358,103 @@ static void layout_block_add_scrollbar(struct box *box, int which)
 
 
 /**
+ * How ready a table row is to take spare height: 2 for a body row of
+ * automatic height, 1 for a body row with a height, 0 for header and footer.
+ */
+static int layout_table_row_class(const struct box *group,
+		const struct box *row)
+{
+	const struct box *c;
+	css_fixed v;
+	css_unit u;
+
+	if (group->style != NULL) {
+		uint8_t d = css_computed_display_static(group->style);
+		if (d == CSS_DISPLAY_TABLE_HEADER_GROUP ||
+		    d == CSS_DISPLAY_TABLE_FOOTER_GROUP)
+			return 0;
+	}
+	if (row->style != NULL && css_computed_height(row->style, &v, &u) ==
+			CSS_HEIGHT_SET)
+		return 1;
+	for (c = row->children; c != NULL; c = c->next)
+		if (c->rows == 1 && c->style != NULL &&
+		    css_computed_height(c->style, &v, &u) == CSS_HEIGHT_SET)
+			return 1;
+	return 2;
+}
+
+
+/**
+ * Share a table's spare height out over its rows as browsers do: over the
+ * body rows of automatic height, in proportion to their heights; without
+ * any, over the other body rows, else over all.
+ *
+ * \param table  table whose rows have been laid out
+ * \param spare  height to add, more than 0
+ */
+static void layout_table_share_height(struct box *table, int spare)
+{
+	struct box *group, *row, *c, *r, *q;
+	int cls = 0, total = 0, rows = 0, left = spare, y = 0;
+
+	for (group = table->children; group; group = group->next)
+		for (row = group->children; row; row = row->next) {
+			int k = layout_table_row_class(group, row);
+			if (k < cls)
+				continue;
+			if (k > cls) {
+				cls = k;
+				total = rows = 0;
+			}
+			total += row->height;
+			rows++;
+		}
+
+	for (group = table->children; group && rows > 0; group = group->next) {
+		int in_group = 0;
+		group->y += y;
+		for (row = group->children; row; row = row->next) {
+			int more;
+			row->y += in_group;
+			if (rows == 0 ||
+			    layout_table_row_class(group, row) != cls)
+				continue;
+			/* (the last takes what the divisions left over) */
+			if (rows == 1)
+				more = left;
+			else if (total > 0)
+				more = (int) ((long long) spare *
+						row->height / total);
+			else
+				more = left / rows;
+			rows--;
+			left -= more;
+			row->height += more;
+			in_group += more;
+			for (c = row->children; c; c = c->next)
+				c->padding[BOTTOM] += more;
+			/* cells from rows above that reach into this one */
+			for (r = group->children; r != row; r = r->next) {
+				unsigned int n = 0;
+				for (q = r; q != row; q = q->next)
+					n++;
+				for (c = r->children; c; c = c->next)
+					if (c->rows > n)
+						c->padding[BOTTOM] += more;
+			}
+		}
+		group->height += in_group;
+		y += in_group;
+		/* the groups after the last growing row move too */
+		if (rows == 0)
+			for (q = group->next; q; q = q->next)
+				q->y += y;
+	}
+}
+
+
+/**
  * Moves the children of a box by a specified amount
  *
  * \param  box  top of tree of boxes
@@ -2884,8 +2990,9 @@ bool layout_table(
 	}
 	/* Table height is either the height of the contents, or specified
 	 * height if greater */
+	if (min_height > table_height)
+		layout_table_share_height(table, min_height - table_height);
 	table_height = max(table_height, min_height);
-	/** \todo distribute spare height over the row groups / rows / cells */
 
 	/* perform vertical alignment */
 	for (row_group = table->children; row_group;
@@ -4842,6 +4949,7 @@ bool layout_block_context(
 	assert(block->width != UNKNOWN_WIDTH);
 	assert(block->width != AUTO);
 
+	WEBOS_BUSY();
 	block->float_children = NULL;
 	block->cached_place_below_level = 0;
 	block->clear_level = 0;
@@ -5950,7 +6058,7 @@ layout_absolute(struct box *box,
 			containing_block->type == BOX_INLINE_FLEX ||
 			containing_block->type == BOX_TABLE_CELL;
 	bool forced_height = false;
-	bool static_x, static_y;
+	bool static_x, static_y, from_bottom;
 	int fx = 0, fy = 0;	/* static position: half free spaces */
 	const struct box *parent = box->parent;
 
@@ -5982,6 +6090,7 @@ layout_absolute(struct box *box,
 
 	static_x = left == AUTO && right == AUTO;
 	static_y = top == AUTO && bottom == AUTO;
+	from_bottom = top == AUTO && bottom != AUTO;
 	if ((static_x || static_y) && parent != NULL && parent->style != NULL) {
 		if (parent->type == BOX_FLEX ||
 				parent->type == BOX_INLINE_FLEX) {
@@ -6036,6 +6145,22 @@ layout_absolute(struct box *box,
 		box->flags |= DEFINITE_H;
 		if (width == AUTO)
 			width = layout_aspect_width(box, height);
+	}
+
+	if (width == AUTO && left != AUTO && right != AUTO &&
+			box->style != NULL && box->max_width != UNKNOWN_MAX_WIDTH &&
+			css_computed_width_fit_content(box->style)) {
+		/* between its offsets, but no wider than its contents (a
+		 * dialog); auto margins then centre it */
+		int mbp = (margin[LEFT] == AUTO ? 0 : margin[LEFT]) +
+				border[LEFT].width + padding[LEFT] +
+				padding[RIGHT] + border[RIGHT].width +
+				(margin[RIGHT] == AUTO ? 0 : margin[RIGHT]);
+
+		width = min(max(box->min_width, containing_block->width -
+				left - right), box->max_width) - mbp;
+		if (width < 0)
+			width = 0;
 	}
 
 	/* 10.3.7 */
@@ -6364,6 +6489,11 @@ layout_absolute(struct box *box,
 				fy / 2;
 
 	box->y = top + margin[TOP] + border[TOP].width - cy;
+	box->height = height;
+	/* (percentages are of the padding box) */
+	if (layout_apply_minmax_height(&content->unit_len_ctx, box,
+			containing_block) && from_bottom)
+		box->y += height - box->height;
 	if (cb_padding) {
 		/* Block-level ancestor => reset container's height */
 		containing_block->height -= containing_block->padding[TOP] +
@@ -6371,12 +6501,32 @@ layout_absolute(struct box *box,
 	} else {
 		/** \todo Inline ancestors */
 	}
-	box->height = height;
-	layout_apply_minmax_height(&content->unit_len_ctx, box, containing_block);
 
 	return true;
 }
 
+
+/* a transform other than none: such a box is the containing block of its
+ * absolute and fixed descendants (CSS Transforms 1).  One that changes
+ * nothing (translateZ(0)) counts as none, also for getComputedStyle */
+static bool layout_box_transformed(const struct box *box)
+{
+	css_fixed l = 0;
+	css_unit u = CSS_UNIT_PX;
+	const css_computed_style *s = box->style;
+
+	if (s == NULL || box->type == BOX_INLINE ||
+			box->type == BOX_INLINE_END || box->type == BOX_TEXT ||
+			box->type == BOX_BR)
+		return false;
+#define NOT(f, d) (css_computed_ns_##f(s, &l, &u) == CSS_NS_TRANSLATE_SET && \
+		l != INTTOFIX(d))
+	return NOT(translate_x, 0) || NOT(translate_y, 0) || NOT(rotate, 0) ||
+			NOT(tscale_x, 1) || NOT(tscale_y, 1) || NOT(tskew, 0) ||
+			NOT(itrans_x, 0) || NOT(itrans_y, 0) ||
+			NOT(irotate, 0) || NOT(iscale_x, 1) || NOT(iscale_y, 1);
+#undef NOT
+}
 
 /**
  * Recursively layout and position absolutely positioned boxes.
@@ -6415,9 +6565,16 @@ layout_position_absolute(struct box *box,
 				 * as for boxes with no positioned ancestor),
 				 * not the nearest positioned ancestor */
 				cb = box;
-				while (cb->parent != NULL)
+				while (cb->parent != NULL &&
+						!layout_box_transformed(cb))
 					cb = cb->parent;
 				box_coords(box, &x, &y);
+				if (cb->parent != NULL) {
+					int tx, ty;
+					box_coords(cb, &tx, &ty);
+					x -= tx;
+					y -= ty;
+				}
 			}
 			if (cb->parent == NULL) {
 				/* the initial containing block is as high as
@@ -6450,8 +6607,11 @@ layout_position_absolute(struct box *box,
 				return false;
 			if (!layout_position_absolute(c, c, 0, 0, content))
 				return false;
-		} else if (c->style && css_computed_position(c->style) ==
-				CSS_POSITION_RELATIVE) {
+		} else if (c->style && (css_computed_position(c->style) ==
+				CSS_POSITION_RELATIVE ||
+				css_computed_position(c->style) ==
+				CSS_POSITION_STICKY ||
+				layout_box_transformed(c))) {
 			if (!layout_position_absolute(c, c, 0, 0, content))
 				return false;
 		} else {
@@ -6489,6 +6649,31 @@ layout_position_absolute(struct box *box,
 
 
 /**
+ * Whether percentages of a block's height resolve (CSS 2.1 10.5): its height
+ * is set, or a percentage of one that is.
+ */
+static bool layout_height_resolves(const struct box *b)
+{
+	css_fixed value = 0;
+	css_unit unit = CSS_UNIT_PX;
+
+	for (; b != NULL; b = b->parent) {
+		if (b->style == NULL || b->type == BOX_INLINE_CONTAINER)
+			continue;	/* anonymous */
+		if (b->flags & DEFINITE_H)
+			return true;
+		if (css_computed_height(b->style, &value, &unit) !=
+				CSS_HEIGHT_SET)
+			return false;
+		if (unit != CSS_UNIT_PCT ||
+		    css_computed_position(b->style) == CSS_POSITION_ABSOLUTE ||
+		    css_computed_position(b->style) == CSS_POSITION_FIXED)
+			return true;
+	}
+	return true;	/* of the viewport */
+}
+
+/**
  * Compute a box's relative offset as per CSS 2.1 9.4.3
  *
  * \param  unit_len_ctx  Length conversion context
@@ -6517,8 +6702,27 @@ static void layout_compute_relative_offset(
 		containing_block = box->parent;
 	}
 
+	/* percentages are of the block around the line */
+	while (containing_block->type == BOX_INLINE_CONTAINER &&
+			containing_block->parent != NULL)
+		containing_block = containing_block->parent;
+
 	layout_compute_offsets(unit_len_ctx, box, containing_block,
 			&top, &right, &bottom, &left);
+
+	/* CSS 2.1 9.3.2: a percentage top or bottom is auto when the height
+	 * of the containing block depends on its content */
+	if ((top != AUTO || bottom != AUTO) &&
+	    !layout_height_resolves(containing_block)) {
+		css_fixed v = 0;
+		css_unit t = CSS_UNIT_PX, b = CSS_UNIT_PX;
+		/* (libcss gives one as minus the other if only one is set) */
+		if ((css_computed_top(box->style, &v, &t) == CSS_TOP_SET &&
+				t == CSS_UNIT_PCT) ||
+		    (css_computed_bottom(box->style, &v, &b) ==
+				CSS_BOTTOM_SET && b == CSS_UNIT_PCT))
+			top = bottom = AUTO;
+	}
 
 	if (left == AUTO && right == AUTO)
 		left = right = 0;

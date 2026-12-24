@@ -38,7 +38,7 @@ enyo.kind({
 		/* save or fill in a login */
 		{name: "loginBar", kind: "NetSurfLoginBar", onPick: "loginPick"},
 		{name: "findBar", kind: "NetSurfFindBar", onFind: "findText", onClose: "findClose"},
-		{name: "filePicker", kind: "FilePicker", onPickFile: "filePicked"},
+		{name: "filePicker", kind: "NetSurfFilePicker", onList: "pickList", onPick: "pickDone"},
 		{name: "importWallpaperService", kind: "PalmService", service: "palm://com.palm.systemservice/",
 			method: "wallpaper/importWallpaper", onSuccess: "wallpaperImported", onFailure: "wallpaperError"},
 		{name: "setWallpaperService", kind: "PalmService", service: "palm://com.palm.systemservice/",
@@ -64,7 +64,7 @@ enyo.kind({
 							icon: "images/toaster-icon-downloads.png", onclick: "showDownloads"}
 					]}
 				]},
-				{name: "drawerPane", kind: "Pane", flex: 1, components: [
+				{name: "drawerPane", kind: "Pane", flex: 1, transitionKind: "enyo.transitions.Simple", components: [
 					{name: "bookmarks", kind: "NetSurfBookmarkList", onSelectItem: "selectItem",
 						onEditItem: "editBookmark", onAddBookmark: "addBookmark", onClose: "closeToaster"},
 					{name: "history", kind: "NetSurfHistoryList", onSelectItem: "selectItem",
@@ -114,6 +114,8 @@ enyo.kind({
 			{name: "readerItem", caption: $L("Reader View"), onclick: "openReader"},
 			{name: "privateItem", caption: $L("New Private Card"), onclick: "openPrivate"},
 			{caption: $L("Find in Page"), onclick: "openFind"},
+			{name: "siteMobile", caption: $L("Request Mobile Site"), onclick: "toggleSiteMobile", showing: false},
+			{name: "siteAds", caption: $L("Allow Ads on This Site"), onclick: "toggleSiteAds", showing: false},
 			{name: "siteJs", caption: $L("Disable JavaScript on This Site"), onclick: "toggleSiteJs", showing: false},
 			{caption: $L("Preferences"), onclick: "openPrefs"},
 			{caption: $L("Report"), onclick: "reportIssue"},
@@ -169,6 +171,8 @@ enyo.kind({
 		this.$.plugin.addCallback("closeMenus", enyo.bind(this, "closeMenus"), true);
 		this.$.plugin.addCallback("editMenu", enyo.bind(this, "editMenu"), true);
 		this.$.plugin.addCallback("pickFile", enyo.bind(this, "pickFile"), true);
+		this.$.plugin.addCallback("dirChunk", enyo.bind(this, function(s) { this.$.filePicker.chunk(s); }), true);
+		this.$.plugin.addCallback("dirDone", enyo.bind(this, function() { this.$.filePicker.done(); }), true);
 		this.$.plugin.addCallback("findResult", enyo.bind(this, "findResult"), true);
 		this.$.plugin.addCallback("urlSuggest", enyo.bind(this, "urlSuggest"), true);
 		/* DEBUG-BEGIN (removed from release packages) */
@@ -197,6 +201,7 @@ enyo.kind({
 	},
 	windowDeactivated: function() {
 		this.hidden = true;
+		this.$.prefs.lock();
 		this.tellVisible("0");
 	},
 	tellVisible: function(v) {
@@ -226,6 +231,7 @@ enyo.kind({
 		this.plugH = h;
 		this.$.plugin.setWidth(w);
 		this.$.plugin.setHeight(h);
+		this.fitUpdate();
 	},
 	pluginReady: function() {
 		this.ready = true;
@@ -316,7 +322,8 @@ enyo.kind({
 				}
 			}
 		}
-		if (this.downloadsShowing()) {
+		/* (a quick one ends while the drawer still slides in) */
+		if (this.downloadsShowing() || d.state == "done" || d.state == "failed") {
 			this.$.downloads.setDownloads(this.downloadList);
 		}
 	},
@@ -353,27 +360,12 @@ enyo.kind({
 		this.$.downloads.setDownloads(this.downloadList);
 		this.command("navigate", inItem.url);
 	},
-	/* the Home page shows the last 15 sites visited (one per host, the
-	 * latest page there) and marks the bookmarked ones: the plugin keeps
-	 * a copy for it.  History changes on every page, so that is batched. */
+	/* the Home page marks the bookmarked sites: the plugin keeps a copy */
 	sendStartBookmarks: function(inKey) {
-		if (this.isPrivate) {
+		if (this.isPrivate || inKey == "history") {
 			return;
 		}
-		if (inKey == "history") {
-			enyo.job("radsurf-startbm", enyo.bind(this, "sendStartBookmarks"), 2000);
-			return;
-		}
-		var seen = {}, sites = [], h = NetSurfStore.history(), i, m, host;
-		for (i = 0; i < h.length && sites.length < 15; i++) {
-			m = /^https?:\/\/([^\/:?#]+)/i.exec(h[i].url || "");
-			host = m && m[1].toLowerCase().replace(/^www\./, "");
-			if (host && !seen[host]) {
-				seen[host] = true;
-				sites.push({title: String(h[i].title || "").slice(0, 120), url: String(h[i].url).slice(0, 2000)});
-			}
-		}
-		this.command("startBookmarks", enyo.json.stringify({history: sites,
+		this.command("startBookmarks", enyo.json.stringify({
 			bookmarks: NetSurfStore.bookmarks().slice(0, 500).map(function(b) {
 				return String(b.url).slice(0, 2000);
 			})}), inKey == "reload" ? "1" : "");
@@ -508,6 +500,22 @@ enyo.kind({
 			{"new": enyo.string.escapeHtml(u.version), old: enyo.string.escapeHtml(this.updateLocal)}));
 		this.$.updateNotesText.setContent(this.updateNotesHtml(u.notes));
 		this.resized();
+		this.fitUpdate();
+		this.$.updateNotes.resized();
+	},
+	/* as wide as is easy to read, and as tall as its notes need */
+	fitUpdate: function() {
+		var d = this.$.updateDialog, w = Math.min(900, window.innerWidth - 40), n = d.hasNode(), t, h;
+		if (!n || !d.showing) {
+			return;
+		}
+		d.applyStyle("width", w + "px");
+		t = this.$.updateNotesText.hasNode();
+		h = t ? t.offsetHeight + 4 : 400;
+		h = Math.max(60, Math.min(h, window.innerHeight - 270));
+		this.$.updateNotes.applyStyle("height", h + "px");
+		d.applyStyle("left", Math.round((window.innerWidth - w) / 2) + "px");
+		d.applyStyle("top", Math.max(10, Math.round((window.innerHeight - n.offsetHeight) / 2)) + "px");
 	},
 	closeUpdate: function() {
 		this.$.updateDialog.close();
@@ -785,7 +793,9 @@ enyo.kind({
 	},
 	selectView: function(inView) {
 		this.$.tabs.setValue(inView);
-		this.$.drawerPane.selectViewByName(inView);
+		/* shown at once, not after a fade: a list filled while it is
+		 * hidden stays empty (quick taps from tab to tab) */
+		this.$.drawerPane.selectViewByName(inView, true);
 		if (inView == "downloads") {
 			this.$.downloads.setDownloads(this.downloadList);
 		} else {
@@ -1230,6 +1240,16 @@ enyo.kind({
 		if (this.$.readerItem)
 			this.$.readerItem.setCaption(st && st.reader ?
 				$L("Exit Reader View") : $L("Reader View"));
+		if (this.$.siteMobile) {
+			this.$.siteMobile.setCaption(st && st.mobile ?
+				$L("Request Desktop Site") : $L("Request Mobile Site"));
+			this.$.siteMobile.setShowing(!!(st && st.site));
+		}
+		if (this.$.siteAds) {
+			this.$.siteAds.setCaption((st && st.ads ?
+				$L("Block Ads on ") : $L("Allow Ads on ")) + (st ? st.site : ""));
+			this.$.siteAds.setShowing(!!(st && st.site));
+		}
 		if (!item)
 			return;
 		if (!st || !st.site) {
@@ -1245,6 +1265,17 @@ enyo.kind({
 		this.$.appMenu.close();
 		this.closePrefs();
 		this.command("siteJs");
+	},
+	/* this site from now on, whatever the preference for the others */
+	toggleSiteMobile: function() {
+		this.$.appMenu.close();
+		this.closePrefs();
+		this.command("siteMobile");
+	},
+	toggleSiteAds: function() {
+		this.$.appMenu.close();
+		this.closePrefs();
+		this.command("siteAds");
 	},
 	openReader: function() {
 		this.closePrefs();
@@ -1262,66 +1293,26 @@ enyo.kind({
 		this.$.appMenu.close();
 		this.newCard("", true);
 	},
-	/* ---- a page's file input: webOS's file picker ---- */
+	/* ---- a page's file input ---- */
 	/* {id, many, accept}: accept is as in HTML, "image/*,.pdf" */
 	pickFile: function(inJson) {
-		var r, types = [], exts = [], other = false;
+		var r;
 		try {
 			r = enyo.json.parse(inJson);
 		} catch (e) {
 			return;
 		}
-		String(r.accept || "").toLowerCase().split(",").forEach(function(a) {
-			var m;
-			a = a.replace(/\s+/g, "");
-			if (!a) {
-				return;
-			}
-			m = /^(image|audio|video)\//.exec(a) || (/^\.(jpe?g|png|gif|bmp|webp|heic)$/.test(a) && [0, "image"]) ||
-				(/^\.(mp4|m4v|mov|3gp|avi|webm)$/.test(a) && [0, "video"]) || (/^\.(mp3|m4a|wav|aac|ogg)$/.test(a) && [0, "audio"]);
-			if (!m) {
-				other = true;
-			} else if (types.indexOf(m[1]) < 0) {
-				types.push(m[1]);
-			}
-		});
-		if (other) {
-			types.push("document");
-		}
+		enyo.keyboard.hide();
 		this.picking = r.id;
-		this.$.filePicker.setFileType(types.length ? types : ["image", "document", "video", "audio"]);
-		this.$.filePicker.setAllowMultiSelect(!!r.many);
-		/* the picker stays blank if the keyboard goes while it loads */
-		if (enyo.keyboard.isShowing()) {
-			enyo.keyboard.hide();
-			enyo.job("radsurf-pick", enyo.bind(this, "openPicker"), 600);
-		} else {
-			this.openPicker();
-		}
+		this.$.filePicker.start(!!r.many, r.accept);
 	},
-	/* FilePicker.pickFile(), but the first time that loads the picker's
-	 * page twice over, which can leave it blank: drawing it loads it */
-	openPicker: function() {
-		var p = this.$.filePicker, c;
-		p.validateComponents();
-		p.updateParams();
-		c = p.$.crossapp;
-		if (c.hasNode()) {
-			c.setPath(p.filePickerPath);
-		} else {
-			c.path = p.filePickerPath;
-		}
-		p.openAtCenter();
+	pickList: function(inSender, inDir) {
+		this.command("listDir", inDir);
 	},
-	filePicked: function(inSender, inFiles) {
-		var paths = (inFiles || []).map(function(f) {
-			return f && f.fullPath;
-		}).filter(function(p) {
-			return p && !/\n/.test(p);
-		});
+	pickDone: function(inSender, inPaths) {
 		this.refocus();
-		if (this.picking && paths.length) {
-			this.command("filesChosen", String(this.picking), paths.join("\n"));
+		if (this.picking && inPaths.length) {
+			this.command("filesChosen", String(this.picking), inPaths.join("\n"));
 		}
 		this.picking = 0;
 	},
@@ -1453,7 +1444,8 @@ enyo.kind({
 		{kind: "Toolbar", pack: "center", className: "enyo-toolbar-light", components: [
 			{kind: "Button", caption: $L("Done"), onclick: "doneClick", className: "enyo-button-dark netsurf-prefs-done"}
 		]},
-		{name: "loginList", kind: "NetSurfLoginList"},
+		{name: "loginList", kind: "NetSurfLoginList", onChangePin: "changePin"},
+		{name: "pinDialog", kind: "NetSurfPinDialog"},
 		{name: "prompt", kind: "ModalDialog", components: [
 			{name: "promptText", className: "netsurf-prompt-text"},
 			{layoutKind: "HFlexLayout", components: [
@@ -1567,8 +1559,30 @@ enyo.kind({
 	loginOfferChange: function(inSender, inState) {
 		NetSurfLogins.setOffering(inState);
 	},
+	/* the list opens with the PIN, which is chosen the first time */
 	openLogins: function() {
-		this.$.loginList.start();
+		enyo.keyboard.hide();
+		NetSurfLogins.read(enyo.bind(this, function(l) {
+			var show = enyo.bind(this.$.loginList, "start");
+			if (!l || (!l.pin && !l.logins.length)) {
+				show();
+			} else {
+				this.$.pinDialog.start(l.pin || "", show);
+			}
+		}));
+	},
+	changePin: function() {
+		this.$.loginList.close();
+		this.$.pinDialog.start("", enyo.bind(this.$.loginList, "start"));
+	},
+	/* the card is left: the passwords are not on show when it comes back */
+	lock: function() {
+		if (this.$.loginList && this.$.loginList.isOpen) {
+			this.$.loginList.close();
+		}
+		if (this.$.pinDialog && this.$.pinDialog.isOpen) {
+			this.$.pinDialog.close();
+		}
 	},
 	searchChange: function(inSender, inValue) {
 		this.doCommand("setPref", "searchProvider", inValue);

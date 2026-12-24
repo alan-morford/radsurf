@@ -1,0 +1,5 @@
+<!DOCTYPE html><title>table taller than its rows</title><style>body{margin:8px;font:14px Arial}div,table{margin-bottom:10px}td{border:1px solid;padding:0}</style>
+<div style="height:74px;width:206px;border:1px solid red"><div style="display:inline-block;height:100%"><div style="display:table;height:100%"><div style="display:table-cell;vertical-align:middle"><div id=a style="width:28px;height:28px;background:green"></div></div></div></div></div>
+<table style="height:200px;border-spacing:0"><tr><td id=b>one<td rowspan=2 id=c>span<tr><td id=d style="height:40px">two</table>
+<table style="height:100px;border-spacing:4px"><thead><tr><td id=e>h<tbody><tr><td id=f style="vertical-align:bottom">b</table>
+<script>onload=function(){console.log('TSH '+['a','b','c','d','e','f'].map(function(i){var r=document.getElementById(i).getBoundingClientRect();return i+' '+Math.round(r.top)+'+'+Math.round(r.height)}).join(' '))}</script>

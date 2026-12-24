@@ -1,0 +1,11 @@
+<!DOCTYPE html><title>min-width % on items</title><style>
+.w{width:400px}.i{width:0;min-width:100%;height:9px;padding:0 10px;box-sizing:border-box}
+</style><body style="margin:0">
+<div class=w style="display:grid"><div class=i id=a></div></div>
+<div class=w style="display:grid;grid-template-columns:1fr 3fr"><div class=i id=b></div><div class=i id=c></div></div>
+<div class=w style="display:flex;flex-direction:column"><div class=i id=d></div></div>
+<div class=w style="display:flex"><div class=i id=e></div></div>
+<div class=w style="display:grid"><div id=f style="max-width:50%;height:9px"></div><div id=g style="width:300px;max-width:50%;height:9px"></div><div id=h style="width:50px;min-width:25%;height:9px"></div></div>
+<div class=w style="display:grid;grid-template-columns:auto auto"><div id=i style="width:0;min-width:100%"><div style="width:100px;height:9px"></div></div><div id=j><div style="width:50px;height:9px"></div></div></div>
+<div class=w style="display:grid"><div class=i id=k style="display:flex"><i style="width:20px;flex-shrink:0"></i><div id=l style="flex:1;min-width:0"></div></div></div>
+<script>addEventListener('load',function(){setTimeout(function(){console.log('MWP '+'abcdefghijkl'.split('').map(function(k){return k+':'+Math.round(document.getElementById(k).getBoundingClientRect().width)}).join(' '))},200)})</script>

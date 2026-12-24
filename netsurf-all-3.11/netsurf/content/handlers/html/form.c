@@ -48,6 +48,7 @@
 #include "content/fetch.h"
 #include "content/hlcache.h"
 #include "css/utils.h"
+#include "css/select.h"
 #include "desktop/knockout.h"
 #include "desktop/scrollbar.h"
 #include "desktop/textarea.h"
@@ -1332,7 +1333,9 @@ form__select_process_selection(html_content *html,
 	 *        content handler, poking around inside contents is not good
 	 */
 
-	inline_box = control->box->children->children;
+	/* (no box: the control is not displayed any more) */
+	inline_box = control->box != NULL ?
+			control->box->children->children : NULL;
 
 	for (count = 0, o = control->data.select.items;
 			o != NULL;
@@ -1366,6 +1369,9 @@ form__select_process_selection(html_content *html,
 			control->data.select.current = o;
 		}
 	}
+
+	if (inline_box == NULL)
+		return NSERROR_OK;
 
 	talloc_free(inline_box->text);
 	inline_box->text = 0;
@@ -1886,6 +1892,8 @@ char *form_control_get_name(struct form_control *control)
 /* exported interface documented in netsurf/form.h */
 nserror form_control_bounding_rect(struct form_control *control, struct rect *r)
 {
+	if (control->box == NULL)
+		return NSERROR_NOT_FOUND;
 	box_bounds( control->box, r );
 	return NSERROR_OK;
 }
@@ -2202,6 +2210,10 @@ form_gadget_sync_with_dom(struct form_control *control)
 	dom_exception exc;
 	dom_string *value = NULL;
 	bool changed_dom = false;
+#ifdef __webos__
+	bool track = false;
+	unsigned int state = 0;
+#endif
 
 	if (control->syncing ||
 	    (control->type != GADGET_TEXTBOX &&
@@ -2215,6 +2227,12 @@ form_gadget_sync_with_dom(struct form_control *control)
 	}
 
 	control->syncing = true;
+#ifdef __webos__
+	track = nscss_form_state_used() && control->node != NULL &&
+			control->type != GADGET_HIDDEN;
+	if (track)
+		state = nscss_form_state(control->node);
+#endif
 
 	/* If we've changed value, sync that toward the DOM */
 	if ((control->last_synced_value == NULL &&
@@ -2298,6 +2316,13 @@ out:
 	if (value != NULL)
 		dom_string_unref(value);
 	control->syncing = false;
+#ifdef __webos__
+	/* the first letter typed, or the last one deleted: rules for
+	 * :placeholder-shown, :invalid... apply differently */
+	if (track && control->html != NULL &&
+	    ((state ^ nscss_form_state(control->node)) & NSCSS_STATE_TYPED))
+		html_webos_document_changed(control->html);
+#endif
 }
 
 

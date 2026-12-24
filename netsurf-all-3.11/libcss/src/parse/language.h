@@ -49,6 +49,7 @@ typedef struct css_language {
 					 * a reference to each */
 	uint16_t layer;			/**< Cascade layer rules are in */
 	struct css_regprop *regprop;	/**< The @property rule being read */
+	struct css_keyframes *keyframes; /**< The @keyframes being read */
 
 	/** Interned strings */
 	lwc_string **strings;

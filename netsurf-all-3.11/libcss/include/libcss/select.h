@@ -193,6 +193,20 @@ typedef struct css_select_handler {
 	 */
 	css_error (*node_scope)(void *pw, void *node, uint32_t index,
 			struct css_select_scope *scope);
+
+	/**
+	 * Is an element in a state: "placeholder-shown", "required",
+	 * "invalid" and so on, a pseudo-class libcss has no meaning for.
+	 * May be NULL: they never match.
+	 *
+	 * \param pw     Client data
+	 * \param node   DOM node
+	 * \param state  The pseudo-class's name, in any case
+	 * \param match  Updated to whether it is
+	 * \return CSS_OK on success, or appropriate error otherwise
+	 */
+	css_error (*node_has_state)(void *pw, void *node, lwc_string *state,
+			bool *match);
 } css_select_handler;
 
 /**

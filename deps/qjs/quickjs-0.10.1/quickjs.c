@@ -1079,6 +1079,8 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b);
 static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
                                   JSValueConst this_obj,
                                   int argc, JSValueConst *argv, int flags);
+static JSValue js_string_charCodeAt(JSContext *ctx, JSValueConst this_val,
+                                     int argc, JSValueConst *argv);
 static JSValue js_call_bound_function(JSContext *ctx, JSValueConst func_obj,
                                       JSValueConst this_obj,
                                       int argc, JSValueConst *argv, int flags);
@@ -14458,6 +14460,50 @@ static no_inline __exception int js_add_slow(JSContext *ctx, JSValue *sp)
     return -1;
 }
 
+/* NetSurf: numbers as int32 (ToInt32) without leaving the interpreter loop.
+ * Hash functions in page scripts (MurmurHash in CSS-in-JS libraries) multiply
+ * past 32 bits, so their &, ^ and >>> get doubles. */
+static force_inline bool js_num_to_int32(JSValue v, int32_t *r)
+{
+    int tag = JS_VALUE_GET_TAG(v);
+    if (tag == JS_TAG_INT) {
+        *r = JS_VALUE_GET_INT(v);
+        return true;
+    }
+    if (JS_TAG_IS_FLOAT64(tag)) {
+        double d = JS_VALUE_GET_FLOAT64(v);
+        /* 32-bit ARM converts to and from 64-bit integers in software: take
+         * the low word of d + 1.5 * 2^52, exact when d is whole */
+        if (d > -2251799813685248.0 && d < 2251799813685248.0) {
+            union { double d; uint64_t u; } m;
+            m.d = d + 6755399441055744.0;
+            if (m.d - 6755399441055744.0 == d) {
+                *r = (int32_t)(uint32_t)m.u;
+                return true;
+            }
+            if (d > -2147483649.0 && d < 2147483648.0) {
+                *r = (int32_t)d;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static force_inline bool js_num_to_double(JSValue v, double *r)
+{
+    int tag = JS_VALUE_GET_TAG(v);
+    if (tag == JS_TAG_INT) {
+        *r = JS_VALUE_GET_INT(v);
+        return true;
+    }
+    if (JS_TAG_IS_FLOAT64(tag)) {
+        *r = JS_VALUE_GET_FLOAT64(v);
+        return true;
+    }
+    return false;
+}
+
 static no_inline __exception int js_binary_logic_slow(JSContext *ctx,
                                                       JSValue *sp,
                                                       OPCodeEnum op)
@@ -17139,6 +17185,26 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 call_argc = get_u16(pc);
                 pc += 2;
                 call_argv = sp - call_argc;
+                /* NetSurf: str.charCodeAt(int) without a call; string
+                 * hashes in page scripts spend their time here */
+                if (call_argc == 1 && opcode == OP_call_method &&
+                    JS_VALUE_GET_TAG(call_argv[-2]) == JS_TAG_STRING &&
+                    JS_VALUE_GET_TAG(call_argv[0]) == JS_TAG_INT &&
+                    JS_VALUE_GET_TAG(call_argv[-1]) == JS_TAG_OBJECT) {
+                    JSObject *fo = JS_VALUE_GET_OBJ(call_argv[-1]);
+                    JSString *str = JS_VALUE_GET_STRING(call_argv[-2]);
+                    uint32_t idx = JS_VALUE_GET_INT(call_argv[0]);
+                    if (fo->class_id == JS_CLASS_C_FUNCTION &&
+                        fo->u.cfunc.c_function.generic == js_string_charCodeAt &&
+                        idx < str->len) {
+                        ret_val = js_int32(string_get(str, idx));
+                        JS_FreeValue(ctx, call_argv[-2]);
+                        JS_FreeValue(ctx, call_argv[-1]);
+                        sp -= 3;
+                        *sp++ = ret_val;
+                        BREAK;
+                    }
+                }
                 sf->cur_pc = pc;
                 ret_val = JS_CallInternal(ctx, call_argv[-1], call_argv[-2],
                                           JS_UNDEFINED, call_argc,
@@ -18435,6 +18501,12 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                                         JS_VALUE_GET_FLOAT64(op2));
                     sp--;
                 } else {
+                    double d1, d2;
+                    if (js_num_to_double(op1, &d1) && js_num_to_double(op2, &d2)) {
+                        sp[-2] = js_float64(d1 + d2);
+                        sp--;
+                        BREAK;
+                    }
                     /* NetSurf: s = s + x / s += x where the result goes
                      * straight back into s: let go of the variable's
                      * reference first, so s can grow in place
@@ -18566,6 +18638,12 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                                         JS_VALUE_GET_FLOAT64(op2));
                     sp--;
                 } else {
+                    double d1, d2;
+                    if (js_num_to_double(op1, &d1) && js_num_to_double(op2, &d2)) {
+                        sp[-2] = js_float64(d1 - d2);
+                        sp--;
+                        BREAK;
+                    }
                     goto binary_arith_slow;
                 }
             }
@@ -18583,7 +18661,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     v2 = JS_VALUE_GET_INT(op2);
                     r = (int64_t)v1 * v2;
                     if (unlikely((int)r != r)) {
-                        d = (double)r;
+                        d = (double)v1 * (double)v2;
                         goto mul_fp_res;
                     }
                     /* need to test zero case for -0 result */
@@ -18599,6 +18677,12 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     sp[-2] = js_float64(d);
                     sp--;
                 } else {
+                    double d1, d2;
+                    if (js_num_to_double(op1, &d1) && js_num_to_double(op2, &d2)) {
+                        sp[-2] = js_float64(d1 * d2);
+                        sp--;
+                        BREAK;
+                    }
                     goto binary_arith_slow;
                 }
             }
@@ -18814,6 +18898,12 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     sp[-2] = js_int32(v1 << v2);
                     sp--;
                 } else {
+                    int32_t i1, i2;
+                    if (js_num_to_int32(op1, &i1) && js_num_to_int32(op2, &i2)) {
+                        sp[-2] = js_int32((uint32_t)i1 << (i2 & 0x1f));
+                        sp--;
+                        BREAK;
+                    }
                     sf->cur_pc = pc;
                     if (js_binary_logic_slow(ctx, sp, opcode))
                         goto exception;
@@ -18833,6 +18923,12 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     sp[-2] = js_uint32((uint32_t)JS_VALUE_GET_INT(op1) >> v2);
                     sp--;
                 } else {
+                    int32_t i1, i2;
+                    if (js_num_to_int32(op1, &i1) && js_num_to_int32(op2, &i2)) {
+                        sp[-2] = js_uint32((uint32_t)i1 >> (i2 & 0x1f));
+                        sp--;
+                        BREAK;
+                    }
                     sf->cur_pc = pc;
                     if (js_shr_slow(ctx, sp))
                         goto exception;
@@ -18854,6 +18950,12 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     sp[-2] = js_int32((int)JS_VALUE_GET_INT(op1) >> v2);
                     sp--;
                 } else {
+                    int32_t i1, i2;
+                    if (js_num_to_int32(op1, &i1) && js_num_to_int32(op2, &i2)) {
+                        sp[-2] = js_int32(i1 >> (i2 & 0x1f));
+                        sp--;
+                        BREAK;
+                    }
                     sf->cur_pc = pc;
                     if (js_binary_logic_slow(ctx, sp, opcode))
                         goto exception;
@@ -18870,6 +18972,12 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     sp[-2] = js_int32(JS_VALUE_GET_INT(op1) & JS_VALUE_GET_INT(op2));
                     sp--;
                 } else {
+                    int32_t i1, i2;
+                    if (js_num_to_int32(op1, &i1) && js_num_to_int32(op2, &i2)) {
+                        sp[-2] = js_int32(i1 & i2);
+                        sp--;
+                        BREAK;
+                    }
                     sf->cur_pc = pc;
                     if (js_binary_logic_slow(ctx, sp, opcode))
                         goto exception;
@@ -18886,6 +18994,12 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     sp[-2] = js_int32(JS_VALUE_GET_INT(op1) | JS_VALUE_GET_INT(op2));
                     sp--;
                 } else {
+                    int32_t i1, i2;
+                    if (js_num_to_int32(op1, &i1) && js_num_to_int32(op2, &i2)) {
+                        sp[-2] = js_int32(i1 | i2);
+                        sp--;
+                        BREAK;
+                    }
                     sf->cur_pc = pc;
                     if (js_binary_logic_slow(ctx, sp, opcode))
                         goto exception;
@@ -18902,6 +19016,12 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     sp[-2] = js_int32(JS_VALUE_GET_INT(op1) ^ JS_VALUE_GET_INT(op2));
                     sp--;
                 } else {
+                    int32_t i1, i2;
+                    if (js_num_to_int32(op1, &i1) && js_num_to_int32(op2, &i2)) {
+                        sp[-2] = js_int32(i1 ^ i2);
+                        sp--;
+                        BREAK;
+                    }
                     sf->cur_pc = pc;
                     if (js_binary_logic_slow(ctx, sp, opcode))
                         goto exception;
@@ -39661,6 +39781,14 @@ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
     p = JS_VALUE_GET_OBJ(this_val);
     if (js_class_has_bytecode(p->class_id)) {
         JSFunctionBytecode *b = p->u.func.function_bytecode;
+        /* the browser's own script implements built-in functions: a
+         * NativeFunction string is what the specification has for them */
+        if (b->filename != JS_ATOM_NULL) {
+            char fn[ATOM_GET_STR_BUF_SIZE];
+            if (!strcmp(JS_AtomGetStrRT(ctx->rt, fn, sizeof(fn),
+                                        b->filename), "modern.js"))
+                goto native;
+        }
         /* `b->source` must be pure ASCII or UTF-8 encoded */
         if (!b->source && b->source_off >= 0 && b->source_len > 0 &&
             ctx->rt->lazy_source) {
@@ -39680,6 +39808,7 @@ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
         if (b->source)
             return JS_NewStringLen(ctx, b->source, b->source_len);
     }
+native:
     {
         JSValue name;
         const char *pref, *suff;
@@ -45458,7 +45587,7 @@ static JSValue js_compile_regexp(JSContext *ctx, JSValueConst pattern,
         if (re_flags & LRE_FLAG_UNICODE_SETS)
             return JS_ThrowSyntaxError(ctx, "invalid regular expression flags");
 
-    str = JS_ToCStringLen2(ctx, &len, pattern, !(re_flags & LRE_FLAG_UNICODE));
+    str = JS_ToCStringLen2(ctx, &len, pattern, !(re_flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS)));
     if (!str)
         return JS_EXCEPTION;
     re_bytecode_buf = lre_compile(&re_bytecode_len, error_msg,
@@ -46204,7 +46333,7 @@ static JSValue JS_RegExpDelete(JSContext *ctx, JSValueConst this_val, JSValue ar
             break;
         }
         if (end == start) {
-            if (!(re_flags & LRE_FLAG_UNICODE) || (unsigned)end >= str->len || !str->is_wide_char) {
+            if (!(re_flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS)) || (unsigned)end >= str->len || !str->is_wide_char) {
                 end++;
             } else {
                 string_getc(str, &end);

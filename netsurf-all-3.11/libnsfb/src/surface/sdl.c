@@ -734,6 +734,13 @@ static enum nsfb_key_code_e webos_key_code(const SDL_keysym *ks)
     return code;
 }
 
+/* the code a key's event has */
+int nsfb_webos_code(const SDL_keysym *ks);
+int nsfb_webos_code(const SDL_keysym *ks)
+{
+    return webos_key_code(ks);
+}
+
 /* show what was drawn now, without reading an event */
 void nsfb_webos_flush(nsfb_t *nsfb);
 void nsfb_webos_flush(nsfb_t *nsfb)

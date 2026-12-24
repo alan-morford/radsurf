@@ -205,7 +205,15 @@ const css_prop_handler property_handlers[LAST_PROP + 1 - FIRST_PROP] =
 	css__parse_pointer_events,
 	css__parse_translate,
 	css__parse_rotate,
-	css__parse_scale
+	css__parse_scale,
+	css__parse_clip_path,
+	css__parse_clip_path,
+	css__parse_animation,
+	css__parse_animation,
+	css__parse_animation_name,
+	css__parse_animation_name,
+	css__parse_animation_fill_mode,
+	css__parse_animation_fill_mode
 };
 
 /** Mapping from property bytecode index to bytecode unit class mask. */
@@ -360,6 +368,9 @@ const uint32_t property_unit_mask[CSS_N_PROPERTIES] = {
 	[CSS_PROP_NS_BG_SIZE_H] = UNIT_LENGTH | UNIT_PCT,
 	[CSS_PROP_NS_GRADIENT] = 0,
 	[CSS_PROP_NS_SHADOW] = 0,
+	[CSS_PROP_NS_CLIP] = 0,
+	[CSS_PROP_NS_ANIM_NAME] = 0,
+	[CSS_PROP_NS_ANIM_FILL] = 0,
 	[CSS_PROP_NS_TRANSLATE_Y] = UNIT_LENGTH | UNIT_PCT,
 	[CSS_PROP_NS_ROTATE] = UNIT_LENGTH | UNIT_PCT,
 	[CSS_PROP_NS_TORIGIN_X] = UNIT_LENGTH | UNIT_PCT,

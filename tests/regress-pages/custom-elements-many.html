@@ -1,0 +1,4 @@
+<!DOCTYPE html><title>several custom elements</title><x-one a=1></x-one><x-two b=1></x-two><div id=d></div>
+<script>var L=function(s){console.log('CE '+s)};function mk(n){return class extends HTMLElement{static get observedAttributes(){return ['a','b']}connectedCallback(){L(n+' in')}disconnectedCallback(){L(n+' out')}attributeChangedCallback(k,o,v){L(n+' '+k+' '+o+'>'+v)}}}
+['x-one','x-two','x-three'].forEach(function(n){customElements.whenDefined(n).then(function(){L('when '+n)});try{customElements.define(n,mk(n));L('defined '+n)}catch(e){L('ERR '+e.message)}});
+var d=document.getElementById('d');d.innerHTML='<x-two b=2></x-two><x-three></x-three>';d.firstChild.setAttribute('b','3');d.innerHTML='';document.querySelector('x-one').remove();L('n '+customElements.get('x-three').name.length+' '+(document.querySelector('x-two') instanceof customElements.get('x-two')))</script>

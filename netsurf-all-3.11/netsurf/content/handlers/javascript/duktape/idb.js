@@ -389,19 +389,19 @@
       r._result = undefined; r._error = err;
       var ev = mkEvent('error', { bubbles: true, cancelable: true });
       var ok = fireOn([r, this, this.db], ev);
-      this._active = false;
-      if (this._done) return;
+      if (this._done) { this._active = false; return; }
       if (ok || ev._threw) { this._abort(err); return; }
     } else {
       r._result = res; r._error = null;
       var sv = mkEvent('success');
       fireOn([r], sv);
-      this._active = false;
-      if (this._done) return;
+      if (this._done) { this._active = false; return; }
       if (sv._threw) { this._abort(domError('AbortError', 'An exception was thrown in an event handler.')); return; }
     }
-    if (this._ops.length) this._kick();
-    else { var tx = this; setTimeout(function () { tx._maybeFinish(); }, 0); }
+    /* it stays active for the promise jobs the event started ("await
+     * store.get(a); store.put(b)"): they are done when a timer runs */
+    var tx = this;
+    setTimeout(function () { tx._active = false; tx._maybeFinish(); }, 0);
   };
   IDBTransaction.prototype._maybeFinish = function () {
     if (this._done || this._active || this._ops.length || this._pending) { if (this._ops.length) this._kick(); return; }

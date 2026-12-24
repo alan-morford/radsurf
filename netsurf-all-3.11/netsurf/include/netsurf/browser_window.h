@@ -300,6 +300,12 @@ bool browser_window_has_content(struct browser_window *bw);
 bool browser_window_is_loading(struct browser_window *bw);
 
 /**
+ * The address of the page a browser window is fetching, or NULL if it is
+ * not: until that page shows, browser_window_access_url gives the old one.
+ */
+struct nsurl *browser_window_loading_url(const struct browser_window *bw);
+
+/**
  * Get a cache handle for the content within a browser window.
  */
 struct hlcache_handle *browser_window_get_content(struct browser_window *bw);
@@ -607,6 +613,14 @@ bool browser_window_redraw_ready(struct browser_window *bw);
  * \param  pos_x  updated to x position of bw
  * \param  pos_y  updated to y position of bw
  */
+/** The box of the link, button or the like a tap at a point is for, in the
+ * coordinates of browser_window_mouse_click().  False when there is none. */
+int browser_window_webos_touch(struct browser_window *bw, int phase, int x, int y, int fx, int fy);
+/* the same within a frame, unscaled by it (for the HTML content) */
+int browser_window_webos_touch_in(struct browser_window *bw, int phase, int x, int y, int fx, int fy, struct browser_window **frame);
+bool browser_window_webos_tap_rect(struct browser_window *bw, int x, int y,
+		struct rect *r);
+
 void browser_window_get_position(struct browser_window *bw, bool root,
 		int *pos_x, int *pos_y);
 

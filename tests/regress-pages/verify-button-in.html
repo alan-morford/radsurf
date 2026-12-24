@@ -1,0 +1,8 @@
+<!DOCTYPE html><style>body{margin:0;font:14px sans-serif}.f{position:relative;height:60px;border-top:1px solid #ccc}.c{height:400px;background:#eee}
+.v{display:flex;justify-content:flex-end}.b{background:#1a73e8;color:#fff;border:0;border-radius:2px;height:42px;min-width:100px;cursor:pointer;float:right;text-transform:uppercase}.h{position:absolute;left:8px;top:8px}</style>
+<div class=c id=c>tiles</div><div class=f><div class=h><button id=reload title=reload>R</button></div><div class=v><div class=button-holder><button class=b id=verify type=button>Verify</button></div></div></div>
+<script>
+var b=document.getElementById('verify'),act=false;
+['touchstart','touchend','pointerdown','pointerup','mouseover','mousedown','mouseup','click','mouseout','focus','blur','keyup'].forEach(function(t){b.addEventListener(t,function(e){console.log('VB '+t+' b='+e.button+' d='+e.detail+' act='+act+' tr='+e.isTrusted+' rel='+(e.relatedTarget&&e.relatedTarget.tagName)+' xy='+e.clientX+','+e.clientY+' ts='+(e.timeStamp|0));if(t=='mousedown')act=true;if(t=='mouseup'&&act){act=false;console.log('VB ACTION')}},false)});
+document.getElementById('c').addEventListener('click',function(){b.disabled=!b.disabled;console.log('VB disabled '+b.disabled)});
+</script>

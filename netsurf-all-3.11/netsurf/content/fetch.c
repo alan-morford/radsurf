@@ -59,6 +59,7 @@
 #include "content/fetchers/file/file.h"
 #include "javascript/fetcher.h"
 #include "content/urldb.h"
+#include "utils/useragent.h"
 
 /** The maximum number of fetchers that can be added */
 #define MAX_FETCHERS 10
@@ -91,6 +92,7 @@ struct fetch {
 	nsurl *url;		/**< URL. */
 	nsurl *referer;		/**< Referer URL. */
 	bool verifiable;	/**< Transaction is verifiable */
+	bool script;		/**< Made by a script (fetch(), XHR) */
 	void *p;		/**< Private data for callback. */
 	lwc_string *host;	/**< Host part of URL, interned */
 	long http_code;		/**< HTTP response code, or 0. */
@@ -104,6 +106,9 @@ struct fetch {
 
 static struct fetch *fetch_ring = NULL;	/**< Ring of active fetches. */
 static struct fetch *queue_ring = NULL;	/**< Ring of queued fetches */
+
+bool fetch_from_script;	/**< the next fetch_start() is for a script */
+nsurl *fetch_script_page;	/**< the page that makes it (borrowed) */
 
 /******************************************************************************
  * fetch internals							      *
@@ -200,6 +205,41 @@ static bool fetch_choose_and_dispatch(void)
 	return false;
 }
 
+/**
+ * Start what does not wait for its turn: the pages of windows, and what needs
+ * no connection (file:, about:, data:...).
+ *
+ * The limits are for a page's own resources.  A page with several slow
+ * requests to its server (long polling: a sign-in waiting for a phone) had
+ * all of that host's places, and the page it then went to waited in the queue
+ * for them to end, which they do only when the page is replaced.
+ */
+static void fetch_dispatch_urgent(void)
+{
+	struct fetch *q, *next;
+	int n, i;
+
+	RING_GETSIZE(struct fetch, queue_ring, n);
+	for (q = queue_ring, i = 0; i < n && queue_ring != NULL; i++) {
+		lwc_string *scheme;
+		bool net = true, match;
+
+		next = q->r_next;
+		scheme = nsurl_get_component(q->url, NSURL_SCHEME);
+		if (scheme != NULL) {
+			net = (lwc_string_isequal(scheme, corestring_lwc_http,
+					&match) == lwc_error_ok && match) ||
+				(lwc_string_isequal(scheme,
+					corestring_lwc_https, &match) ==
+					lwc_error_ok && match);
+			lwc_string_unref(scheme);
+		}
+		if ((q->verifiable && !q->script) || !net)
+			fetch_dispatch_job(q);
+		q = next;
+	}
+}
+
 static void dump_rings(void)
 {
 	struct fetch *q;
@@ -233,6 +273,7 @@ static bool fetch_dispatch_jobs(void)
 	int all_active;
 	int all_queued;
 
+	fetch_dispatch_urgent();
 	RING_GETSIZE(struct fetch, queue_ring, all_queued);
 	RING_GETSIZE(struct fetch, fetch_ring, all_active);
 
@@ -259,21 +300,38 @@ static bool fetch_dispatch_jobs(void)
 	return (all_active > 0);
 }
 
+#ifdef __webos__
+/* The Home page is on its way: it has to be there at once and has nothing to
+ * get from the network, so what the page before it still has coming (which
+ * can take a second of decrypting and unpacking) waits these moments. */
+extern bool webos_gui_start_loading(void);
+static bool fetch_waits(int fetcherd, bool home)
+{
+	return home && (fetchers[fetcherd].scheme == corestring_lwc_http ||
+			fetchers[fetcherd].scheme == corestring_lwc_https);
+}
+#else
+#define webos_gui_start_loading() false
+#define fetch_waits(FD, HOME) false
+#endif
+
 static void fetcher_poll(void *unused)
 {
 	int fetcherd;
+	bool home = webos_gui_start_loading();
 
 	if (fetch_dispatch_jobs()) {
 		NSLOG(fetch, DEBUG, "Polling fetchers");
 		for (fetcherd = 0; fetcherd < MAX_FETCHERS; fetcherd++) {
-			if (fetchers[fetcherd].refcount > 0) {
+			if (fetchers[fetcherd].refcount > 0 &&
+			    !fetch_waits(fetcherd, home)) {
 				/* fetcher present */
 				fetchers[fetcherd].ops.poll(fetchers[fetcherd].scheme);
 			}
 		}
 
 		/* schedule active fetchers to run again in 10ms */
-		guit->misc->schedule(SCHEDULE_TIME, fetcher_poll, NULL);
+		guit->misc->schedule(home ? 1 : SCHEDULE_TIME, fetcher_poll, NULL);
 	}
 }
 
@@ -389,6 +447,7 @@ fetch_fdset(fd_set *read_fd_set,
 {
 	int maxfd = -1;
 	int fetcherd; /* fetcher index */
+	bool home = webos_gui_start_loading();
 
 	if (!fetch_dispatch_jobs()) {
 		NSLOG(fetch, DEBUG, "No jobs");
@@ -399,7 +458,8 @@ fetch_fdset(fd_set *read_fd_set,
 	NSLOG(fetch, DEBUG, "Polling fetchers");
 
 	for (fetcherd = 0; fetcherd < MAX_FETCHERS; fetcherd++) {
-		if (fetchers[fetcherd].refcount > 0) {
+		if (fetchers[fetcherd].refcount > 0 &&
+		    !fetch_waits(fetcherd, home)) {
 			/* fetcher present */
 			fetchers[fetcherd].ops.poll(fetchers[fetcherd].scheme);
 		}
@@ -408,6 +468,12 @@ fetch_fdset(fd_set *read_fd_set,
 	FD_ZERO(read_fd_set);
 	FD_ZERO(write_fd_set);
 	FD_ZERO(except_fd_set);
+
+	if (home) {
+		guit->misc->schedule(1, fetcher_poll, NULL);
+		*maxfd_out = -1;
+		return NSERROR_OK;
+	}
 
 	for (fetcherd = 0; fetcherd < MAX_FETCHERS; fetcherd++) {
 		if ((fetchers[fetcherd].refcount > 0) &&
@@ -497,9 +563,18 @@ bool fetch_host_blocked(nsurl *url)
 		hit = (hl == bl || h[hl - bl - 1] == '.');
 	}
 	lwc_string_unref(host);
+#ifdef __webos__
+	/* (looked up only for the few urls that would be refused) */
+	if (hit && site_ads_page_allowed())
+		hit = false;
+#endif
 	return hit;
 }
 
+/* how many fetches were begun and how many are over, since the start: the
+ * load bar shows their proportion (exported in content/fetch.h) */
+unsigned int fetch_count_begun;
+unsigned int fetch_count_over;
 
 /* Video players.  Nothing plays here (media elements refuse play()), yet
  * a page's player libraries, streams and embedded players are among the
@@ -605,7 +680,12 @@ fetch_start(nsurl *url,
 {
 	struct fetch *fetch;
 	lwc_string *scheme;
+	bool from_script = fetch_from_script;
 
+	nsurl *script_page = fetch_script_page;
+
+	fetch_from_script = false;
+	fetch_script_page = NULL;
 	if (!verifiable && fetch_host_blocked(url)) {
 		NSLOG(fetch, INFO, "blocked %s", nsurl_access(url));
 		return NSERROR_NO_FETCH_HANDLER;
@@ -638,11 +718,14 @@ fetch_start(nsurl *url,
 	fetch->callback = callback;
 	fetch->url = nsurl_ref(url);
 	fetch->verifiable = verifiable;
+	fetch->script = from_script;
 	fetch->p = p;
 	fetch->host = nsurl_get_component(url, NSURL_HOST);
 
 	if (referer != NULL) {
 		fetch->referer = nsurl_ref(referer);
+	} else if (script_page != NULL) {
+		fetch->referer = nsurl_ref(script_page);
 	}
 
 	/* try and set up the fetch */
@@ -674,6 +757,7 @@ fetch_start(nsurl *url,
 	fetch_ref_fetcher(fetch->fetcherd);
 
 	/* Dump new fetch in the queue. */
+	fetch_count_begun++;
 	RING_INSERT(queue_ring, fetch);
 
 	/* Ask the queue to run. */
@@ -701,6 +785,7 @@ void fetch_abort(struct fetch *f)
 /* exported interface documented in content/fetch.h */
 void fetch_free(struct fetch *f)
 {
+	fetch_count_over++;
 	if (f->last_msg < FETCH_MIN_FINISHED_MSG) {
 		/* We didn't finish, so tell our user that an error occurred */
 		fetch_msg msg;

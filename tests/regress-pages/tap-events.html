@@ -1,0 +1,9 @@
+<!DOCTYPE html><title>tap events and hit order</title><style>body{margin:0;height:3000px}#p{position:fixed;z-index:1000;left:100px;top:100px;width:300px;height:200px;background:#ddd}#c{position:relative;height:100%}#x{position:absolute;right:0;top:50%;width:60px;height:60px}#b{position:absolute;left:0;top:150px;width:500px;height:60px}
+#r{background:#cfc}#r span{position:relative;top:50%;display:inline-block;width:40px;height:30px;background:green}#s{height:100px}#s span{position:relative;top:50%;display:inline-block;width:40px;height:30px;background:green}</style>
+<button id=b>under</button><div id=p><div id=c><button id=x>X</button></div></div><div id=r><span id=r1></span></div><div id=s><span id=s1></span></div>
+<script>
+// tap the X (page 370,230): pointerdown, mousedown, pointerup, mouseup, click, all on X at that point; "under" is below it
+var o=[];['pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(t){document.addEventListener(t,function(e){o.push(t+':'+e.target.id+':'+e.clientX+','+e.clientY+','+e.pageY+':'+e.constructor.name+':'+e.isTrusted+':'+(e instanceof MouseEvent)+':'+e.detail);if(t=='click')console.log('TAPE '+o.join(' '))})});
+setTimeout(function(){var e=document.elementFromPoint(370,230),q=document.elementFromPoint(150,180);
+console.log('TAPE hit '+(e&&e.id)+' '+(q&&q.id)+' rel '+r1.offsetTop+' '+(s1.offsetTop-s.offsetTop)+' '+(PointerEvent.prototype instanceof MouseEvent)+' '+(MouseEvent.prototype instanceof UIEvent)+' '+(MouseEvent.prototype.constructor===MouseEvent))},1500);
+</script>

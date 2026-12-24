@@ -1,0 +1,7 @@
+<!DOCTYPE html><title>rules added to a big style sheet</title><p id=p>add</p><script>
+var s=document.createElement('style');s.appendChild(document.createTextNode(''));document.head.appendChild(s);
+function fill(n){for(var i=0;i<n;i++)s.sheet.insertRule('.zz'+s.sheet.cssRules.length+'{background:#ffffff;height:95%;width:100%;display:grid;grid-template-rows:minmax(150px, 1fr);justify-items:center;position:relative;overflow:auto;padding:1px 2px 3px 4px}',s.sheet.cssRules.length)}
+var step=0;function go(){step++;fill(step==1?20:step==2?250:60);var k='t'+step,d=document.createElement('div');d.className=k;d.textContent=k;s.sheet.insertRule('.'+k+'{position:fixed;left:'+step*50+'px;top:100px;background:#0f0}',s.sheet.cssRules.length);document.body.appendChild(d);
+setTimeout(function(){console.log('BS '+k+' len '+s.textContent.length+' rules '+s.sheet.cssRules.length+' pos '+getComputedStyle(d).position+' left '+d.getBoundingClientRect().left);if(step<4)go()},700)}
+onload=go;
+</script>

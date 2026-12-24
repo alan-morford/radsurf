@@ -1,0 +1,6 @@
+<!DOCTYPE html><title>classList with several names</title><div id=d></div><script>
+var d=document.getElementById('d'),c=d.classList;
+c.add('ab','a-longer-name','x');console.log('CLM '+JSON.stringify(d.className)+' '+c.contains('a-longer-name')+' '+c.contains('x')+' '+c.length);
+c.add('a-very-long-first-name','q','r');console.log('CLM '+JSON.stringify(d.className));
+c.remove('x','a-longer-name','a-very-long-first-name');console.log('CLM '+JSON.stringify(d.className));
+</script>

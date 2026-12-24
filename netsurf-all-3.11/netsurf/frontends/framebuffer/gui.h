@@ -47,10 +47,19 @@ struct gui_window {
 	struct fbtk_widget_s *toolbar;
 	struct fbtk_widget_s *bottom_right;
 	struct fbtk_widget_s *lock; /**< secure connection icon (webOS) */
+	struct fbtk_widget_s *home; /**< home button (webOS) */
+	struct fbtk_widget_s *right[3]; /**< share, new card, bookmarks (webOS) */
 
 	int throbber_index;
 	float progress; /**< animated load progress (webOS) */
-	bool progress_capped; /**< bar completed before the load ended */
+	bool progress_capped; /**< the bar is complete, or was not wanted */
+	bool page_loading;	/* the page itself, not a frame of it */
+	bool stop_shown;	/* the reload button is a stop button */
+	bool progress_shown; /**< the page being loaded is on screen */
+	unsigned int progress_base; /**< fetch_count_over as it started */
+	unsigned int progress_seen; /**< fetches begun and over, last tick */
+	int progress_quiet; /**< ticks since that changed */
+	int progress_settle; /**< ticks since the load was over */
 
 	struct gui_window *next;
 	struct gui_window *prev;

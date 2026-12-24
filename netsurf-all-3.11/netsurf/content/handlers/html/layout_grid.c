@@ -73,6 +73,7 @@ struct gaxis {
 };
 
 struct gitem {
+	bool auto_min;		/**< width and min-width are auto */
 	struct box *b;
 	int order, index;
 	/* resolved lines, 0 based; -1 = auto */
@@ -987,6 +988,19 @@ static void grid_size_axis(struct gctx *g, int axis, int avail,
 				if (t[i].mx.t == GS_FR)
 					nflex++;
 			}
+			/* the automatic minimum size of an item that spans
+			 * several tracks, a flexible one among them, is 0
+			 * (CSS Grid 6.6): it does not widen auto minimums */
+			if (axis == 0 && spans_flex && it->auto_min &&
+					avail >= 0 && !use_min) {
+				bool fixed_min = true;
+				for (i = s; i < e; i++)
+					if (t[i].mn.t == GS_MIN ||
+							t[i].mn.t == GS_MAX)
+						fixed_min = false;
+				if (fixed_min)
+					minc = 0;
+			}
 			sum += (e - s - 1) * a->gap;
 			lsum += (e - s - 1) * a->gap;
 			/* only tracks with an intrinsic minimum (auto,
@@ -1341,6 +1355,13 @@ static bool grid_ctx_init(struct gctx *g, struct box *grid,
 		}
 		it->minc = b->min_width;
 		it->maxc = b->max_width;
+		{
+			css_fixed l = 0;
+			css_unit u = CSS_UNIT_PX;
+			it->auto_min = css_computed_width(b->style, &l, &u) ==
+					CSS_WIDTH_AUTO &&
+				css_computed_min_width_is_auto(b->style);
+		}
 		layout_grid_item_contribution(b, content, &it->minc, &it->maxc);
 		/* minimum contribution: an explicit min-width (min-width: 0)
 		 * or a scroll container has no automatic minimum, so the
@@ -1586,6 +1607,12 @@ bool layout_grid(struct box *grid, int available_width,
 				w = min_w;
 			if (w < 0)
 				w = 0;
+		} else {
+			/* "width: 0; min-width: 100%" */
+			if (max_w >= 0 && w > max_w)
+				w = max_w;
+			if (min_w > 0 && w < min_w)
+				w = min_w;
 		}
 		b->width = w;
 
@@ -1599,7 +1626,12 @@ bool layout_grid(struct box *grid, int available_width,
 				off = (aw - outer) / 2;
 			if (off < 0 && js != 3)
 				off = 0;
-			b->x = grid->padding[LEFT] + x0 + off +
+			off += x0;
+			/* columns run from the right in rtl */
+			if (css_computed_direction(grid->style) ==
+					CSS_DIRECTION_RTL)
+				off = grid->width - off - outer;
+			b->x = grid->padding[LEFT] + off +
 					lh__non_auto_margin(b, LEFT) +
 					b->border[LEFT].width;
 		}

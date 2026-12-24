@@ -98,6 +98,7 @@ struct css_computed_style_i {
  * min_width                        2 + 5           4
  * ns_bg_size_h                     1 + 5           4
  * ns_bg_size_w                     1 + 5           4
+ * ns_clip                          1             sizeof(ptr)
  * ns_gradient                      1             sizeof(ptr)
  * ns_irotate                       1 + 5           4
  * ns_iscale_x                      1 + 5           4
@@ -187,9 +188,9 @@ struct css_computed_style_i {
  * quotes                           1             sizeof(ptr)
  * 
  * ---                            ---             ---
- *                                626 bits        328 + 23sizeof(ptr) bytes
+ *                                627 bits        328 + 24sizeof(ptr) bytes
  *                                ===================
- *                                407 + 23sizeof(ptr) bytes
+ *                                407 + 24sizeof(ptr) bytes
  * 
  * Bit allocations:
  * 
@@ -256,19 +257,19 @@ struct css_computed_style_i {
  * 17 bbbbbbbbbbbaaaaaaaaaaavvvvvvvvvw
  * border_spacing; background_position; vertical_align; widows
  * 
- * 18 ccaabboorrddeettkkggsspqhOinNlju
+ * 18 ccaabboorrddeettkkggsspqhOinNlyj
  * column_count; caption_side; box_sizing; border_top_color;
  * border_right_color; border_left_color; border_collapse; border_bottom_color;
  * background_color; background_attachment; aspect_ratio; stroke_opacity;
- * quotes; orphans; order; opacity; ns_shadow; ns_gradient; list_style_image;
- * justify_self; justify_items
+ * quotes; orphans; order; opacity; ns_shadow; ns_gradient; ns_clip;
+ * list_style_image; justify_self
  * 
- * 19 gridoclautfepnmCOb..............
- * grid_template_rows; grid_template_columns; grid_template_areas;
- * grid_row_start; grid_row_end; grid_column_start; grid_column_end;
- * grid_auto_rows; grid_auto_flow; grid_auto_columns; flex_shrink; flex_grow;
- * fill_opacity; counter_reset; counter_increment; container_name; color;
- * background_image
+ * 19 jgridoclautfepnmCOb.............
+ * justify_items; grid_template_rows; grid_template_columns;
+ * grid_template_areas; grid_row_start; grid_row_end; grid_column_start;
+ * grid_column_end; grid_auto_rows; grid_auto_flow; grid_auto_columns;
+ * flex_shrink; flex_grow; fill_opacity; counter_reset; counter_increment;
+ * container_name; color; background_image
  */
 	uint32_t bits[20];
 	
@@ -332,6 +333,7 @@ struct css_computed_style_i {
 	css_fixed min_width;
 	css_fixed ns_bg_size_h;
 	css_fixed ns_bg_size_w;
+	lwc_string *ns_clip;
 	lwc_string *ns_gradient;
 	css_fixed ns_irotate;
 	css_fixed ns_iscale_x;

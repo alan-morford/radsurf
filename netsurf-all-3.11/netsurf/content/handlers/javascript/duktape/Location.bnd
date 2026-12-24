@@ -23,6 +23,7 @@ prologue Location()
 #include "desktop/gui_internal.h"
 #include "netsurf/window.h"
 #include "desktop/browser_history.h"
+#include "javascript/duktape/ns_web.h"
 %}
 
 init Location(nsurl *url)
@@ -70,6 +71,7 @@ method Location::assign()
 	const char *url = duk_safe_to_lstring(ctx, 0, &slen);
 
 	nsurl_join(priv->url, url, &joined);
+	nsweb_log_url("script goes to", joined);
 	browser_window_navigate(priv_win->win,
 				joined,
 				NULL,
@@ -99,6 +101,7 @@ method Location::replace()
 	const char *url = duk_safe_to_lstring(ctx, 0, &slen);
 
 	nsurl_join(priv->url, url, &joined);
+	nsweb_log_url("script goes to", joined);
 	browser_window_navigate(priv_win->win,
 				joined,
 				NULL,
@@ -136,6 +139,12 @@ method Location::nsSetURL()
 	priv->url = nsurl_ref(joined);
 
 	if (bw != NULL && navigate) {
+#ifdef __webos__
+		/* where the fragment is counts what scripts just changed */
+		if (priv_win->htmlc != NULL)
+			html_webos_layout_for_script(priv_win->htmlc);
+#endif
+		nsweb_log_url("script goes to", joined);
 		browser_window_navigate(bw, joined, NULL, BW_NAVIGATE_HISTORY,
 					NULL, NULL, NULL);
 	} else if (bw != NULL && bw->parent == NULL && bw->window != NULL &&
@@ -244,6 +253,7 @@ setter Location::href()
 	const char *url = duk_safe_to_lstring(ctx, 0, &slen);
 
 	nsurl_join(priv->url, url, &joined);
+	nsweb_log_url("script goes to", joined);
 	browser_window_navigate(priv_win->win,
 				joined,
 				NULL,

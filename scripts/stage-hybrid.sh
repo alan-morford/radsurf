@@ -15,8 +15,8 @@ cp -r $NSROOT/webos/hybrid/. $APP/
 cp -f $NSROOT/webos/icon.png $APP/
 # no editor backups in the package
 find $APP -name '*.bak' -delete
-# RadSurf's start page replaces NetSurf's in every language
-for f in $APP/res/*/welcome.html; do cp -f $APP/res/welcome.html "$f"; done
+# (the Home page is written by the plugin)
+find $APP/res -name welcome.html -delete
 # release: drop the debug hooks from the Enyo side
 sed -i '/DEBUG-BEGIN/,/DEBUG-END/d' $APP/app.js
 mkdir -p $NSROOT/out; cd $NSROOT/out

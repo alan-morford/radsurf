@@ -170,8 +170,8 @@ static inline uint8_t get_background_color(const css_computed_style *style,
 #undef BACKGROUND_COLOR_MASK
 
 #define BACKGROUND_IMAGE_INDEX 19
-#define BACKGROUND_IMAGE_SHIFT 14
-#define BACKGROUND_IMAGE_MASK 0x4000
+#define BACKGROUND_IMAGE_SHIFT 13
+#define BACKGROUND_IMAGE_MASK 0x2000
 static inline uint8_t get_background_image_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[BACKGROUND_IMAGE_INDEX];
@@ -908,8 +908,8 @@ static inline uint8_t get_clip(
 #undef CLIP_MASK
 
 #define COLOR_INDEX 19
-#define COLOR_SHIFT 15
-#define COLOR_MASK 0x8000
+#define COLOR_SHIFT 14
+#define COLOR_MASK 0x4000
 static inline uint8_t get_color_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[COLOR_INDEX];
@@ -1166,8 +1166,8 @@ static inline uint8_t get_column_width(const css_computed_style *style,
 #undef COLUMN_WIDTH_MASK
 
 #define CONTAINER_NAME_INDEX 19
-#define CONTAINER_NAME_SHIFT 16
-#define CONTAINER_NAME_MASK 0x10000
+#define CONTAINER_NAME_SHIFT 15
+#define CONTAINER_NAME_MASK 0x8000
 static inline uint8_t get_container_name_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[CONTAINER_NAME_INDEX];
@@ -1250,8 +1250,8 @@ static inline uint8_t get_content(const css_computed_style *style, const
 #undef CONTENT_MASK
 
 #define COUNTER_INCREMENT_INDEX 19
-#define COUNTER_INCREMENT_SHIFT 17
-#define COUNTER_INCREMENT_MASK 0x20000
+#define COUNTER_INCREMENT_SHIFT 16
+#define COUNTER_INCREMENT_MASK 0x10000
 static inline uint8_t get_counter_increment_bits(const css_computed_style
 		*style)
 {
@@ -1279,8 +1279,8 @@ static inline uint8_t get_counter_increment(const css_computed_style *style,
 #undef COUNTER_INCREMENT_MASK
 
 #define COUNTER_RESET_INDEX 19
-#define COUNTER_RESET_SHIFT 18
-#define COUNTER_RESET_MASK 0x40000
+#define COUNTER_RESET_SHIFT 17
+#define COUNTER_RESET_MASK 0x20000
 static inline uint8_t get_counter_reset_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[COUNTER_RESET_INDEX];
@@ -1441,8 +1441,8 @@ static inline uint8_t get_fill(const css_computed_style *style, css_color
 #undef FILL_MASK
 
 #define FILL_OPACITY_INDEX 19
-#define FILL_OPACITY_SHIFT 19
-#define FILL_OPACITY_MASK 0x80000
+#define FILL_OPACITY_SHIFT 18
+#define FILL_OPACITY_MASK 0x40000
 static inline uint8_t get_fill_opacity_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[FILL_OPACITY_INDEX];
@@ -1528,8 +1528,8 @@ static inline uint8_t get_flex_direction(const css_computed_style *style)
 #undef FLEX_DIRECTION_MASK
 
 #define FLEX_GROW_INDEX 19
-#define FLEX_GROW_SHIFT 20
-#define FLEX_GROW_MASK 0x100000
+#define FLEX_GROW_SHIFT 19
+#define FLEX_GROW_MASK 0x80000
 static inline uint8_t get_flex_grow_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[FLEX_GROW_INDEX];
@@ -1558,8 +1558,8 @@ static inline uint8_t get_flex_grow(const css_computed_style *style, css_fixed
 #undef FLEX_GROW_MASK
 
 #define FLEX_SHRINK_INDEX 19
-#define FLEX_SHRINK_SHIFT 21
-#define FLEX_SHRINK_MASK 0x200000
+#define FLEX_SHRINK_SHIFT 20
+#define FLEX_SHRINK_MASK 0x100000
 static inline uint8_t get_flex_shrink_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[FLEX_SHRINK_INDEX];
@@ -1777,8 +1777,8 @@ static inline uint8_t get_font_weight(const css_computed_style *style)
 #undef FONT_WEIGHT_MASK
 
 #define GRID_AUTO_COLUMNS_INDEX 19
-#define GRID_AUTO_COLUMNS_SHIFT 22
-#define GRID_AUTO_COLUMNS_MASK 0x400000
+#define GRID_AUTO_COLUMNS_SHIFT 21
+#define GRID_AUTO_COLUMNS_MASK 0x200000
 static inline uint8_t get_grid_auto_columns_bits(const css_computed_style
 		*style)
 {
@@ -1806,8 +1806,8 @@ static inline uint8_t get_grid_auto_columns(const css_computed_style *style,
 #undef GRID_AUTO_COLUMNS_MASK
 
 #define GRID_AUTO_FLOW_INDEX 19
-#define GRID_AUTO_FLOW_SHIFT 23
-#define GRID_AUTO_FLOW_MASK 0x800000
+#define GRID_AUTO_FLOW_SHIFT 22
+#define GRID_AUTO_FLOW_MASK 0x400000
 static inline uint8_t get_grid_auto_flow_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[GRID_AUTO_FLOW_INDEX];
@@ -1834,8 +1834,8 @@ static inline uint8_t get_grid_auto_flow(const css_computed_style *style,
 #undef GRID_AUTO_FLOW_MASK
 
 #define GRID_AUTO_ROWS_INDEX 19
-#define GRID_AUTO_ROWS_SHIFT 24
-#define GRID_AUTO_ROWS_MASK 0x1000000
+#define GRID_AUTO_ROWS_SHIFT 23
+#define GRID_AUTO_ROWS_MASK 0x800000
 static inline uint8_t get_grid_auto_rows_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[GRID_AUTO_ROWS_INDEX];
@@ -1862,8 +1862,8 @@ static inline uint8_t get_grid_auto_rows(const css_computed_style *style,
 #undef GRID_AUTO_ROWS_MASK
 
 #define GRID_COLUMN_END_INDEX 19
-#define GRID_COLUMN_END_SHIFT 25
-#define GRID_COLUMN_END_MASK 0x2000000
+#define GRID_COLUMN_END_SHIFT 24
+#define GRID_COLUMN_END_MASK 0x1000000
 static inline uint8_t get_grid_column_end_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[GRID_COLUMN_END_INDEX];
@@ -1890,8 +1890,8 @@ static inline uint8_t get_grid_column_end(const css_computed_style *style,
 #undef GRID_COLUMN_END_MASK
 
 #define GRID_COLUMN_START_INDEX 19
-#define GRID_COLUMN_START_SHIFT 26
-#define GRID_COLUMN_START_MASK 0x4000000
+#define GRID_COLUMN_START_SHIFT 25
+#define GRID_COLUMN_START_MASK 0x2000000
 static inline uint8_t get_grid_column_start_bits(const css_computed_style
 		*style)
 {
@@ -1919,8 +1919,8 @@ static inline uint8_t get_grid_column_start(const css_computed_style *style,
 #undef GRID_COLUMN_START_MASK
 
 #define GRID_ROW_END_INDEX 19
-#define GRID_ROW_END_SHIFT 27
-#define GRID_ROW_END_MASK 0x8000000
+#define GRID_ROW_END_SHIFT 26
+#define GRID_ROW_END_MASK 0x4000000
 static inline uint8_t get_grid_row_end_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[GRID_ROW_END_INDEX];
@@ -1947,8 +1947,8 @@ static inline uint8_t get_grid_row_end(const css_computed_style *style,
 #undef GRID_ROW_END_MASK
 
 #define GRID_ROW_START_INDEX 19
-#define GRID_ROW_START_SHIFT 28
-#define GRID_ROW_START_MASK 0x10000000
+#define GRID_ROW_START_SHIFT 27
+#define GRID_ROW_START_MASK 0x8000000
 static inline uint8_t get_grid_row_start_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[GRID_ROW_START_INDEX];
@@ -1975,8 +1975,8 @@ static inline uint8_t get_grid_row_start(const css_computed_style *style,
 #undef GRID_ROW_START_MASK
 
 #define GRID_TEMPLATE_AREAS_INDEX 19
-#define GRID_TEMPLATE_AREAS_SHIFT 29
-#define GRID_TEMPLATE_AREAS_MASK 0x20000000
+#define GRID_TEMPLATE_AREAS_SHIFT 28
+#define GRID_TEMPLATE_AREAS_MASK 0x10000000
 static inline uint8_t get_grid_template_areas_bits(const css_computed_style
 		*style)
 {
@@ -2004,8 +2004,8 @@ static inline uint8_t get_grid_template_areas(const css_computed_style *style,
 #undef GRID_TEMPLATE_AREAS_MASK
 
 #define GRID_TEMPLATE_COLUMNS_INDEX 19
-#define GRID_TEMPLATE_COLUMNS_SHIFT 30
-#define GRID_TEMPLATE_COLUMNS_MASK 0x40000000
+#define GRID_TEMPLATE_COLUMNS_SHIFT 29
+#define GRID_TEMPLATE_COLUMNS_MASK 0x20000000
 static inline uint8_t get_grid_template_columns_bits(const css_computed_style
 		*style)
 {
@@ -2033,8 +2033,8 @@ static inline uint8_t get_grid_template_columns(const css_computed_style
 #undef GRID_TEMPLATE_COLUMNS_MASK
 
 #define GRID_TEMPLATE_ROWS_INDEX 19
-#define GRID_TEMPLATE_ROWS_SHIFT 31
-#define GRID_TEMPLATE_ROWS_MASK 0x80000000
+#define GRID_TEMPLATE_ROWS_SHIFT 30
+#define GRID_TEMPLATE_ROWS_MASK 0x40000000
 static inline uint8_t get_grid_template_rows_bits(const css_computed_style
 		*style)
 {
@@ -2118,9 +2118,9 @@ static inline uint8_t get_justify_content(const css_computed_style *style)
 #undef JUSTIFY_CONTENT_SHIFT
 #undef JUSTIFY_CONTENT_MASK
 
-#define JUSTIFY_ITEMS_INDEX 18
-#define JUSTIFY_ITEMS_SHIFT 0
-#define JUSTIFY_ITEMS_MASK 0x1
+#define JUSTIFY_ITEMS_INDEX 19
+#define JUSTIFY_ITEMS_SHIFT 31
+#define JUSTIFY_ITEMS_MASK 0x80000000
 static inline uint8_t get_justify_items_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[JUSTIFY_ITEMS_INDEX];
@@ -2147,8 +2147,8 @@ static inline uint8_t get_justify_items(const css_computed_style *style,
 #undef JUSTIFY_ITEMS_MASK
 
 #define JUSTIFY_SELF_INDEX 18
-#define JUSTIFY_SELF_SHIFT 1
-#define JUSTIFY_SELF_MASK 0x2
+#define JUSTIFY_SELF_SHIFT 0
+#define JUSTIFY_SELF_MASK 0x1
 static inline uint8_t get_justify_self_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[JUSTIFY_SELF_INDEX];
@@ -2299,8 +2299,8 @@ static inline uint8_t get_line_height(
 #undef LINE_HEIGHT_MASK
 
 #define LIST_STYLE_IMAGE_INDEX 18
-#define LIST_STYLE_IMAGE_SHIFT 2
-#define LIST_STYLE_IMAGE_MASK 0x4
+#define LIST_STYLE_IMAGE_SHIFT 1
+#define LIST_STYLE_IMAGE_MASK 0x2
 static inline uint8_t get_list_style_image_bits(const css_computed_style *style)
 {
 	uint32_t bits = style->i.bits[LIST_STYLE_IMAGE_INDEX];
@@ -2688,6 +2688,34 @@ static inline uint8_t get_ns_bg_size_w(const css_computed_style *style,
 #undef NS_BG_SIZE_W_INDEX
 #undef NS_BG_SIZE_W_SHIFT
 #undef NS_BG_SIZE_W_MASK
+
+#define NS_CLIP_INDEX 18
+#define NS_CLIP_SHIFT 2
+#define NS_CLIP_MASK 0x4
+static inline uint8_t get_ns_clip_bits(const css_computed_style *style)
+{
+	uint32_t bits = style->i.bits[NS_CLIP_INDEX];
+	bits &= NS_CLIP_MASK;
+	bits >>= NS_CLIP_SHIFT;
+	
+	/* 1bit: t : type */
+	return (bits & 0x1);
+}
+static inline uint8_t get_ns_clip(const css_computed_style *style, lwc_string
+		**string)
+{
+	uint32_t bits = style->i.bits[NS_CLIP_INDEX];
+	bits &= NS_CLIP_MASK;
+	bits >>= NS_CLIP_SHIFT;
+	
+	/* 1bit: t : type */
+	*string = style->i.ns_clip;
+	
+	return (bits & 0x1);
+}
+#undef NS_CLIP_INDEX
+#undef NS_CLIP_SHIFT
+#undef NS_CLIP_MASK
 
 #define NS_GRADIENT_INDEX 18
 #define NS_GRADIENT_SHIFT 3

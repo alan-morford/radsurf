@@ -175,6 +175,11 @@ struct browser_window {
 
 	/** Fragment identifier for current_content. */
 	lwc_string *frag_id;
+	/** The fragment is still to be scrolled to: 1, or 2 once it was
+	 * (to frag_x, frag_y) while the page loads.  Layouts after the load,
+	 * or once the page was scrolled, leave the position alone. */
+	int frag_pending;
+	int frag_x, frag_y;
 
 	/**
 	 * Current drag status.
@@ -257,7 +262,13 @@ struct browser_window {
 
 	/** [iframe_count] iframes */
 	int iframe_count;
-	struct browser_window *iframes;
+	struct browser_window **iframes;
+
+	/** an iframe window: its element (referenced), the address that
+	 * element asked for, and a number for scripts (0: none given yet) */
+	struct dom_node *webos_node;
+	struct nsurl *webos_src;
+	unsigned int webos_id;
 
 	/** browser window child of root browser window which has input focus */
 	struct browser_window *focus;

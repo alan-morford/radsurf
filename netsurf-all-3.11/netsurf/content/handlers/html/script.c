@@ -51,6 +51,17 @@
 typedef bool (script_handler_t)(struct jsthread *jsthread, const uint8_t *data, size_t size, const char *name);
 
 
+/* exported interface documented in private.h */
+struct dom_string *html_script_ordered_key(void)
+{
+	static dom_string *key;
+
+	if (key == NULL)
+		dom_string_create((const uint8_t *) "__ns_key_ordered", 16,
+				&key);
+	return key;
+}
+
 static script_handler_t *select_script_handler(content_type ctype)
 {
 	if (ctype == CONTENT_JS) {
@@ -176,6 +187,7 @@ nserror html_script_exec(html_content *c, bool allow_defer)
 	script_handler_t *script_handler;
 	bool have_run_something = false;
 	bool defer_blocked = false;	/* deferred scripts run in order */
+	bool order_blocked = false;	/* and those with async = false */
 
 	if (c->jsthread == NULL) {
 		return NSERROR_BAD_PARAMETER;
@@ -214,6 +226,20 @@ nserror html_script_exec(html_content *c, bool allow_defer)
 			/* ensure script content is present */
 			if (s->data.handle == NULL)
 				continue;
+			if (s->ordered) {
+				/* (a failed one holds up nothing) */
+				if (order_blocked)
+					continue;
+				if (hlcache_handle_get_content(s->data.handle)
+						== NULL ||
+				    (content_get_status(s->data.handle) !=
+						CONTENT_STATUS_DONE &&
+				     content_get_status(s->data.handle) !=
+						CONTENT_STATUS_ERROR)) {
+					order_blocked = true;
+					continue;
+				}
+			}
 
 			/* not fetched yet (queued): later deferred scripts
 			 * wait for it */
@@ -309,6 +335,7 @@ html_process_new_script(html_content *c,
 	nscript->async = false;
 	nscript->defer = false;
 	nscript->module = false;
+	nscript->ordered = false;
 
 	nscript->type = type;
 
@@ -355,7 +382,7 @@ convert_script_async_cb(hlcache_handle *script,
 		break;
 
 	case CONTENT_MSG_ERROR:
-		NSLOG(netsurf, INFO, "script %s failed: %s",
+		fprintf(stderr, "script %.150s failed: %s\n",
 		      nsurl_access(hlcache_handle_get_url(script)),
 		      event->data.errordata.errormsg);
 
@@ -425,7 +452,7 @@ convert_script_defer_cb(hlcache_handle *script,
 		break;
 
 	case CONTENT_MSG_ERROR:
-		NSLOG(netsurf, INFO, "script %s failed: %s",
+		fprintf(stderr, "script %.150s failed: %s\n",
 		      nsurl_access(hlcache_handle_get_url(script)),
 		      event->data.errordata.errormsg);
 
@@ -523,7 +550,7 @@ convert_script_sync_cb(hlcache_handle *script,
 		break;
 
 	case CONTENT_MSG_ERROR:
-		NSLOG(netsurf, INFO, "script %s failed: %s",
+		fprintf(stderr, "script %.150s failed: %s\n",
 		      nsurl_access(hlcache_handle_get_url(script)),
 		      event->data.errordata.errormsg);
 
@@ -600,6 +627,7 @@ exec_src_script(html_content *c,
 	struct html_script *nscript;
 	bool async;
 	bool defer;
+	void *ordered = NULL;
 	enum html_script_type script_type;
 	hlcache_handle_callback script_cb;
 	dom_hubbub_error ret = DOM_HUBBUB_OK;
@@ -638,7 +666,13 @@ exec_src_script(html_content *c,
 		return DOM_HUBBUB_OK; /* dom error */
 	}
 
-	if (c->parse_completed) {
+	/* a script made by another with async = false: "in order as soon as
+	 * possible" (HTML standard, prepare the script element) */
+	if (!async && html_script_ordered_key() != NULL)
+		dom_node_get_user_data(node, html_script_ordered_key(),
+				&ordered);
+
+	if (c->parse_completed || ordered != NULL) {
 		/* After parse completed, all scripts are essentially async */
 		async = true;
 		defer = false;
@@ -681,6 +715,7 @@ exec_src_script(html_content *c,
 #ifdef __webos__
 	nscript->module = script_is_module(node);
 #endif
+	nscript->ordered = ordered != NULL;
 	nscript->node = dom_node_ref(node);
 
 	/* set up child fetch encoding and quirks */

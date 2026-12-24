@@ -2191,6 +2191,43 @@ bool textarea_set_caret(struct textarea *ta, int caret)
 	return true;
 }
 
+/* exported interface, documented in textarea.h */
+void textarea_get_range(struct textarea *ta, int *start, int *end)
+{
+	int s, e;
+
+	if (ta->sel_start >= 0) {
+		s = ta->sel_start;
+		e = ta->sel_end;
+	} else if (ta->caret_pos.byte_off < 0 || ta->text.utf8_len == 0 ||
+			ta->caret_pos.line >= ta->line_count) {
+		/* (no caret: where a tap on it would start typing) */
+		s = e = ta->show->len > 0 ? (int) ta->show->len - 1 : 0;
+	} else {
+		s = e = ta->lines[ta->caret_pos.line].b_start +
+				ta->caret_pos.byte_off;
+	}
+	*start = utf8_bounded_length(ta->show->data, s);
+	*end = utf8_bounded_length(ta->show->data, e);
+}
+
+/* exported interface, documented in textarea.h */
+void textarea_set_range(struct textarea *ta, int start, int end)
+{
+	int len = ta->show->len > 0 ? (int) ta->show->len - 1 : 0;
+
+	if (end < start)
+		start = end;
+	if (start >= end) {
+		textarea_clear_selection(ta);
+		textarea_set_caret(ta, start);
+		return;
+	}
+	textarea_select(ta, utf8_bounded_byte_length(ta->show->data, len, start),
+			utf8_bounded_byte_length(ta->show->data, len, end),
+			true);
+}
+
 
 static int textarea_preview_scroll(const struct textarea *ta);
 

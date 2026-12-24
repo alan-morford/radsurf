@@ -432,10 +432,8 @@ setter Document::cookie()
 		if (line != NULL) {
 			memcpy(line, cookie_str, cl);
 			memcpy(line + cl, "\r\n", 3);
-			ok = urldb_set_cookie(line, /* The cookie string to set */
-					   /* The location to set the cookie for */
-					   llcache_handle_get_url(htmlc->base.llcache),
-					   NULL); /* The referer, which we trust */
+			ok = urldb_set_cookie_from_script(line,
+				llcache_handle_get_url(htmlc->base.llcache)); /* The referer, which we trust */
 			free(line);
 		}
 		if (!ok) {

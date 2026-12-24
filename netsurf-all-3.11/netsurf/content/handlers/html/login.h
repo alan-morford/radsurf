@@ -39,4 +39,7 @@ void html_login_tap(struct html_content *html, struct form_control *control);
 bool html_login_fill(struct content *c, const char *origin,
 		const char *user, const char *pass);
 
+/** the page goes: a login being sent for it is not */
+void html_login_forget(struct html_content *html);
+
 #endif

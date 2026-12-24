@@ -1,0 +1,10 @@
+<!DOCTYPE html><title>frag scroll stay</title>
+<body style="margin:0"><a id=l href="#">top</a><a id=m href="#mid">mid</a><p id=t>x</p><div style="height:1500px"></div><h2 id=mid>mid</h2><div style="height:3000px"></div>
+<script>
+/* a "#" link leaves the page where it is scrolled to later, whatever is laid out */
+addEventListener('load', function () {
+  var n = 0; l.click();
+  setTimeout(function () { scrollTo(0, 700); }, 300);
+  var t = setInterval(function () { document.getElementById('t').textContent = 'x' + n; document.getElementById('t').style.display = n % 2 ? 'none' : 'block'; if (++n > 8) { clearInterval(t); console.log('FRAG stays ' + (scrollY > 600)); m.click(); setTimeout(function () { console.log('FRAG mid ' + (Math.abs(document.getElementById('mid').getBoundingClientRect().top) < 40)); }, 500); } }, 250);
+});
+</script>

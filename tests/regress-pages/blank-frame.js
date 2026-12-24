@@ -1,0 +1,1 @@
+window.fromFrame=1;

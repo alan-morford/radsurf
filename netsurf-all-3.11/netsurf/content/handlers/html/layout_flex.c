@@ -516,6 +516,14 @@ static inline bool layout_flex__base_and_main_sizes(
 				if (b->width < item->min_cross)
 					b->width = item->min_cross;
 			}
+		} else if (!layout_box_is_replaced(b)) {
+			/* a width given is held to its limits as well
+			 * (width: 0; min-width: 100%) */
+			if (item->max_cross >= 0 &&
+			    b->width > item->max_cross)
+				b->width = item->max_cross;
+			if (b->width < item->min_cross)
+				b->width = item->min_cross;
 		}
 
 		if (!layout_flex_item(ctx, item, b->width)) {
@@ -585,15 +593,17 @@ static inline bool layout_flex__base_and_main_sizes(
 static uint8_t layout_flex__justify(const struct box *flex)
 {
 	uint8_t jc = css_computed_justify_content(flex->style);
-	bool reversed = lh__flex_direction_reversed(flex);
+	bool reversed = lh__flex_order_reversed(flex);
 
-	if (jc == CSS_JUSTIFY_CONTENT_RIGHT)
-		/* a column has no left and right: start */
-		jc = lh__flex_main_is_horizontal(flex) ?
-				CSS_JUSTIFY_CONTENT_END :
-				CSS_JUSTIFY_CONTENT_START;
+	/* a column has no left and right: start */
+	if (jc == CSS_JUSTIFY_CONTENT_RIGHT || jc == CSS_JUSTIFY_CONTENT_LEFT)
+		jc = !lh__flex_main_is_horizontal(flex) ||
+		     (jc == CSS_JUSTIFY_CONTENT_RIGHT) ==
+				(css_computed_direction(flex->style) ==
+					CSS_DIRECTION_RTL) ?
+				CSS_JUSTIFY_CONTENT_START :
+				CSS_JUSTIFY_CONTENT_END;
 	switch (jc) {
-	case CSS_JUSTIFY_CONTENT_LEFT:
 	case CSS_JUSTIFY_CONTENT_START:
 		return reversed ? CSS_JUSTIFY_CONTENT_FLEX_END :
 				CSS_JUSTIFY_CONTENT_FLEX_START;
@@ -1501,12 +1511,22 @@ static bool layout_flex__pct_height_child(const struct box *b)
  * \param[in] line   Line to align items on
  * \param[in] extra  Extra line width in pixels
  */
+/** cross axis from the far side: wrap-reverse, or a column that is rtl */
+static bool layout_flex__cross_reversed(const struct flex_ctx *ctx)
+{
+	return (ctx->wrap == CSS_FLEX_WRAP_WRAP_REVERSE) !=
+			(!ctx->horizontal &&
+			 css_computed_direction(ctx->flex->style) ==
+					CSS_DIRECTION_RTL);
+}
+
 static void layout_flex__place_line_items_cross(struct flex_ctx *ctx,
 		struct flex_line_data *line, int extra)
 {
 	enum box_side cross_start = ctx->horizontal ? TOP : LEFT;
 	enum box_side cross_end = ctx->horizontal ? BOTTOM : RIGHT;
 	size_t item_count = line->first + line->count;
+	bool reversed = layout_flex__cross_reversed(ctx);
 
 	for (size_t i = line->first; i < item_count; i++) {
 		struct flex_item_data *item = &ctx->item.data[i];
@@ -1585,6 +1605,9 @@ static void layout_flex__place_line_items_cross(struct flex_ctx *ctx,
 					  ctx->horizontal &&
 					  layout_flex__pct_height_child(b)))) {
 				*box_size_cross += cross_free_space;
+				if (item->max_cross >= 0 &&
+				    *box_size_cross > item->max_cross)
+					*box_size_cross = item->max_cross;
 				if (*box_size_cross < 0)
 					*box_size_cross = 0;
 				if (cross_free_space < 0 &&
@@ -1609,14 +1632,18 @@ static void layout_flex__place_line_items_cross(struct flex_ctx *ctx,
 			 * baselines line up when their tops do */
 		case CSS_ALIGN_SELF_FLEX_START:
 			*box_pos_cross = ctx->flex->padding[cross_start] +
-					line->pos +
+					line->pos + (reversed ? line->cross_size +
+						extra - *box_size_cross -
+						lh__delta_outer_cross(
+							ctx->flex, b) : 0) +
 					lh__non_auto_margin(b, cross_start) +
 					b->border[cross_start].width;
 			break;
 
 		case CSS_ALIGN_SELF_FLEX_END:
 			*box_pos_cross = ctx->flex->padding[cross_start] +
-					line->pos + cross_free_space +
+					line->pos +
+					(reversed ? 0 : cross_free_space) +
 					lh__non_auto_margin(b, cross_start) +
 					b->border[cross_start].width;
 			break;
@@ -1638,7 +1665,7 @@ static void layout_flex__place_line_items_cross(struct flex_ctx *ctx,
  */
 static void layout_flex__place_lines(struct flex_ctx *ctx)
 {
-	bool reversed = ctx->wrap == CSS_FLEX_WRAP_WRAP_REVERSE;
+	bool reversed = layout_flex__cross_reversed(ctx);
 	size_t n = ctx->line.count;
 	int free_cross = 0;
 	int lead = 0, between = 0;
@@ -1694,7 +1721,7 @@ static void layout_flex__place_lines(struct flex_ctx *ctx)
 	}
 
 	/* the extent the lines are placed in, for wrap-reverse */
-	total = ctx->cross_size + (free_cross > 0 ? free_cross : 0);
+	total = ctx->cross_size + free_cross;
 
 	pos = lead;
 	for (size_t i = 0; i < n; i++) {

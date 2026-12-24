@@ -1,0 +1,12 @@
+<!DOCTYPE html><title>blank frames</title><p>frames</p><script>
+function T(n,f){try{console.log('BF '+n+' '+f())}catch(x){console.log('BF '+n+' THROWS '+x)}}
+function mk(p){var f=document.createElement('iframe');f.style.cssText='width:0;height:0;border:none';p.appendChild(f);return f}
+function tryf(n,p){var f=mk(p),w=f.contentWindow;
+T(n+' href',function(){return w.location.href});T(n+' cd',function(){return f.contentDocument&&f.contentDocument.nodeType});
+T(n+' write',function(){w.document.open();w.document.write('<html><head></head><body><b id=q>hi</b></body></html>');w.document.close();return w.document.body.innerHTML+' '+!!w.document.getElementById('q')});
+T(n+' script',function(){var s=w.document.createElement('script');s.src='blank-frame.js';s.onload=function(){console.log('BF '+n+' script load, parent var '+window.fromFrame+' frame var '+w.fromFrame)};s.onerror=function(){console.log('BF '+n+' script error')};w.document.head.appendChild(s);
+var e=w.document.createElement('script');e.src='no-such-file.js';e.onload=function(){console.log('BF '+n+' missing: load')};e.onerror=function(){console.log('BF '+n+' missing: error')};w.document.head.appendChild(e);return 'added'});}
+tryf('head',document.head);tryf('body',document.body);
+onload=function(){setTimeout(function(){tryf('late',document.body);tryf('latehead',document.head)},300)};
+</script>
+<script>setTimeout(function(){[].forEach.call(document.querySelectorAll('iframe'),function(f,n){T('after '+n,function(){var d=f.contentDocument;return d&&(d.URL+' '+(d.documentElement&&d.documentElement.outerHTML.slice(0,80)))})})},1500)</script>

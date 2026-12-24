@@ -1,0 +1,11 @@
+<!DOCTYPE html><title>taps on things that react to hover</title>
+<style>body{margin:0;font:16px Arial}.r{position:relative;height:60px;width:400px;border-bottom:1px solid #888}.tip{display:none}.r:hover .tip{display:inline}.m{display:none;position:absolute;top:60px;left:0;background:#ccc;z-index:2;width:200px}#e:hover .m{display:block}.rip{display:none;position:absolute;inset:0}.r:hover .rip{display:block}</style>
+<div class=r id=a role=link tabindex=0>row with hover text <span class=tip>shown on hover</span></div>
+<div class=r id=b tabindex=0>plain clickable <span class=rip></span></div>
+<div class=r id=c role=button>changes elsewhere on hover</div>
+<div class=r id=d>text on hover, no role <span class=tip>shown</span></div>
+<div class=r id=e>menu <div class=m><a href="#x" id=mx>item</a></div></div>
+<p id=o></p><script>
+var n={};'abcde'.split('').forEach(function(i){var e=document.getElementById(i);n[i]=0;e.addEventListener('click',function(){n[i]++;console.log('HT '+JSON.stringify(n))})});
+document.getElementById('c').addEventListener('mouseenter',function(){document.getElementById('o').textContent+='hello '});
+</script>

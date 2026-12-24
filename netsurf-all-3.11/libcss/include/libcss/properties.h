@@ -197,6 +197,12 @@ enum css_properties_e {
 	CSS_PROP_NS_IROTATE	= 0x0aa,
 	CSS_PROP_NS_ISCALE_X	= 0x0ab,
 	CSS_PROP_NS_ISCALE_Y	= 0x0ac,
+	/* clip-path: inset(), as text: value and unit of each side */
+	CSS_PROP_NS_CLIP	= 0x0ad,
+	/* animation: the names (comma separated), and which of them hold
+	 * their last keyframe when over (a bit for each) */
+	CSS_PROP_NS_ANIM_NAME	= 0x0ae,
+	CSS_PROP_NS_ANIM_FILL	= 0x0af,
 
 	CSS_N_PROPERTIES
 };

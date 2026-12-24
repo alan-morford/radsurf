@@ -73,9 +73,17 @@ if [ ! -f $PREFIX/lib/libexpat.a ]; then step expat; x expat-2.6.4 expat-2.6.4.t
   ./configure --host=arm-linux-gnueabi --prefix=$PREFIX --disable-shared --enable-static --without-docbook --without-examples --without-tests --without-getrandom --without-sys-getrandom
   make -j$J; make install; cd $B; fi
 if [ ! -f $PREFIX/lib/libqjs.a ]; then step quickjs-ng
-  # patched copy (JS_NetSurfSetGlobals) kept in deps/qjs
+  # patched copy (JS_NetSurfSetGlobals) kept in deps/qjs; not -fPIC: the
+  # interpreter loop is 10-20% faster without
   rm -rf qjs; mkdir qjs; cd qjs; Q=$NSROOT/deps/qjs/quickjs-0.10.1
-  for f in quickjs libregexp libunicode cutils xsum; do $CC $CFLAGS -std=gnu11 -D_GNU_SOURCE -c $Q/$f.c -o $f.o; done
+  for f in quickjs libregexp libunicode cutils xsum; do $CC ${CFLAGS/-fPIC/} -std=gnu11 -D_GNU_SOURCE -c $Q/$f.c -o $f.o; done
   $AR rcs libqjs.a *.o; cp libqjs.a $PREFIX/lib/; mkdir -p $PREFIX/include/quickjs; cp $Q/quickjs.h $PREFIX/include/quickjs/
+  cd $B; fi
+if [ ! -f $PREFIX/lib/libwasm3.a ]; then step wasm3
+  # WebAssembly interpreter (MIT), kept in deps/wasm3 with our changes (marked
+  # NetSurf) and a native-code translator, m3_jit.c; not -fPIC, like the JavaScript engine
+  rm -rf wasm3; mkdir wasm3; cd wasm3; W=$NSROOT/deps/wasm3/source
+  for f in bind code compile core env exec function info jit module parse validate; do $CC ${CFLAGS/-fPIC/} ${WASM_OPT:-} -DNDEBUG -fomit-frame-pointer -std=gnu11 -c $W/m3_$f.c -o m3_$f.o; done
+  $AR rcs libwasm3.a *.o; cp libwasm3.a $PREFIX/lib/; mkdir -p $PREFIX/include/wasm3; cp $W/*.h $PREFIX/include/wasm3/
   cd $B; fi
 echo DEPS DONE

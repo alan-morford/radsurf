@@ -231,6 +231,35 @@ void schedule_run_script_safe(void)
 }
 
 /* exported function documented in framebuffer/schedule.h */
+void schedule_run_only(void (*const fn[])(void *p))
+{
+	struct timeval tv;
+	struct nscallback **pp, *cb;
+	int i;
+
+	gettimeofday(&tv, NULL);
+	pp = &schedule_list;
+	while (*pp != NULL && timercmp(&tv, &(*pp)->tv, >)) {
+		cb = *pp;
+		for (i = 0; fn[i] != NULL && fn[i] != cb->callback; i++)
+			;
+		if (fn[i] == NULL) {
+			pp = &cb->next;
+			continue;
+		}
+		*pp = cb->next;
+		cb->callback(cb->p);
+		free(cb);
+		pp = &schedule_list;
+	}
+}
+
+/* exported function documented in framebuffer/schedule.h */
+/* exported: ms spent so far in callbacks that held everything else up.  A
+ * page's long time-outs do not count this time (Window.bnd) */
+extern unsigned int schedule_blocked_ms;
+unsigned int schedule_blocked_ms;
+
 int schedule_run(void)
 {
 	struct timeval tv;
@@ -251,7 +280,7 @@ int schedule_run(void)
 	 * redraws are handled in between (a busy page cannot freeze the
 	 * browser for as long as its whole backlog of tasks takes) */
 	{
-		struct timeval start = tv, now, spent;
+		struct timeval start = tv, now, spent, last = tv;
 		while (schedule_list != NULL &&
 		       timercmp(&tv, &schedule_list->tv, >)) {
 			cur_nscb = schedule_list;
@@ -259,6 +288,11 @@ int schedule_run(void)
 			cur_nscb->callback(cur_nscb->p);
 			free(cur_nscb);
 			gettimeofday(&now, NULL);
+			timersub(&now, &last, &spent);
+			if (spent.tv_sec > 0 || spent.tv_usec > 100000)
+				schedule_blocked_ms += spent.tv_sec * 1000 +
+						spent.tv_usec / 1000;
+			last = now;
 			timersub(&now, &start, &spent);
 			if (spent.tv_sec > 0 || spent.tv_usec > 30000)
 				break;

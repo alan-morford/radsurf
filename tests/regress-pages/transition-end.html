@@ -1,0 +1,26 @@
+<!DOCTYPE html><title>transitionend</title><style>a::-ms-clear,b:-moz-ui-invalid,.x:nonsense(2){transition:opacity 1s}
+div{width:50px;height:10px}
+#a{opacity:0;transition:opacity .3s ease-in-out}#a.on{opacity:1}
+#b .in{transform:translateX(0);transition:transform 200ms cubic-bezier(.4,0,.2,1) 100ms}#b.on .in{transform:translateX(40px)}
+#c{height:10px;width:20px;transition:all .2s}#c.on{height:30px;width:60px}
+#d{color:red;transition:color 0s}#d.on{color:blue}
+#e{--t:.25s;color:red;transition:color var(--t)}#e.on{color:blue}
+#f{display:none;opacity:0;transition:opacity .2s}#f.on{display:block;opacity:1}
+#g{opacity:0;transition:opacity .2s}#g.on{color:red}
+#h{opacity:0;transition:opacity .2s}@media (min-width:1px){#h{transition:none}}#h.on{opacity:1}
+#i{height:auto;transition:height .2s}#i.on{height:40px}
+#j{transition-property:margin-left,opacity;transition-duration:.1s,.3s;margin-left:0;opacity:1}#j.on{margin-left:9px;opacity:.5}
+/* a comment { } */ @supports (color:red){#k{color:red;transition:color .15s /* x */ linear}} #k.on{color:blue}
+@media (max-width:1px){#l{transition:opacity .2s}}#l{opacity:0}#l.on{opacity:1}
+#o{opacity:0;transition:opacity .2s}#o.p{opacity:.5}#o.q{opacity:1}
+#q,#s{display:none;width:50px}#q.x .in{transform:translateX(9px)}#q.y .in{transform:none}#q.z .in{transition:transform .2s}#s{opacity:0;transition:opacity .2s}#s.on{opacity:1}</style><div id=q class=x><div class=in></div></div><div id=s></div>
+<div id=a></div><div id=b><div class=in></div></div><div id=c></div><div id=d></div><div id=e></div><div id=f></div><div id=g></div><div id=h></div><div id=i></div><div id=j></div><div id=k></div><div id=l></div><div id=m style="opacity:0;transition:opacity .2s"></div><div id=n></div><div id=o></div>
+<script>var r={},t0;function on(i){var e=document.getElementById(i);r[i]=[];return e}
+onload=function(){setTimeout(function(){'abcdefghijklo'.split('').forEach(function(i){on(i).addEventListener('transitionend',function(e){r[i].push(e.target.className.replace(/ .*/,'')+':'+e.propertyName+':'+e.elapsedTime+':'+e.bubbles+(Date.now()-t0<e.elapsedTime*1000-20?':early':''))})});
+/* the listener after the change */
+var n=on('n');n.style.transition='opacity 0.2s';n.style.opacity='1';n.offsetWidth;setTimeout(function(){t0=Date.now();n.style.opacity='0.5';n.addEventListener('transitionend',function h(e){r.n.push(e.propertyName);n.removeEventListener('transitionend',h)});
+on('m').ontransitionend=function(e){r.m.push('on '+e.propertyName+' '+(e instanceof TransitionEvent))};m.style.opacity=1;
+'abcdefghijkl'.split('').forEach(function(i){document.getElementById(i).classList.add('on')});o.className='p';setTimeout(function(){o.className='q'},90);
+on('q').classList.add('z');q.addEventListener('transitionend',function(e){r.q.push(e.propertyName)});q.style.display='block';q.offsetWidth;q.classList.remove('x');q.classList.add('y');
+on('s').style.display='block';s.offsetHeight;s.classList.add('on');s.addEventListener('transitionend',function(e){r.s.push(e.propertyName)});
+setTimeout(function(){Object.keys(r).sort().forEach(function(k){console.log('TE '+k+' '+r[k].sort())})},1200)},300)},300)}</script>

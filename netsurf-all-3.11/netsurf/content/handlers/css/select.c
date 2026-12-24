@@ -23,6 +23,7 @@
 
 #include "utils/nsoption.h"
 #include "utils/corestrings.h"
+#include "utils/utils.h"
 #include "utils/log.h"
 #include "utils/nsurl.h"
 #include "netsurf/plot_style.h"
@@ -101,6 +102,8 @@ static css_error first_child_node(void *pw, void *node, void **child);
 static css_error next_sibling_node(void *pw, void *node, void **sibling);
 static css_error node_scope(void *pw, void *node, uint32_t index,
 		struct css_select_scope *scope);
+static css_error node_has_state(void *pw, void *node, lwc_string *state,
+		bool *match);
 
 /**
  * Selection callback table for libcss
@@ -147,7 +150,8 @@ static css_select_handler selection_handler = {
 	parent_style,
 	first_child_node,
 	next_sibling_node,
-	node_scope
+	node_scope,
+	node_has_state
 };
 
 /** n (a reference) or the first element after it; none is kept */
@@ -706,7 +710,12 @@ static dom_exception nscss_attr_name(const css_qname *qname, dom_string **name)
 
 static bool nscss_attr_caseless(const css_qname *qname)
 {
-	struct nscss_acache *e = nscss_attr_entry(qname);
+	struct nscss_acache *e;
+
+	/* [name=value i] (see libcss, parseAttrib()) */
+	if (qname->ns != NULL && lwc_string_data(qname->ns)[0] == 1)
+		return true;
+	e = nscss_attr_entry(qname);
 
 	return e != NULL ? e->caseless : nscss_attr_caseless_slow(qname);
 }
@@ -1269,13 +1278,6 @@ css_error node_has_attribute_equal(void *pw, void *node,
 	dom_string *name;
 	dom_string *atr_val;
 	dom_exception err;
-
-	size_t vlen = lwc_string_length(value);
-
-	if (vlen == 0) {
-		*match = false;
-		return CSS_OK;
-	}
 
 	err = nscss_attr_name(qname, &name);
 	if (err != DOM_NO_ERR)
@@ -2166,6 +2168,140 @@ css_error node_is_checked(void *pw, void *node, bool *match)
 	return CSS_OK;
 }
 
+/* have any of the states that typing changes been asked for? */
+static bool nscss_state_asked;
+
+/* exported function documented in content/handlers/css/select.h */
+unsigned int nscss_form_state(struct dom_node *node)
+{
+	static const char *const nobox[] = { "checkbox", "radio", "button",
+		"submit", "reset", "image", "hidden", "file", "range",
+		"color", NULL };
+	char tag[16], type[16] = "text";
+	dom_string *s = NULL;
+	unsigned int st = 0;
+	bool input, empty = true, box = true, email = false, url = false;
+	bool ro, required;
+	int i;
+
+	nscss_html_name(node, tag, sizeof tag);
+	input = strcmp(tag, "input") == 0;
+	if (!input && strcmp(tag, "textarea") != 0 &&
+	    strcmp(tag, "select") != 0)
+		return strcmp(tag, "button") == 0 ?
+				NSCSS_STATE_VALID : 0;
+
+	if (input && dom_element_get_attribute(node, corestring_dom_type,
+			&s) == DOM_NO_ERR && s != NULL) {
+		size_t l = dom_string_byte_length(s);
+		if (l > 0 && l < sizeof type) {
+			memcpy(type, dom_string_data(s), l);
+			type[l] = 0;
+		}
+		dom_string_unref(s);
+		s = NULL;
+	}
+	for (i = 0; input && nobox[i] != NULL; i++)
+		if (strcasecmp(type, nobox[i]) == 0)
+			box = false;
+	email = input && strcasecmp(type, "email") == 0;
+	url = input && strcasecmp(type, "url") == 0;
+	ro = nscss_has_attr(node, corestring_dom_readonly);
+	required = nscss_has_attr(node, corestring_dom_required) &&
+			strcasecmp(type, "hidden") != 0;
+
+	if (strcasecmp(type, "checkbox") == 0 ||
+	    strcasecmp(type, "radio") == 0) {
+		bool c = false;
+		dom_html_input_element_get_checked(
+				(dom_html_input_element *) node, &c);
+		empty = !c;
+	} else if (tag[0] == 's') {
+		dom_html_select_element_get_value(
+				(dom_html_select_element *) node, &s);
+	} else if (tag[0] == 't') {
+		dom_html_text_area_element_get_value(
+				(dom_html_text_area_element *) node, &s);
+	} else {
+		dom_html_input_element_get_value(
+				(dom_html_input_element *) node, &s);
+	}
+	if (s != NULL)
+		empty = dom_string_byte_length(s) == 0;
+
+	st |= required ? NSCSS_STATE_REQUIRED : NSCSS_STATE_OPTIONAL;
+	if (tag[0] != 's' && box) {
+		if (empty && nscss_has_attr(node, corestring_dom_placeholder))
+			st |= NSCSS_STATE_PLACEHOLDER;
+		if (!ro && !nscss_is_disabled(node, tag))
+			st |= NSCSS_STATE_WRITABLE;
+	}
+	if (!ro && !nscss_is_disabled(node, tag) &&
+	    strcasecmp(type, "hidden") != 0 &&
+	    strcasecmp(type, "reset") != 0 &&
+	    strcasecmp(type, "button") != 0) {
+		bool bad = required && empty;
+		if (!empty && email && s != NULL) {
+			const char *v = dom_string_data(s);
+			size_t l = dom_string_byte_length(s);
+			const char *at = memchr(v, '@', l);
+			bad = at == NULL || at == v || at + 1 == v + l ||
+				memchr(v, ' ', l) != NULL ||
+				memchr(at + 1, '@', v + l - at - 1) != NULL;
+		} else if (!empty && url && s != NULL) {
+			bad = memchr(dom_string_data(s), ':',
+					dom_string_byte_length(s)) == NULL;
+		}
+		st |= bad ? NSCSS_STATE_INVALID : NSCSS_STATE_VALID;
+	}
+	if (s != NULL)
+		dom_string_unref(s);
+	return st;
+}
+
+/* exported function documented in content/handlers/css/select.h */
+bool nscss_form_state_used(void)
+{
+	return nscss_state_asked;
+}
+
+/**
+ * Callback for the state pseudo-classes libcss does not know itself.
+ */
+css_error node_has_state(void *pw, void *node, lwc_string *state, bool *match)
+{
+	static const struct { const char *name; unsigned int bit; } names[] = {
+		{ "placeholder-shown", NSCSS_STATE_PLACEHOLDER },
+		{ "required", NSCSS_STATE_REQUIRED },
+		{ "optional", NSCSS_STATE_OPTIONAL },
+		{ "read-write", NSCSS_STATE_WRITABLE },
+		{ "valid", NSCSS_STATE_VALID },
+		{ "invalid", NSCSS_STATE_INVALID },
+	};
+	const char *n = lwc_string_data(state);
+	size_t l = lwc_string_length(state), i;
+
+	*match = false;
+	if (l == 8 && strncasecmp(n, "any-link", 8) == 0)
+		return node_is_link(pw, node, match);
+	if (l == 9 && strncasecmp(n, "read-only", 9) == 0) {
+		*match = (nscss_form_state(node) & NSCSS_STATE_WRITABLE) == 0;
+		return CSS_OK;
+	}
+	for (i = 0; i < NOF_ELEMENTS(names); i++) {
+		if (strlen(names[i].name) != l ||
+		    strncasecmp(names[i].name, n, l) != 0)
+			continue;
+		if (names[i].bit & NSCSS_STATE_TYPED)
+			nscss_state_asked = true;
+		*match = (nscss_form_state(node) & names[i].bit) != 0;
+		break;
+	}
+	/* the others never match: nothing is filled in by itself, shown
+	 * full screen, or marked as wrong before it was sent */
+	return CSS_OK;
+}
+
 /**
  * Callback to determine if a node is the target of the document URL.
  *
@@ -2335,7 +2471,7 @@ css_error set_libcss_node_data(void *pw, void *node, void *libcss_node_data)
 {
 	dom_node *n = node;
 	dom_exception err;
-	void *old_node_data;
+	void *old_node_data = NULL;
 
 	/* Set this node's node data */
 	err = dom_node_set_user_data(n,
@@ -2346,7 +2482,11 @@ css_error set_libcss_node_data(void *pw, void *node, void *libcss_node_data)
 		return CSS_NOMEM;
 	}
 
-	assert(old_node_data == NULL);
+	/* Left from when the node was not in the document: the parent of a
+	 * node a script asks the style of gets data (its bloom filter). */
+	if (old_node_data != NULL && old_node_data != libcss_node_data)
+		css_libcss_node_data_handler(&selection_handler,
+				CSS_NODE_DELETED, NULL, n, NULL, old_node_data);
 
 	return CSS_OK;
 }

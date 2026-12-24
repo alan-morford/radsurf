@@ -47,7 +47,12 @@ typedef struct svg_content {
 
 	int current_width;
 	int current_height;
+
+	float vb[4];	/**< the viewBox, or 0 0 and the natural size */
 } svg_content;
+
+/* exported, see svg.h */
+const float *svg_redraw_view;
 
 
 
@@ -226,6 +231,12 @@ static void svg_natural_size(struct content *c)
 		c->width = w < 1 ? 1 : lroundf(w);
 	if (h > 0)
 		c->height = h < 1 ? 1 : lroundf(h);
+	if (vb[2] <= 0 || vb[3] <= 0) {
+		vb[0] = vb[1] = 0;
+		vb[2] = c->width;
+		vb[3] = c->height;
+	}
+	memcpy(((svg_content *) c)->vb, vb, sizeof vb);
 }
 
 static bool svg_convert(struct content *c)
@@ -279,6 +290,10 @@ static void svg_reformat(struct content *c, int width, int height)
  * Redraw a CONTENT_SVG.
  */
 
+static bool svg_plot_shapes(struct svgtiny_diagram *diagram,
+		const float transform[6], float pen, float scale,
+		const struct redraw_context *ctx);
+
 static bool
 svg_redraw_internal(struct content *c,
 		    int x,
@@ -294,11 +309,6 @@ svg_redraw_internal(struct content *c,
 	svg_content *svg = (svg_content *) c;
 	float transform[6];
 	struct svgtiny_diagram *diagram = svg->diagram;
-	int px, py;
-	unsigned int i;
-	plot_font_style_t fstyle = *plot_style_font;
-	plot_style_t pstyle;
-	nserror res;
 
 	assert(diagram);
 
@@ -337,6 +347,20 @@ svg_redraw_internal(struct content *c,
 		transform[5] = sn * e + cs * f + oy;
 	}
 
+	return svg_plot_shapes(diagram, transform, 1, scale, ctx);
+}
+
+/** draw every shape through a transform; strokes times \a pen */
+static bool svg_plot_shapes(struct svgtiny_diagram *diagram,
+		const float transform[6], float pen, float scale,
+		const struct redraw_context *ctx)
+{
+	int px, py;
+	unsigned int i;
+	plot_font_style_t fstyle = *plot_style_font;
+	plot_style_t pstyle;
+	nserror res;
+
 #define BGR(c) ((c) == svgtiny_TRANSPARENT ? NS_TRANSPARENT :		\
 		((svgtiny_RED((c))) |					\
 		 (svgtiny_GREEN((c)) << 8) |				\
@@ -344,7 +368,8 @@ svg_redraw_internal(struct content *c,
 
 	for (i = 0; i != diagram->shape_count; i++) {
 		if (diagram->shape[i].path) {
-			pstyle.stroke_width = plot_style_int_to_fixed(
+			pstyle.stroke_width = pen *
+				plot_style_int_to_fixed(
 					diagram->shape[i].stroke_width);
 			pstyle.stroke_colour = BGR(diagram->shape[i].stroke);
 			pstyle.fill_colour = BGR(diagram->shape[i].fill);
@@ -390,6 +415,70 @@ svg_redraw_internal(struct content *c,
  * Redraw a CONTENT_SVG.
  */
 
+/* one part of the image, see svg_redraw_view, fitted into each tile */
+static bool svg_redraw_part(struct content *c,
+		struct content_redraw_data *data, const float *view,
+		const struct rect *clip, const struct redraw_context *ctx)
+{
+	svg_content *svg = (svg_content *) c;
+	int x, y, x0 = data->x, y0 = data->y, w = data->width, h = data->height;
+	int x1, y1;
+	float k = (float) w / view[2], kx, ky, dx, dy, t[6], tall = 1, wide = 1;
+	bool ok = true;
+
+	if (k * view[3] > h)
+		k = h / view[3];
+	if (svg->current_width != c->width || svg->current_height != c->height)
+		svg_reformat(c, c->width, c->height);
+	if (svg->diagram->width <= 0 || svg->diagram->height <= 0)
+		return true;
+
+	if (data->repeat_x)
+		while (x0 > clip->x0)
+			x0 -= w;
+	if (data->repeat_y)
+		while (y0 > clip->y0)
+			y0 -= h;
+	x1 = data->repeat_x ? clip->x1 : x0 + 1;
+	y1 = data->repeat_y ? clip->y1 : y0 + 1;
+	/* a slice of one unit repeated (the middle of a stretching frame):
+	 * drawn once, as long as all of them */
+	if (data->repeat_y && view[3] <= 1 && y1 > y0) {
+		tall = (float) (y1 - y0) / h;
+		h = y1 - y0;
+	} else if (data->repeat_x && view[2] <= 1 && x1 > x0) {
+		wide = (float) (x1 - x0) / w;
+		w = x1 - x0;
+	}
+	kx = k * wide;
+	ky = k * tall;
+	dx = (w - view[2] * kx) / 2;
+	dy = (h - view[3] * ky) / 2;
+	t[0] = kx * svg->vb[2] / svg->diagram->width;
+	t[1] = t[2] = 0;
+	t[3] = ky * svg->vb[3] / svg->diagram->height;
+	for (y = y0; ok && y < y1; y += h) {
+		for (x = x0; ok && x < x1; x += w) {
+			struct rect r = { x, y, x + w, y + h };
+			if (r.x0 < clip->x0) r.x0 = clip->x0;
+			if (r.y0 < clip->y0) r.y0 = clip->y0;
+			if (r.x1 > clip->x1) r.x1 = clip->x1;
+			if (r.y1 > clip->y1) r.y1 = clip->y1;
+			if (r.x0 >= r.x1 || r.y0 >= r.y1)
+				continue;
+			ctx->plot->clip(ctx, &r);
+			t[4] = x + dx + (svg->vb[0] - view[0]) * kx;
+			t[5] = y + dy + (svg->vb[1] - view[1]) * ky;
+			/* (strokes keep their width when stretched) */
+			ok = svg_plot_shapes(svg->diagram, t,
+					1 / sqrtf(wide * tall),
+					data->scale, ctx);
+		}
+	}
+	ctx->plot->clip(ctx, clip);
+	return ok;
+}
+
 static bool svg_redraw(struct content *c, struct content_redraw_data *data,
 		const struct rect *clip, const struct redraw_context *ctx)
 {
@@ -401,6 +490,8 @@ static bool svg_redraw(struct content *c, struct content_redraw_data *data,
 		 * area */
 		return true;
 	}
+	if (svg_redraw_view != NULL && data->width > 0 && data->height > 0)
+		return svg_redraw_part(c, data, svg_redraw_view, clip, ctx);
 
 	if ((data->repeat_x == false) && (data->repeat_y == false)) {
 		/* Simple case: SVG is not tiled */

@@ -45,6 +45,9 @@ struct svgtiny_parse_state {
 	struct {
 		float a, b, c, d, e, f;
 	} ctm;
+	/* the next svg parsed is an inner one, with its own viewport */
+	bool viewport_inner;
+	int use_depth;
 
 	/*struct css_style style;*/
 

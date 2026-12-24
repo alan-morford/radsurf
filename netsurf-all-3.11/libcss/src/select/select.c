@@ -1550,6 +1550,81 @@ static css_error select_from_inner_scopes(css_select_ctx *ctx,
 	return error;
 }
 
+/* the last \@keyframes rule of that name, or NULL */
+static const css_rule *find_keyframes(const css_stylesheet *sheet,
+		const char *name, size_t len)
+{
+	const struct css_keyframes *k;
+	const css_rule *r, *found = NULL, *f;
+
+	for (k = sheet->keyframes; k != NULL; k = k->next)
+		if (lwc_string_length(k->name) == len &&
+		    memcmp(lwc_string_data(k->name), name, len) == 0)
+			return k->to;
+	for (r = sheet->rule_list; r != NULL && (r->type == CSS_RULE_IMPORT ||
+			r->type == CSS_RULE_CHARSET); r = r->next) {
+		if (r->type != CSS_RULE_IMPORT ||
+		    ((const css_rule_import *) r)->sheet == NULL)
+			continue;
+		f = find_keyframes(((const css_rule_import *) r)->sheet,
+				name, len);
+		if (f != NULL)
+			found = f;
+	}
+	return found;
+}
+
+/* No animation is drawn: the element has its ordinary style.  One that is to
+ * keep its last keyframe when it is over (fill mode forwards or both) goes
+ * there at once, above all other declarations but the important ones: pages
+ * fade in what they first make transparent. */
+static css_error css__select_animations(css_select_ctx *ctx,
+		css_select_state *state, bool *any)
+{
+	int p, n;
+	uint32_t i;
+
+	for (p = 0; p < CSS_PSEUDO_ELEMENT_COUNT; p++) {
+		const char *s, *end;
+
+		if (state->anim_name[p] == NULL || state->anim_fill[p] == 0 ||
+		    state->results->styles[p] == NULL)
+			continue;
+		s = lwc_string_data(state->anim_name[p]);
+		end = s + lwc_string_length(state->anim_name[p]);
+		for (n = 0; s < end; n++) {
+			const char *e = memchr(s, ',', end - s);
+			const css_rule *to = NULL;
+			css_error error;
+
+			if (e == NULL)
+				e = end;
+			if (e > s && n < 12 &&
+			    (state->anim_fill[p] & (1u << n)) != 0)
+				for (i = ctx->n_sheets; i > 0 && to == NULL;
+						i--)
+					to = find_keyframes(
+						ctx->sheets[i - 1].sheet,
+						s, e - s);
+			s = e + 1;
+			if (to == NULL ||
+			    ((const css_rule_selector *) to)->style == NULL)
+				continue;
+			state->current_pseudo = p;
+			state->computed = state->results->styles[p];
+			state->current_origin = CSS_ORIGIN_AUTHOR;
+			state->current_layer = LAYER_INLINE;
+			error = cascade_style(
+				((const css_rule_selector *) to)->style,
+				state);
+			if (error != CSS_OK)
+				return error;
+			*any = true;
+		}
+	}
+	return CSS_OK;
+}
+
 css_error css_select_style(css_select_ctx *ctx, void *node,
 		const css_unit_ctx *unit_ctx,
 		const css_media *media, const css_stylesheet *inline_style,
@@ -1755,6 +1830,21 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 		    handler->parent_style(pw, node, &ps) != CSS_OK)
 			ps = NULL;
 		error = css__vars_apply(&state, ps);
+		if (error != CSS_OK)
+			goto cleanup;
+	}
+
+	{
+		bool any = false;
+		error = css__select_animations(ctx, &state, &any);
+		if (error == CSS_OK && any) {
+			/* they may use var() too */
+			const css_computed_style *ps = NULL;
+			if (parent != NULL && handler->parent_style != NULL &&
+			    handler->parent_style(pw, node, &ps) != CSS_OK)
+				ps = NULL;
+			error = css__vars_apply(&state, ps);
+		}
 		if (error != CSS_OK)
 			goto cleanup;
 	}
@@ -2386,6 +2476,7 @@ css_error match_selectors_in_sheet(css_select_ctx *ctx,
 	css_selector_hash_iterator node_iterator;
 	const css_selector **id_selectors = &empty_selector;
 	css_selector_hash_iterator id_iterator;
+	const css_selector **class_few[16];	/* (no malloc for each sheet) */
 	const css_selector ***class_selectors = NULL;
 	css_selector_hash_iterator class_iterator;
 	const css_selector **univ_selectors = &empty_selector;
@@ -2415,7 +2506,8 @@ css_error match_selectors_in_sheet(css_select_ctx *ctx,
 
 	if (state->classes != NULL && n_classes > 0) {
 		/* Find hash chains for node classes */
-		class_selectors = malloc(n_classes * sizeof(css_selector **));
+		class_selectors = n_classes <= 16 ? class_few :
+				malloc(n_classes * sizeof(css_selector **));
 		if (class_selectors == NULL) {
 			error = CSS_NOMEM;
 			goto cleanup;
@@ -2519,7 +2611,7 @@ css_error match_selectors_in_sheet(css_select_ctx *ctx,
 
 	error = CSS_OK;
 cleanup:
-	if (class_selectors != NULL)
+	if (class_selectors != NULL && class_selectors != class_few)
 		free(class_selectors);
 
 	return error;
@@ -3450,6 +3542,9 @@ css_error match_detail(css_select_ctx *ctx, void *node,
 		} else if (detail->qname.name == ctx->str.checked) {
 			error = state->handler->node_is_checked(state->pw,
 					node, match);
+		} else if (state->handler->node_has_state != NULL) {
+			error = state->handler->node_has_state(state->pw,
+					node, detail->qname.name, match);
 		} else {
 			*match = false;
 		}

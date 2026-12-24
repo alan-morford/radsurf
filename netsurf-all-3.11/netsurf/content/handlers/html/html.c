@@ -60,6 +60,7 @@
 
 #include "html/html.h"
 #include "html/private.h"
+#include "html/login.h"
 #include "html/shadow.h"
 #include "html/html_cq.h"
 #include "desktop/browser_private.h"
@@ -243,6 +244,14 @@ static void html_box_convert_done(html_content *c, bool success)
 	dom_exception exc; /* returned by libdom functions */
 	dom_node *html;
 
+#ifdef __webos__
+	{
+		uint64_t now;
+		nsu_getmonotonic_ms(&now);
+		c->webos_conv_ms = (unsigned int) (now - c->webos_conv_start);
+	}
+#endif
+
 	NSLOG(netsurf, INFO, "DOM to box conversion complete (content %p)", c);
 
 	c->box_conversion_context = NULL;
@@ -408,19 +417,14 @@ void html_iframe_loaded(struct hlcache_handle *parent,
 		struct browser_window *child)
 {
 	html_content *htmlc;
-	struct content_html_iframe *f;
 
 	if (parent == NULL || content_get_type(parent) != CONTENT_HTML)
 		return;
 	htmlc = (html_content *) hlcache_handle_get_content(parent);
 	if (htmlc == NULL)
 		return;
-	for (f = htmlc->iframe; f != NULL; f = f->next) {
-		if (f->box != NULL && f->box->iframe == child) {
-			html_frame_load_queue(htmlc, f->box->node);
-			return;
-		}
-	}
+	if (child->webos_node != NULL)
+		html_frame_load_queue(htmlc, child->webos_node);
 }
 
 void html_load_event_begin(html_content *htmlc)
@@ -600,8 +604,7 @@ void html_finish_conversion(html_content *htmlc)
  * (and stylesheets that arrive late) the whole tree is rebuilt from the
  * DOM, a short while after the last change, in one synchronous pass; the
  * old tree stays untouched until the new one is complete.  Finished
- * images are handed over to the new boxes, iframes are rebound (or
- * recreated if the set of iframes changed).
+ * images are handed over to the new boxes, iframes keep their windows.
  */
 
 static bool html_webos_rebox_ok;
@@ -609,19 +612,6 @@ static bool html_webos_rebox_ok;
 static void html_webos_rebox_done(html_content *c, bool success)
 {
 	html_webos_rebox_ok = success;
-}
-
-static bool html_webos_iframes_match(struct content_html_iframe *a,
-		struct content_html_iframe *b)
-{
-	while (a != NULL && b != NULL) {
-		if (a->url == NULL || b->url == NULL ||
-		    !nsurl_compare(a->url, b->url, NSURL_COMPLETE))
-			return false;
-		a = a->next;
-		b = b->next;
-	}
-	return a == NULL && b == NULL;
 }
 
 /* scroll offsets of scrolling boxes survive a rebox (by DOM node) */
@@ -778,18 +768,80 @@ bool html_webos_type_ahead(struct content *cc, const char *keys, int len)
 	return true;
 }
 
+/* the box trees scripts had replaced while they ran */
+static void html_webos_old_trees_free(void *p)
+{
+	html_content *c = p;
+	struct box *b;
+
+	if (c->webos_old_trees == NULL)
+		return;
+	/* a tap being handled meanwhile may have put the focus in an old
+	 * box: move it to the new one of the same control */
+	if (c->focus_type == HTML_FOCUS_TEXTAREA &&
+	    (b = c->focus_owner.textarea) != NULL && b->gadget != NULL &&
+	    b->gadget->box != b) {
+		if (b->gadget->box != NULL) {
+			c->focus_owner.textarea = b->gadget->box;
+		} else {
+			c->focus_type = HTML_FOCUS_SELF;
+			c->focus_owner.self = true;
+		}
+	}
+	talloc_free(c->webos_old_trees);
+	c->webos_old_trees = NULL;
+}
+
+/** a form control and the box it has */
+struct html_webos_control_box {
+	struct form_control *control;
+	struct box *box;
+};
+
+/**
+ * Take the boxes away from all form controls of a page.
+ *
+ * \param c    The page
+ * \param out  Where to note them, or NULL to only count
+ * \param n    Entries in out
+ * \return number of controls that have a box
+ */
+static unsigned int html_webos_control_boxes(html_content *c,
+		struct html_webos_control_box *out, unsigned int n)
+{
+	struct form *f;
+	struct form_control *g;
+	unsigned int k = 0;
+
+	for (f = c->forms; f != NULL; f = f->prev) {
+		for (g = f->controls; g != NULL; g = g->next) {
+			if (g->box == NULL)
+				continue;
+			if (out != NULL && k < n) {
+				out[k].control = g;
+				out[k].box = g->box;
+				g->box = NULL;
+			}
+			k++;
+		}
+	}
+	return k;
+}
+
+static void html_webos_fixed_apply(html_content *c, int x, int y, bool redraw);
+
 static void html_webos_rebox(void *p)
 {
 	html_content *c = p;
 	dom_node *html = NULL;
 	int *old_bctx;
 	struct box *old_layout;
-	struct content_html_iframe *old_iframes, *nf;
+	struct content_html_iframe *old_iframes;
 	struct form_control *focus_gadget = NULL;
 	css_select_ctx *old_select;
-	bool iframes_rebound = false;
-	uint64_t t0, t1;
-	int i;
+	struct html_webos_control_box *ctl_boxes = NULL;
+	unsigned int n_ctl, ci;
+	uint64_t t0, t1, tb;
 
 	c->webos_rebox_pending = false;
 	if (c->aborted || c->webos_closed)
@@ -814,7 +866,9 @@ static void html_webos_rebox(void *p)
 		return;
 	}
 	c->webos_rebox_retries = 0;
-	if (html_css_sheets_settling(c) && c->webos_rebox_css_wait < 1500) {
+	if ((c->webos_rebox_css_wait < 1500 && html_css_sheets_settling(c)) ||
+	    (c->webos_rebox_css_wait < 20000 &&
+	     html_css_big_style_settling(c))) {
 		c->webos_rebox_css_wait += 50;
 		c->webos_rebox_pending = true;
 		guit->misc->schedule(50, html_webos_rebox, c);
@@ -857,6 +911,8 @@ static void html_webos_rebox(void *p)
 			guit->misc->schedule(3000, html_webos_scroll_expire, c);
 	}
 	old_layout = c->layout;
+	/* (a new tree has its fixed boxes in their first place) */
+	html_webos_fixed_apply(c, 0, 0, false);
 	old_iframes = c->iframe;
 	c->bctx = NULL;
 	c->iframe = NULL;
@@ -865,49 +921,74 @@ static void html_webos_rebox(void *p)
 	nscss_webos_clear_node_data(html);
 	html_cq_invalidate();
 
+	/* a control gets its box when it is built; inside something no longer
+	 * displayed it is not, and must not keep the one about to be freed */
+	n_ctl = html_webos_control_boxes(c, NULL, 0);
+	if (n_ctl > 0) {
+		ctl_boxes = malloc(n_ctl * sizeof(*ctl_boxes));
+		if (ctl_boxes != NULL)
+			html_webos_control_boxes(c, ctl_boxes, n_ctl);
+	}
+
 	html_webos_rebox_ok = false;
 	c->box_generation = c->dom_generation;
 	if (dom_to_box_sync(html, c, html_webos_rebox_done) != NSERROR_OK)
 		html_webos_rebox_ok = false;
+	nsu_getmonotonic_ms(&tb);
 	dom_node_unref(html);
 
 	if (!html_webos_rebox_ok || c->layout == old_layout) {
 		/* keep the old tree; leak the partial new one rather
 		 * than risk objects pointing into it */
 		NSLOG(netsurf, WARNING, "layout rebuild failed");
+		for (ci = 0; ctl_boxes != NULL && ci < n_ctl; ci++)
+			ctl_boxes[ci].control->box = ctl_boxes[ci].box;
+		free(ctl_boxes);
 		html_object_rebox_end(c, false);
 		c->layout = old_layout;
 		c->bctx = old_bctx;
 		c->iframe = old_iframes;
 		css_select_ctx_destroy(c->select_ctx);
 		c->select_ctx = old_select;
+		html_webos_fixed_apply(c, c->webos_fixed_x, c->webos_fixed_y,
+				false);
 		return;
 	}
+	free(ctl_boxes);
 	css_select_ctx_destroy(old_select);
 	html_object_rebox_end(c, true);
 
-	/* iframes: rebind the existing windows if the set is unchanged */
-	if (c->bw != NULL && old_iframes != NULL &&
-	    html_webos_iframes_match(old_iframes, c->iframe) &&
-	    browser_window_webos_iframe_count(c->bw) > 0) {
-		for (nf = c->iframe, i = 0; nf != NULL; nf = nf->next, i++)
-			browser_window_webos_rebind_iframe(c->bw, i, nf->box);
-		iframes_rebound = true;
-	} else if (c->bw != NULL && (old_iframes != NULL || c->iframe != NULL)) {
-		browser_window_destroy_iframes(c->bw);
-	}
+	/* iframes: those still in the page keep their window */
+	if (c->bw != NULL)
+		browser_window_webos_rebind_iframes(c->bw);
 
 	imagemap_destroy(c);
 	(void) imagemap_extract(c);
 
 	/* old boxes go now (their talloc destructors free styles,
-	 * scrollbars and iframe descriptors) */
-	talloc_free(old_bctx);
+	 * scrollbars and iframe descriptors), or once the script is done */
+	if (c->webos_script_layout && (c->webos_old_trees != NULL ||
+			(c->webos_old_trees = talloc_zero(0, int)) != NULL)) {
+		talloc_steal(c->webos_old_trees, old_bctx);
+		guit->misc->schedule(0, html_webos_old_trees_free, c);
+	} else {
+		talloc_free(old_bctx);
+	}
 
 	if (focus_gadget != NULL && focus_gadget->box != NULL) {
 		c->focus_type = HTML_FOCUS_TEXTAREA;
 		c->focus_owner.textarea = focus_gadget->box;
+	} else if (focus_gadget != NULL) {
+		/* what had the focus is not displayed any more */
+		union content_msg_data msg_data;
+		html_webos_set_focus_node(c, NULL, false);
+		msg_data.caret.type = CONTENT_CARET_REMOVE;
+		content_broadcast(&c->base, CONTENT_MSG_CARET, &msg_data);
 	}
+
+	if (c->visible_select_menu != NULL &&
+	    c->visible_select_menu->box == NULL)
+		c->visible_select_menu = NULL;
 
 	content__reformat(&c->base, false, c->base.available_width,
 			  c->base.available_height);
@@ -915,14 +996,15 @@ static void html_webos_rebox(void *p)
 	/* matches of a search refer to boxes */
 	content_textsearch_refresh(&c->base);
 
-	if (c->bw != NULL && c->iframe != NULL && !iframes_rebound)
+	if (c->bw != NULL && c->iframe != NULL)
 		browser_window_create_iframes(c->bw);
 
 	nsu_getmonotonic_ms(&t1);
 	c->webos_rebox_ms = (unsigned int)(t1 - t0);
 	c->webos_rebox_count++;
-	fprintf(stderr, "REBOX %u took %u ms\n",
-	      c->webos_rebox_count, c->webos_rebox_ms);
+	fprintf(stderr, "REBOX %u took %u ms (boxes %u)\n",
+	      c->webos_rebox_count, c->webos_rebox_ms,
+	      (unsigned int)(tb - t0));
 }
 
 /* exported function documented in html/private.h */
@@ -964,6 +1046,9 @@ bool html_webos_rebox_sync(html_content *c)
 	    (c->base.status != CONTENT_STATUS_READY &&
 	     c->base.status != CONTENT_STATUS_DONE))
 		return false;
+	/* not without the page's main styles: when they are parsed */
+	if (c->webos_rebox_css_wait < 20000 && html_css_big_style_settling(c))
+		return false;
 	guit->misc->schedule(-1, html_webos_rebox, c);
 	c->webos_rebox_css_wait = 1500;	/* now: sheets as they are */
 	html_webos_rebox(c);
@@ -972,6 +1057,62 @@ bool html_webos_rebox_sync(html_content *c)
 		return false;
 	}
 	return c->webos_rebox_count != n;
+}
+
+/* scripts may spend this much on layouts at once, and this share of the time
+ * after that */
+#define SCRIPT_LAYOUT_BURST_MS 700
+#define SCRIPT_LAYOUT_SHARE 6	/* one sixth */
+#define SCRIPT_LAYOUT_TAP_MS 2500
+
+/* exported function documented in html/private.h */
+void html_webos_layout_for_script(html_content *c)
+{
+	extern int dukky_running_threads;
+	uint64_t t0, t1;
+	int cost;
+	bool tap;
+
+	if (c->dom_generation == c->box_generation || c->layout == NULL ||
+	    !c->had_initial_layout || c->webos_script_layout)
+		return;
+	/* a frame's script measuring the page around it: the layout may do
+	 * away with the frame, and so with the script */
+	if (dukky_running_threads > 1 || html_webos_navigating_away(c))
+		return;
+
+	nsu_getmonotonic_ms(&t0);
+	if (c->webos_script_t == 0) {
+		c->webos_script_ms = SCRIPT_LAYOUT_BURST_MS;
+	} else {
+		uint64_t add = (t0 - c->webos_script_t) / SCRIPT_LAYOUT_SHARE;
+		if (add == 0 && t0 != c->webos_script_t)
+			goto budget;	/* (count on from there) */
+		if (add > SCRIPT_LAYOUT_BURST_MS)
+			add = SCRIPT_LAYOUT_BURST_MS;
+		c->webos_script_ms = min(SCRIPT_LAYOUT_BURST_MS,
+				c->webos_script_ms + (int) add);
+	}
+	c->webos_script_t = t0;
+budget:
+	/* (before the first rebuild: what the first layout took) */
+	cost = c->webos_rebox_count > 0 ? c->webos_rebox_ms : c->webos_conv_ms;
+	/* what a tap opens is placed by its size: once for each tap that may
+	 * cost more */
+	tap = c->webos_tap_ms != 0 && t0 - c->webos_tap_ms < 1500 &&
+		c->webos_script_tap != c->webos_tap_ms &&
+		cost <= SCRIPT_LAYOUT_TAP_MS;
+	if (cost > c->webos_script_ms) {
+		if (!tap)
+			return;
+		c->webos_script_tap = c->webos_tap_ms;
+	}
+	c->webos_script_layout = true;
+	html_webos_rebox_sync(c);
+	c->webos_script_layout = false;
+	nsu_getmonotonic_ms(&t1);
+	c->webos_script_ms = max(-SCRIPT_LAYOUT_TAP_MS,
+			c->webos_script_ms - (int) (t1 - t0));
 }
 
 void html_webos_document_changed(html_content *htmlc)
@@ -1089,6 +1230,14 @@ html_create_html_data(html_content *c, const http_parameter *params)
 
 	/* the global preference, or this site's exception */
 	c->enable_scripting = site_js_allowed(c->base_url);
+#ifdef __webos__
+	{
+		/* the Home page has none, and is not to wait for them */
+		extern bool webos_is_start_page(const char *url);
+		if (webos_is_start_page(nsurl_access(c->base_url)))
+			c->enable_scripting = false;
+	}
+#endif
 	c->base.active = 1; /* The html content itself is active */
 
 	if (lwc_intern_string("*", SLEN("*"), &c->universal) != lwc_error_ok) {
@@ -1183,6 +1332,25 @@ html_create_html_data(html_content *c, const http_parameter *params)
 }
 
 /**
+ * Part a document from its content, before the content (or its scripts) go
+ *
+ * Ending a page's scripts can still run some that were waiting, and other
+ * frames can hold its nodes: what they do to the document must not reach
+ * the content any more.
+ */
+static void html_document_let_go(html_content *html)
+{
+	void *old_node_data;
+
+	if (html->document == NULL)
+		return;
+	dom_document_forget_client(html->document);
+	dom_node_set_user_data(html->document,
+			corestring_dom___ns_key_html_content_data,
+			NULL, NULL, (void *) &old_node_data);
+}
+
+/**
  * Create a CONTENT_HTML.
  *
  * The content_html_data structure is initialized and the HTML parser is
@@ -1246,6 +1414,8 @@ html_process_encoding_change(struct content *c,
 	const char *encoding;
 	const uint8_t *source_data;
 	size_t source_size;
+	void *old_node_data;
+	unsigned int n;
 
 	/* Retrieve new encoding */
 	encoding = dom_hubbub_parser_get_encoding(html->parser,
@@ -1264,12 +1434,26 @@ html_process_encoding_change(struct content *c,
 		return NSERROR_NOMEM;
 	}
 
+	html_document_let_go(html);
+
+	/* The page starts again: what scripts did to the first document goes
+	 * with it, and none of its scripts still waiting may run */
+	for (n = 0; n != html->scripts_count; n++) {
+		if (html->scripts[n].type != HTML_SCRIPT_SYNC)
+			html->scripts[n].already_started = true;
+	}
+	if (html->jsthread != NULL) {
+		js_destroythread(html->jsthread);
+		html->jsthread = NULL;
+	}
+
 	/* Destroy binding */
 	dom_hubbub_parser_destroy(html->parser);
 	html->parser = NULL;
 
 	if (html->document != NULL) {
 		dom_node_unref(html->document);
+		html->document = NULL;
 	}
 
 	parse_params.enc = html->encoding;
@@ -1302,6 +1486,14 @@ html_process_encoding_change(struct content *c,
 			return libdom_hubbub_error_to_nserror(error);
 		}
 
+	}
+
+	/* scripts find the page through its document (cookies, styles) */
+	if (dom_node_set_user_data(html->document,
+				   corestring_dom___ns_key_html_content_data,
+				   html, html_document_user_data_handler,
+				   (void *) &old_node_data) != DOM_NO_ERR) {
+		return NSERROR_DOM;
 	}
 
 	source_data = content__get_source_data(c, &source_size);
@@ -1671,6 +1863,111 @@ static void html_stop(struct content *c)
  * Reformat a CONTENT_HTML to a new width.
  */
 
+#ifdef __webos__
+/* ---- position: fixed ----
+ * The layout puts a fixed box where it belongs with the page scrolled to its
+ * top.  Once a scroll comes to rest the boxes are moved along (while it goes
+ * on they move with the page: the screen's contents are copied then, which is
+ * what makes scrolling fast here). */
+
+/* move the fixed boxes in and under box by dx, dy; with redraw set the places
+ * they leave and come to are drawn again.  True if there were any. */
+static bool html_webos_fixed_move(html_content *c, struct box *box,
+		int dx, int dy, bool redraw)
+{
+	struct box *b, *p;
+	bool any = false;
+
+	for (b = box->children; b != NULL; b = b->next) {
+		int x, y, px, py;
+
+		if (b->style == NULL || css_computed_position(b->style) !=
+				CSS_POSITION_FIXED) {
+			if (b->children != NULL && html_webos_fixed_move(c, b,
+					dx, dy, redraw))
+				any = true;
+			continue;
+		}
+		/* (fixed ones inside it go with it) */
+		any = true;
+		if (redraw) {
+			box_coords(b, &x, &y);
+			content__request_redraw(&c->base,
+				x + b->descendant_x0 - 1,
+				y + b->descendant_y0 - 1,
+				b->descendant_x1 - b->descendant_x0 + 2,
+				b->descendant_y1 - b->descendant_y0 + 2);
+		}
+		b->x += dx;
+		b->y += dy;
+		/* what is outside of a box's bounds is not drawn */
+		px = b->x;
+		py = b->y;
+		for (p = b->parent; p != NULL; p = p->parent) {
+			p->descendant_x0 = min(p->descendant_x0,
+					px + b->descendant_x0);
+			p->descendant_y0 = min(p->descendant_y0,
+					py + b->descendant_y0);
+			p->descendant_x1 = max(p->descendant_x1,
+					px + b->descendant_x1);
+			p->descendant_y1 = max(p->descendant_y1,
+					py + b->descendant_y1);
+			px += p->x;
+			py += p->y;
+		}
+		if (redraw) {
+			box_coords(b, &x, &y);
+			content__request_redraw(&c->base,
+				x + b->descendant_x0 - 1,
+				y + b->descendant_y0 - 1,
+				b->descendant_x1 - b->descendant_x0 + 2,
+				b->descendant_y1 - b->descendant_y0 + 2);
+		}
+	}
+	return any;
+}
+
+static void html_webos_fixed_apply(html_content *c, int x, int y, bool redraw)
+{
+	int dx = x - c->webos_fixed_ax, dy = y - c->webos_fixed_ay;
+
+	if (c->layout == NULL || (dx == 0 && dy == 0))
+		return;
+	html_webos_fixed_move(c, c->layout, dx, dy, redraw);
+	c->webos_fixed_ax = x;
+	c->webos_fixed_ay = y;
+}
+
+/* exported function documented in html/html.h */
+void html_webos_scrolled(struct hlcache_handle *h, int x, int y, int w, int ht)
+{
+	html_content *c = (html_content *) hlcache_handle_get_content(h);
+	int vw, vh;
+
+	if (c == NULL || content_get_type(h) != CONTENT_HTML ||
+	    c->webos_closed || c->layout == NULL || c->reflowing)
+		return;
+	/* zoomed in, the screen moves about inside the viewport and only
+	 * takes it along at its edges */
+	vw = c->base.available_width;
+	vh = c->base.available_height;
+	c->webos_fixed_x = max(min(c->webos_fixed_x, x), x + w - vw);
+	c->webos_fixed_y = max(min(c->webos_fixed_y, y), y + ht - vh);
+	if (c->webos_fixed_x > x)
+		c->webos_fixed_x = x;
+	if (c->webos_fixed_y > y)
+		c->webos_fixed_y = y;
+	html_webos_fixed_apply(c, c->webos_fixed_x, c->webos_fixed_y, true);
+
+	if ((x != c->webos_scrolled_x || y != c->webos_scrolled_y) &&
+	    c->jsthread != NULL) {
+		c->webos_scrolled_x = x;
+		c->webos_scrolled_y = y;
+		js_fire_event(c->jsthread, "scroll", c->document, NULL);
+	}
+}
+#endif
+
 static void html_reformat(struct content *c, int width, int height)
 {
 	html_content *htmlc = (html_content *) c;
@@ -1689,6 +1986,9 @@ static void html_reformat(struct content *c, int width, int height)
 			INTTOFIX(height), htmlc->unit_len_ctx.device_dpi);
 	htmlc->unit_len_ctx.root_style = htmlc->layout->style;
 
+#ifdef __webos__
+	html_webos_fixed_apply(htmlc, 0, 0, false);
+#endif
 	layout_document(htmlc, width, height);
 	layout = htmlc->layout;
 
@@ -1729,6 +2029,10 @@ static void html_reformat(struct content *c, int width, int height)
 		if (c->height < layout->y + y1)
 			c->height = layout->y + y1;
 	}
+#ifdef __webos__
+	html_webos_fixed_apply(htmlc, htmlc->webos_fixed_x,
+			htmlc->webos_fixed_y, false);
+#endif
 
 	selection_reinit(htmlc->sel);
 
@@ -1808,6 +2112,9 @@ void html__redraw_a_box(struct html_content *html, struct box *box)
 {
 	int x, y;
 
+	if (box == NULL)
+		return;	/* a form control that is not displayed */
+
 	box_coords(box, &x, &y);
 
 	content__request_redraw((struct content *)html, x, y,
@@ -1864,6 +2171,9 @@ static void html_destroy_iframe(struct content_html_iframe *iframe)
 
 static void html_free_layout(html_content *htmlc)
 {
+#ifdef __webos__
+	html_webos_old_trees_free(htmlc);
+#endif
 	if (htmlc->bctx != NULL) {
 		/* freeing talloc context should let the entire box
 		 * set be destroyed
@@ -1889,6 +2199,7 @@ static void html_destroy(struct content *c)
 #endif
 
 	NSLOG(netsurf, INFO, "content %p", c);
+	html_document_let_go(html);
 	guit->misc->schedule(-1, html_object_reformat_cb, html);
 
 #ifdef __webos__
@@ -1896,6 +2207,7 @@ static void html_destroy(struct content *c)
 	html_frame_load_free(html);
 	html_css_sync_select_ctx_free(html);
 	guit->misc->schedule(-1, html_webos_rebox, html);
+	guit->misc->schedule(-1, html_webos_old_trees_free, html);
 	guit->misc->schedule(-1, html_webos_scroll_redraw, html);
 	nscss_hover_set(html, NULL);
 	if (html->hover_node != NULL) {
@@ -1903,6 +2215,7 @@ static void html_destroy(struct content *c)
 		html->hover_node = NULL;
 	}
 	html_webos_focus_free(html);
+	html_login_forget(html);
 	guit->misc->schedule(-1, html_webos_scroll_expire, html);
 	html_webos_scroll_clear(html);
 #endif
@@ -2070,6 +2383,7 @@ static nserror html_close(struct content *c)
 	htmlc->bw = NULL;
 #ifdef __webos__
 	htmlc->webos_closed = true;
+	html_login_forget(htmlc);
 #endif
 
 	/* remove all object references from the html content */

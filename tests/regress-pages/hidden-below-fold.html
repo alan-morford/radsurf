@@ -1,0 +1,5 @@
+<!DOCTYPE html><title>hidden box below the screen</title>
+<!-- an invisible box reaching below the screen must not stop the drawing of the positioned boxes painted after it -->
+<style>body{margin:0}#p{position:relative;height:100px;background:green}#h{visibility:hidden;position:relative;height:3000px}#h div{height:500px;position:relative}#h span{color:red}</style>
+<div id=p>drawn</div><div id=x>text</div>
+<div id=h><div><a><span>a</span></a></div><div><ul><li><a>b</a></ul></div><div><ul><li><a>c</a></ul></div></div>

@@ -221,6 +221,31 @@ static bool parse_number(const char *data, bool maybe_negative, bool real,
  * \param unit    Pointer to location to receive dimension's unit
  * \return true on success, false on invalid input
  */
+/* an <svg>'s width and height, unlike HTML's, are CSS lengths */
+static bool dimension_units;
+
+/* the unit at s, px if none that is known */
+static css_unit parse_dimension_unit(const char *s)
+{
+	static const struct { char name[5]; css_unit unit; } units[] = {
+		{ "em", CSS_UNIT_EM }, { "rem", CSS_UNIT_REM },
+		{ "ex", CSS_UNIT_EX }, { "ch", CSS_UNIT_CH },
+		{ "pt", CSS_UNIT_PT }, { "pc", CSS_UNIT_PC },
+		{ "in", CSS_UNIT_IN }, { "cm", CSS_UNIT_CM },
+		{ "mm", CSS_UNIT_MM }, { "vw", CSS_UNIT_VW },
+		{ "vh", CSS_UNIT_VH },
+	};
+	size_t i, l = 0;
+
+	while (l < 5 && ((s[l] | 0x20) >= 'a' && (s[l] | 0x20) <= 'z'))
+		l++;
+	for (i = 0; i < sizeof(units) / sizeof(units[0]); i++)
+		if (strlen(units[i].name) == l &&
+		    strncasecmp(units[i].name, s, l) == 0)
+			return units[i].unit;
+	return CSS_UNIT_PX;
+}
+
 static bool parse_dimension(const char *data, bool strict, css_fixed *length,
 		css_unit *unit)
 {
@@ -240,6 +265,8 @@ static bool parse_dimension(const char *data, bool strict, css_fixed *length,
 
 	if (len > read && data[read] == '%')
 		*unit = CSS_UNIT_PCT;
+	else if (dimension_units && len > read)
+		*unit = parse_dimension_unit(data + read);
 	else
 		*unit = CSS_UNIT_PX;
 
@@ -1596,8 +1623,10 @@ css_error node_presentational_hint(void *pw, void *node,
 			dom_string_unref(ns);
 		}
 		if (is_svg) {
+			dimension_units = true;
 			css_hint_height(pw, node);
 			css_hint_width(pw, node);
+			dimension_units = false;
 			css_hint_get_hints(hints, nhints);
 			return CSS_OK;
 		}

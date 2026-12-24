@@ -290,6 +290,7 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet)
 
 	/* var() values */
 	css__regprops_free(sheet);
+	css__keyframes_free(sheet);
 	for (index = 0; index < sheet->n_varblobs; index++) {
 		css_varblob *b = sheet->varblobs[index];
 		int32_t t;
@@ -1890,4 +1891,20 @@ css_error css_stylesheet_has_declarations(css_stylesheet *sheet,
 		}
 	}
 	return CSS_OK;
+}
+
+void css__keyframes_free(css_stylesheet *sheet)
+{
+	struct css_keyframes *k, *n;
+
+	for (k = sheet->keyframes; k != NULL; k = n) {
+		n = k->next;
+		if (k->to != NULL) {
+			k->to->parent = NULL;
+			css__stylesheet_rule_destroy(sheet, k->to);
+		}
+		lwc_string_unref(k->name);
+		free(k);
+	}
+	sheet->keyframes = NULL;
 }

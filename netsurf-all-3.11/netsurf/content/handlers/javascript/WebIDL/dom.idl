@@ -467,7 +467,7 @@ interface DOMTokenList {
   boolean contains(DOMString token);
   void add(DOMString... tokens);
   void remove(DOMString... tokens);
-  boolean toggle(DOMString token, optional boolean force);
+  boolean toggle(DOMString token, optional any force);
   stringifier;
   iterable<DOMString>;
 };

@@ -41,6 +41,8 @@
 
 static svgtiny_code svgtiny_parse_svg(dom_element *svg,
 		struct svgtiny_parse_state state);
+static svgtiny_code svgtiny_parse_use(dom_element *use,
+		struct svgtiny_parse_state state);
 static svgtiny_code svgtiny_parse_path(dom_element *path,
 		struct svgtiny_parse_state state);
 static svgtiny_code svgtiny_parse_rect(dom_element *rect,
@@ -775,6 +777,139 @@ cleanup:
 }
 
 
+/** an attribute, by name */
+static dom_string *svgtiny_attribute(dom_element *node, const char *name)
+{
+	dom_string *n = NULL, *v = NULL;
+
+	if (dom_string_create((const uint8_t *) name, strlen(name), &n) !=
+			DOM_NO_ERR)
+		return NULL;
+	if (dom_element_get_attribute(node, n, &v) != DOM_NO_ERR)
+		v = NULL;
+	dom_string_unref(n);
+	return v;
+}
+
+/** the element under node whose id is id, with a reference, or NULL */
+static dom_element *svgtiny_find_id(dom_node *node, const char *id, size_t len,
+		int depth)
+{
+	dom_node *c = NULL, *next;
+
+	if (depth > 32 || dom_node_get_first_child(node, &c) != DOM_NO_ERR)
+		return NULL;
+	while (c != NULL) {
+		dom_node_type type;
+		dom_element *found = NULL;
+
+		if (dom_node_get_node_type(c, &type) == DOM_NO_ERR &&
+				type == DOM_ELEMENT_NODE) {
+			dom_string *v = svgtiny_attribute((dom_element *) c,
+					"id");
+			if (v != NULL) {
+				bool is = dom_string_byte_length(v) == len &&
+					memcmp(dom_string_data(v), id,
+							len) == 0;
+				dom_string_unref(v);
+				if (is)
+					return (dom_element *) c;
+			}
+			found = svgtiny_find_id(c, id, len, depth + 1);
+		}
+		if (found != NULL) {
+			dom_node_unref(c);
+			return found;
+		}
+		if (dom_node_get_next_sibling(c, &next) != DOM_NO_ERR)
+			next = NULL;
+		dom_node_unref(c);
+		c = next;
+	}
+	return NULL;
+}
+
+/** Parse a <use> element node: the element it names, drawn at x, y. */
+static svgtiny_code svgtiny_parse_use(dom_element *use,
+		struct svgtiny_parse_state state)
+{
+	float x, y, width, height;
+	dom_string *href, *name = NULL;
+	dom_element *ref = NULL;
+	const char *id;
+	size_t len;
+	svgtiny_code code = svgtiny_OK;
+
+	/* (a drawing that uses itself, or uses of uses of uses...) */
+	if (state.use_depth >= 6 || state.diagram->shape_count > 20000)
+		return svgtiny_OK;
+	href = svgtiny_attribute(use, "href");
+	if (href == NULL)
+		href = svgtiny_attribute(use, "xlink:href");
+	if (href == NULL)
+		return svgtiny_OK;
+	id = dom_string_data(href);
+	len = dom_string_byte_length(href);
+	if (len > 1 && id[0] == '#')
+		ref = svgtiny_find_id((dom_node *) state.document, id + 1,
+				len - 1, 0);
+	dom_string_unref(href);
+	if (ref == NULL)
+		return svgtiny_OK;
+
+	svgtiny_setup_state_local(&state);
+	state.use_depth++;
+	svgtiny_parse_position_attributes(use, state, &x, &y, &width, &height);
+	svgtiny_parse_paint_attributes(use, &state);
+	svgtiny_parse_font_attributes(use, &state);
+	svgtiny_parse_transform_attributes(use, &state);
+	state.ctm.e += state.ctm.a * x + state.ctm.c * y;
+	state.ctm.f += state.ctm.b * x + state.ctm.d * y;
+
+	if (dom_node_get_node_name(ref, &name) == DOM_NO_ERR && name != NULL) {
+		static const struct {
+			const char *name;
+			svgtiny_code (*parse)(dom_element *e,
+					struct svgtiny_parse_state state);
+		} kinds[] = {
+			{ "g", svgtiny_parse_svg },
+			{ "a", svgtiny_parse_svg },
+			{ "path", svgtiny_parse_path },
+			{ "rect", svgtiny_parse_rect },
+			{ "circle", svgtiny_parse_circle },
+			{ "ellipse", svgtiny_parse_ellipse },
+			{ "line", svgtiny_parse_line },
+			{ "text", svgtiny_parse_text },
+			{ "use", svgtiny_parse_use },
+		};
+		const char *n = dom_string_data(name);
+		size_t l = dom_string_byte_length(name), i;
+
+		if ((l == 3 && strncasecmp(n, "svg", 3) == 0) ||
+		    (l == 6 && strncasecmp(n, "symbol", 6) == 0)) {
+			state.viewport_width = width;
+			state.viewport_height = height;
+			state.viewport_inner = true;
+			code = svgtiny_parse_svg(ref, state);
+		} else if (l == 7 && strncasecmp(n, "polygon", 7) == 0) {
+			code = svgtiny_parse_poly(ref, state, true);
+		} else if (l == 8 && strncasecmp(n, "polyline", 8) == 0) {
+			code = svgtiny_parse_poly(ref, state, false);
+		} else for (i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+			if (strlen(kinds[i].name) == l &&
+			    strncasecmp(n, kinds[i].name, l) == 0) {
+				code = kinds[i].parse(ref, state);
+				break;
+			}
+		}
+		dom_string_unref(name);
+	}
+	dom_node_unref(ref);
+	svgtiny_cleanup_state_local(&state);
+	return code;
+}
+
+
 /**
  * Parse a <svg> or <g> element node.
  */
@@ -792,6 +927,20 @@ svgtiny_code svgtiny_parse_svg(dom_element *svg,
 	svgtiny_parse_position_attributes(svg, state, &x, &y, &width, &height);
 	svgtiny_parse_paint_attributes(svg, &state);
 	svgtiny_parse_font_attributes(svg, &state);
+
+	if (state.viewport_inner) {
+		/* an <svg> in the <svg> (or a <symbol> that is used): it has
+		 * a viewport of its own, at x, y */
+		state.viewport_inner = false;
+		if (width <= 0 || height <= 0) {
+			svgtiny_cleanup_state_local(&state);
+			return svgtiny_OK;
+		}
+		state.ctm.e += state.ctm.a * x + state.ctm.c * y;
+		state.ctm.f += state.ctm.b * x + state.ctm.d * y;
+		state.viewport_width = width;
+		state.viewport_height = height;
+	}
 
 	exc = dom_element_get_attribute(svg, state.interned_viewBox,
 					&view_box);
@@ -844,10 +993,14 @@ svgtiny_code svgtiny_parse_svg(dom_element *svg,
 						vheight * k) * ay / 2;
 				sx = sy = k;
 			}
-			state.ctm.a = sx;
-			state.ctm.d = sy;
-			state.ctm.e += tx - min_x * state.ctm.a;
-			state.ctm.f += ty - min_y * state.ctm.d;
+			tx -= min_x * sx;
+			ty -= min_y * sy;
+			state.ctm.e += state.ctm.a * tx + state.ctm.c * ty;
+			state.ctm.f += state.ctm.b * tx + state.ctm.d * ty;
+			state.ctm.a *= sx;
+			state.ctm.b *= sx;
+			state.ctm.c *= sy;
+			state.ctm.d *= sy;
 		}
 		free(s);
 		dom_string_unref(view_box);
@@ -879,8 +1032,11 @@ svgtiny_code svgtiny_parse_svg(dom_element *svg,
 				return svgtiny_LIBDOM_ERROR;
 			}
 			if (dom_string_caseless_isequal(state.interned_svg,
-							nodename))
+							nodename)) {
+				state.viewport_inner = true;
 				code = svgtiny_parse_svg(child, state);
+				state.viewport_inner = false;
+			}
 			else if (dom_string_caseless_isequal(state.interned_g,
 							     nodename))
 				code = svgtiny_parse_svg(child, state);
@@ -911,6 +1067,10 @@ svgtiny_code svgtiny_parse_svg(dom_element *svg,
 			else if (dom_string_caseless_isequal(state.interned_text,
 							     nodename))
 				code = svgtiny_parse_text(child, state);
+			else if (dom_string_byte_length(nodename) == 3 &&
+				 strncasecmp(dom_string_data(nodename), "use",
+						3) == 0)
+				code = svgtiny_parse_use(child, state);
 			dom_string_unref(nodename);
 		}
 		if (code != svgtiny_OK) {

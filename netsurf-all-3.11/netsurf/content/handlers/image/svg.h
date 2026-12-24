@@ -25,4 +25,8 @@
 
 nserror svg_init(void);
 
+/** the part of an SVG image the next redraws show, in its user units: x, y,
+ * width and height (SVG 2, 16.4: "image.svg#svgView(viewBox(...))"), or NULL */
+extern const float *svg_redraw_view;
+
 #endif

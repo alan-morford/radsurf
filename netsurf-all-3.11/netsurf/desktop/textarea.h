@@ -260,6 +260,16 @@ const char * textarea_data(struct textarea *ta, unsigned int *len);
  */
 bool textarea_set_caret(struct textarea *ta, int caret);
 
+/**
+ * The selection, or the caret twice when nothing is selected, in characters.
+ */
+void textarea_get_range(struct textarea *ta, int *start, int *end);
+
+/**
+ * Select characters [start, end), or put the caret there when equal.
+ */
+void textarea_set_range(struct textarea *ta, int start, int end);
+
 
 /**
  * Handle redraw requests for text areas
