@@ -290,6 +290,7 @@ const stringmap_entry stringmap[LAST_KNOWN] = {
 	SMAP("-webkit-animation-name"),
 	SMAP("animation-fill-mode"),
 	SMAP("-webkit-animation-fill-mode"),
+	SMAP("scrollbar-width"),
 
 	SMAP("inherit"),
 	SMAP("unset"),

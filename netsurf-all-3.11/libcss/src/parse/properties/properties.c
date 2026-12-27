@@ -213,7 +213,8 @@ const css_prop_handler property_handlers[LAST_PROP + 1 - FIRST_PROP] =
 	css__parse_animation_name,
 	css__parse_animation_name,
 	css__parse_animation_fill_mode,
-	css__parse_animation_fill_mode
+	css__parse_animation_fill_mode,
+	css__parse_scrollbar_width
 };
 
 /** Mapping from property bytecode index to bytecode unit class mask. */

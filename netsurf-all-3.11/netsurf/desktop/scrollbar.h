@@ -161,6 +161,14 @@ bool scrollbar_scroll(struct scrollbar *s, int change);
  */
 int scrollbar_get_offset(struct scrollbar *s);
 
+
+/**
+ * How far a scrollbar can go: its greatest offset.
+ *
+ * \param s the scrollbar, or NULL
+ */
+int scrollbar_get_range(const struct scrollbar *s);
+
 /**
  * Set the length of the scrollbar widget, the size of the visible area, and the
  * size of the full area.

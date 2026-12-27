@@ -312,6 +312,68 @@ bool css_media_query_test(const struct css_mq_query *mq,
  * it, has changed */
 void css_has_cache_clear(void);
 
+/** What the outcome of a selector depended on besides the node asked about */
+enum css_dep {
+	CSS_DEP_PREV,		/**< the siblings before node */
+	CSS_DEP_HAS,		/**< what is inside node */
+	CSS_DEP_HAS_NEXT	/**< the siblings after node, and inside them */
+};
+typedef void (*css_dep_fn)(void *node, enum css_dep dep);
+/** The client is told of these, so that it knows what a change can affect */
+void css_set_dep_fn(css_dep_fn fn);
+/** Two numbers of the client's in node data, at first 0; a node that is given the
+ * style of a sibling has the sibling's */
+uint8_t *css_node_data_client(void *libcss_node_data);
+
+/** Told of every answer to a :has(): the selector list is only valid as long
+ * as its sheet */
+struct css_has;
+typedef void (*css_has_fn)(void *node, const struct css_has *list, bool match);
+void css_set_has_fn(css_has_fn fn);
+/** Ask one of these again */
+css_error css_select_has_again(css_select_ctx *ctx, void *node,
+		const struct css_has *list,
+		const css_unit_ctx *unit_ctx, const css_media *media,
+		css_select_handler *handler, void *pw, bool *match);
+
+/** Can a sheet be added to those of a context without any effect on elements
+ * its rules do not match?  If it has layers, only as long as no sheet after it
+ * has any: that would change their order. */
+bool css_stylesheet_adds_only(const css_stylesheet *sheet);
+bool css_stylesheet_has_layers(const css_stylesheet *sheet);
+/** Does any rule of such a sheet match the node?  asked_cq: a container
+ * query was asked for that. */
+css_error css_select_sheet_matches(css_select_ctx *ctx,
+		const css_stylesheet *sheet, void *node,
+		const css_unit_ctx *unit_ctx, const css_media *media,
+		css_select_handler *handler, void *pw,
+		bool *match, bool *asked_cq);
+
+/** The results that css_select_style() gave for a node, from the data it
+ * left there; NULL if there are none, or if parent (the parent's style) has
+ * other custom properties now.  To be used only if nothing else that they
+ * depend on has changed. */
+css_select_results *css_select_results_again(const void *libcss_node_data,
+		const css_computed_style *parent);
+/** Names of classes, somewhat blurred: more may seem to be among them */
+struct css_names {
+	uint32_t a[4];
+	uint32_t b[16];
+};
+css_error css_names_add(struct css_names *names, lwc_string *name);
+/** Would the style in this node data perhaps be another if an element around
+ * the node gained or lost one of these classes?  If not, the data is made to
+ * know that they may be there, for selecting styles inside the node. */
+bool css_node_data_asked_names(void *libcss_node_data,
+		const struct css_names *names);
+/** What container the style in this node data makes of the node: 11 bits, 0
+ * for none, that differ (most likely) if the type or the name does */
+uint32_t css_node_data_container(const void *libcss_node_data);
+/** Did the style in this node data depend on a container query? */
+bool css_node_data_asked_container(const void *libcss_node_data);
+/** Do two nodes' data hold the same styles? */
+bool css_node_data_same_styles(const void *a, const void *b);
+
 #ifdef __cplusplus
 }
 #endif

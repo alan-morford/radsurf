@@ -1,0 +1,15 @@
+<!DOCTYPE html><style>body{margin:0;font:14px/18px sans-serif}.c{width:240px;height:150px;float:left;margin:3px;background:#eef;position:relative}
+.b>*,.b span>*{display:block}.x{width:100px;height:20px;box-sizing:border-box}.f{float:left;width:100px;height:20px;background:#9c9}.i{display:inline-block;width:80px;height:60px;background:#c99}</style>
+<div class="c b">text<button class=x>a</button><button class=x>b</button>text</div>
+<div class="c b"><button class=x style="width:auto">auto</button><button class=x style="margin:4px auto">mid</button><button style="width:100%;height:20px;padding:0">all</button></div>
+<div class="c b"><input class=x><input class=x type=submit value=s><input class=x type=button value=b><select class=x><option>o</select><textarea class=x></textarea></div>
+<div class="c b"><span>in <button class=x>a</button><button class=x>b</button></span></div>
+<div class="c b"><span><input class=x type=submit value=s><input class=x type=submit value=t></span><input type=checkbox style="margin:3px;width:13px;height:13px"><input type=checkbox style="margin:3px;width:13px;height:13px"></div>
+<div class=c><p class=f></p><p class=f style="clear:both;width:120px;height:50px"></p><div class=i></div></div>
+<div class=c><p class=f></p><p class=f style="clear:left;width:120px;height:50px"></p>one two three four five six seven eight nine ten eleven</div>
+<div class=c><p class=f style="float:right"></p><p class=f style="float:right;clear:right;width:200px"></p><div class=i></div></div>
+<div class=c>word <p class=f></p><p class=f style="clear:both;width:120px"></p><div class=i></div></div>
+<div class=c><p class=f></p><p class=f style="clear:both;width:200px;height:50px"></p><div class=i></div></div>
+<div class="c b" style="display:flex;align-items:flex-start"><button class=x style="width:60px">a</button><button class=x style="width:60px">b</button></div>
+<div class="c b" style="text-align:center"><button class=x>a</button><button class=x style="width:auto">wide text</button></div>
+<script>onload=function(){setTimeout(function(){[].forEach.call(document.querySelectorAll('.c'),function(c,i){var p=c.getBoundingClientRect();console.log('BLC '+i+' '+[].map.call(c.querySelectorAll('button,input,select,textarea,p,.i'),function(e){var r=e.getBoundingClientRect();return [r.left-p.left,r.top-p.top,r.width,r.height].map(Math.round)}).join(' | '))})},300)}</script>

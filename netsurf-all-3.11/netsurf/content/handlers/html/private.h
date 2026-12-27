@@ -137,6 +137,11 @@ typedef struct html_content {
 	/** closed (no longer shown in a window): scripts, fetch callbacks
 	 * and layout rebuilds stop */
 	bool webos_closed;
+	/** the user stopped the page (html_webos_pause()): scripts, their
+	 * timers and responses, and layout rebuilds are held */
+	bool webos_paused;
+	/** what is to be made up for when it goes on */
+	bool webos_paused_layout, webos_paused_scripts;
 	/** count of DOM changes, and the count the box tree was built at:
 	 * box styles are current only while they are equal */
 	unsigned int dom_generation;
@@ -155,6 +160,9 @@ typedef struct html_content {
 	struct css_select_ctx *sync_ctx;
 	struct css_stylesheet **sync_temps;
 	unsigned int sync_ntemps;
+	/** a big one of those is kept while its text is the same */
+	struct css_stylesheet *sync_big;
+	uint32_t sync_big_len, sync_big_hash;
 	unsigned int sync_gen;
 	unsigned int sync_nsheets; /**< stylesheet_count it was made with */
 	unsigned int box_generation;
@@ -170,6 +178,18 @@ typedef struct html_content {
 	unsigned int frame_load_count;
 	/** time the last layout rebuild took, ms */
 	unsigned int webos_rebox_ms;
+	/** The next rebuild selects every style again: more changed than what
+	 * enum dom_style_bits tells of */
+	bool webos_restyle_all;
+	/** Styles are being taken over from the last rebuild where the nodes
+	 * still have them */
+	bool webos_restyle_part;
+	bool webos_shadow;	/**< it has shadow trees: all is selected again */
+	bool webos_restyle_cq;	/**< a container's size changed */
+	uint32_t webos_restyle_key;	/**< the viewport styles are for */
+	struct css_stylesheet **webos_restyle_sheets;	/**< and the sheets */
+	unsigned int webos_restyle_nsheets;
+	struct nscss_has *webos_has;	/**< see css/select.c */
 	/** number of layout rebuilds done */
 	unsigned int webos_rebox_count;
 	/** where the viewport of the fixed boxes is in the page (css px), and
@@ -195,6 +215,8 @@ typedef struct html_content {
 		int x, y;
 	} *webos_scroll;
 	unsigned int webos_scroll_n;
+	/** elements scrolled, not told so yet ("scroll" events) */
+	struct dom_node *webos_scrolled_el[8];
 	/** touch hover: the element last tapped; whether hovering it
 	 * revealed content (a later tap elsewhere hides it again) */
 	struct dom_node *hover_node;
@@ -214,6 +236,17 @@ typedef struct html_content {
 	char *webos_focus_value;
 	/** when the user last pressed a key (monotonic ms) */
 	uint64_t webos_key_ms;
+	/** letters typed faster than the page handles them: they have had
+	 * their keydown and keypress and go in together, with one input
+	 * event (html_webos_typed_flush) */
+#define HTML_TYPED_MAX 24
+	uint32_t webos_typed[HTML_TYPED_MAX];
+	int webos_typed_n;
+	dom_node *webos_typed_node;	/**< had the key events (reference) */
+	unsigned int webos_key_cost;	/**< ms the page needs for a key */
+	bool webos_key_behind;		/**< more keys waited after the last */
+	unsigned int webos_key_took;	/**< ms in the page for the last key */
+	char webos_key_now;		/**< being handled, not in the text yet */
 #endif
 
 	/** Whether scripts are enabled for this content */
@@ -336,6 +369,13 @@ void html_finish_conversion(html_content *htmlc);
  * a rebuild of the box tree so the change shows.
  */
 void html_webos_document_changed(html_content *htmlc);
+
+/**
+ * As html_webos_document_changed, for changes that enum dom_style_bits (or
+ * the state of a form control) tells all about: only the styles these can
+ * affect are selected again.
+ */
+void html_webos_tree_changed(html_content *htmlc);
 /** Rebuild the box tree and lay it out now; false if it could not run. */
 bool html_webos_rebox_sync(html_content *htmlc);
 /** a script measures: lay the page out first if it changed since the last
@@ -345,6 +385,30 @@ void html_webos_layout_for_script(html_content *htmlc);
 void html_webos_set_focus_node(html_content *c, struct dom_node *n, bool now);
 /** fire focus events not yet fired */
 void html_webos_focus_flush(html_content *c);
+
+/** the letters held back go into the text control now */
+void html_webos_typed_flush(html_content *c);
+
+/** drop them (the page goes away) */
+void html_webos_typed_free(html_content *c);
+
+/**
+ * The capital for a letter that starts a sentence (assist.c), else the key
+ * itself.
+ *
+ * \param tail	letters typed that are not in the text yet
+ * \param n	how many
+ * \param typed	it is being typed now, not just shown ahead of time
+ */
+uint32_t html_webos_autocap(html_content *c, const char *tail, int n,
+		uint32_t key, bool typed);
+/** Backspace: take back a correction just made.  False if there is none, and
+ * the key does what it always does */
+bool html_webos_assist_delete(html_content *c);
+/** A key went into the text control in focus: a word may be finished */
+void html_webos_assist_typed(html_content *c, uint32_t key);
+/** The content goes: nothing is to come back to it */
+void html_webos_assist_forget(html_content *c);
 /** a user action (tap or key) happened in the last second */
 bool html_webos_user_active(html_content *c);
 
@@ -373,16 +437,64 @@ void html_webos_focus_free(html_content *c);
  * and scripts then see real geometry rather than an empty layout.
  */
 bool html_webos_defer_scripts(html_content *htmlc);
+
+/**
+ * The user stopped the page (or it goes on again).  Nothing of the page runs
+ * by itself any more, so that it scrolls well whatever its scripts were up
+ * to.  All of it is held rather than dropped: libraries wait for the timers
+ * they set, and would never draw again without them.
+ */
+void html_webos_pause(struct content *c, bool pause);
+
+/** how often to see if a stopped page goes on */
+#define HTML_PAUSED_MS 500
+
+/** number of pages that are stopped */
+extern unsigned int html_webos_paused_n;
 void html_webos_ensure_dims(html_content *htmlc);
 
 struct box;
 /** Fire the load event once iframes have loaded too (call when done). */
 void html_load_event_begin(html_content *htmlc);
 void html_frame_load_queue(html_content *htmlc, struct dom_node *node);
+/** The colour of the caret last placed (for the frontend, which draws it) */
+extern colour html_webos_caret_colour;
+/** Whether it is in something that does not scroll with the page */
+extern bool html_webos_caret_fixed;
+/** How far html_webos_scrolled moved the box the caret is in: the front end
+ * takes the caret along */
+extern int html_webos_caret_dx, html_webos_caret_dy;
+/** Set both, for a caret in the text control of box */
+void html_webos_caret_note(const struct box *box);
+
+/** An iframe came into the page: one without an address has its (empty)
+ * document at once, and its load event is due */
+void html_frame_inserted(struct html_content *htmlc, struct dom_node *node);
+
 void html_load_event_check(void *p);
 
 /** Give a new scrolling box the offsets its node had before a rebox. */
 void html_webos_scroll_restore(html_content *c, struct box *box);
+
+/**
+ * Where a scrolling box is scrolled to, after moving it if asked.
+ *
+ * \param c    content
+ * \param box  the box (of the current layout)
+ * \param x    where to scroll to, or NULL to leave it
+ * \param y    where to scroll to, or NULL to leave it
+ * \param rx   updated to where it is
+ * \param ry   updated to where it is
+ * \return false if the box is not one that scrolls
+ */
+bool html_webos_box_scroll(html_content *c, struct box *box, const int *x,
+		const int *y, int *rx, int *ry);
+
+/** a box of the page has been scrolled: its element gets an event */
+void html_webos_scrolled_box(html_content *c, struct box *box);
+
+/** only ask whether there is something to scroll (html_scroll_at_point) */
+extern bool html_webos_scroll_probe;
 #endif
 
 
@@ -485,6 +597,18 @@ struct form *html_forms_get_forms(const char *docenc, dom_html_document *doc);
  * \return the element (the caller unreferences it) or NULL
  */
 struct dom_node *html_forms_dom_form(const struct form_control *control);
+
+/**
+ * Take a form's action, method, target and charset from the DOM again: what
+ * counts is how they are when it is submitted.
+ *
+ * \param html   content
+ * \param form   the form
+ * \param button the submit button used, or NULL; its formaction, formmethod,
+ *		formenctype and formtarget override the form's
+ */
+nserror html_forms_refresh(struct html_content *html, struct form *form,
+		const struct form_control *button);
 
 /**
  * Submit the form a control is in, when the control has no struct form

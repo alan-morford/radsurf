@@ -91,6 +91,12 @@ static bool html_redraw_box_has_background(struct box *box)
 
 		if (nscss_color_is_transparent(colour) == false)
 			return true;
+
+		/* a gradient alone */
+		lwc_string *grad = NULL;
+		css_computed_ns_gradient(box->style, &grad);
+		if (grad != NULL)
+			return true;
 	}
 
 	return false;
@@ -1242,8 +1248,11 @@ static void *grad_bitmap(lwc_string *text, const struct grad *g, int w,
 		bw = w < 512 ? w : 512;
 		bh = 1;
 	} else {
-		bw = w < 96 ? w : 96;
-		bh = h < 96 ? h : 96;
+		/* (backgrounds several screens wide show their steps) */
+		int cw = w > 1200 ? 384 : w > 400 ? 192 : 96;
+		int ch = h > 1200 ? 256 : 96;
+		bw = w < cw ? w : cw;
+		bh = h < ch ? h : ch;
 	}
 	if (bw < 1) bw = 1;
 	if (bh < 1) bh = 1;
@@ -1279,26 +1288,126 @@ static void *grad_bitmap(lwc_string *text, const struct grad *g, int w,
 	return bm;
 }
 
+/** Where a gradient with a background-size goes (device px) */
+struct grad_tile {
+	int x, y, w, h;
+	bool repeat_x, repeat_y;
+};
+
+/** most copies of a gradient drawn in one background */
+#define GRAD_MAX_TILES 4000
+
+/**
+ * Work out the size, place and repetition of a gradient.
+ *
+ * \param style  the background's style
+ * \param uctx   length conversion context
+ * \param x, y   padding edge of the box (device px)
+ * \param bw, bh its padding box (CSS px)
+ * \param t      filled in when true is returned
+ * \return false when it simply fills the box
+ */
+static bool html_grad_tile(const css_computed_style *style,
+		const css_unit_ctx *uctx, int x, int y, float bw, float bh,
+		float scale, struct grad_tile *t)
+{
+	css_fixed lw = INTTOFIX(-1), lh = INTTOFIX(-1), hp = 0, vp = 0;
+	css_unit uw = CSS_UNIT_PX, uh = CSS_UNIT_PX;
+	css_unit hu = CSS_UNIT_PX, vu = CSS_UNIT_PX;
+	lwc_string *url = NULL;
+	float w = bw, h = bh;
+
+	css_computed_ns_bg_size_w(style, &lw, &uw);
+	css_computed_ns_bg_size_h(style, &lh, &uh);
+	/* auto, cover and contain: a gradient has no size or ratio of its
+	 * own, so each fills the box */
+	if (lw < 0 && lh < 0)
+		return false;
+	/* the size is the image's, when there is one */
+	if (css_computed_background_image(style, &url) ==
+			CSS_BACKGROUND_IMAGE_IMAGE && url != NULL)
+		return false;
+	if (lw >= 0)
+		w = (uw == CSS_UNIT_PCT) ? bw * FIXTOFLT(lw) / 100.f :
+			FIXTOFLT(css_unit_len2device_px(style, uctx, lw, uw));
+	if (lh >= 0)
+		h = (uh == CSS_UNIT_PCT) ? bh * FIXTOFLT(lh) / 100.f :
+			FIXTOFLT(css_unit_len2device_px(style, uctx, lh, uh));
+	if (w == bw && h == bh)
+		return false;
+
+	css_computed_background_position(style, &hp, &hu, &vp, &vu);
+	t->x = x + (hu == CSS_UNIT_PCT ? (bw - w) * FIXTOFLT(hp) / 100.f :
+		FIXTOFLT(css_unit_len2device_px(style, uctx, hp, hu))) * scale;
+	t->y = y + (vu == CSS_UNIT_PCT ? (bh - h) * FIXTOFLT(vp) / 100.f :
+		FIXTOFLT(css_unit_len2device_px(style, uctx, vp, vu))) * scale;
+	/* (none at all is drawn of one of size 0) */
+	t->w = w > 0 && w * scale < 1 ? 1 : (int) (w * scale + 0.5f);
+	t->h = h > 0 && h * scale < 1 ? 1 : (int) (h * scale + 0.5f);
+	switch (css_computed_background_repeat(style)) {
+	case CSS_BACKGROUND_REPEAT_REPEAT_X:
+		t->repeat_x = true;
+		t->repeat_y = false;
+		break;
+	case CSS_BACKGROUND_REPEAT_REPEAT_Y:
+		t->repeat_x = false;
+		t->repeat_y = true;
+		break;
+	case CSS_BACKGROUND_REPEAT_NO_REPEAT:
+		t->repeat_x = t->repeat_y = false;
+		break;
+	default:
+		t->repeat_x = t->repeat_y = true;
+		break;
+	}
+	return true;
+}
+
 /**
  * Draw a linear gradient over \a area (device px), within \a clip, cut to
  * the rounded corners \a rad (or NULL).  The plot clip is left at clip.
+ * \a tile: its own size and place in there, or NULL.
  */
 static void html_redraw_gradient(const struct redraw_context *ctx,
 		lwc_string *text, const struct rect *area,
 		const struct html_radii *rad, float scale,
-		const struct rect *clip)
+		const struct rect *clip, const struct grad_tile *tile)
 {
 	struct grad g;
 	int w = area->x1 - area->x0, h = area->y1 - area->y0;
 	struct rect o;
 	bool vert, horz;
+	int tx0 = area->x0, ty0 = area->y0, tx1, ty1, tx, ty;
 
 	if (w <= 0 || h <= 0 || !html_rr_clip(area, clip, &o))
 		return;
+	if (tile != NULL) {
+		w = tile->w;
+		h = tile->h;
+		tx0 = tile->x;
+		ty0 = tile->y;
+		if (w <= 0 || h <= 0 || w > 32000 || h > 32000)
+			return;
+	}
 	if (!grad_parse(lwc_string_data(text), w, h, scale, &g))
 		return;
 	vert = fabsf(g.dx) < 0.001f;
 	horz = fabsf(g.dy) < 0.001f;
+
+	/* the copies that show: from the first to the last in the clip */
+	tx1 = tx0 + 1;
+	ty1 = ty0 + 1;
+	if (tile != NULL && tile->repeat_x) {
+		tx0 -= ((tx0 - o.x0) / w + (tx0 > o.x0 ? 1 : 0)) * w;
+		tx1 = o.x1;
+	}
+	if (tile != NULL && tile->repeat_y) {
+		ty0 -= ((ty0 - o.y0) / h + (ty0 > o.y0 ? 1 : 0)) * h;
+		ty1 = o.y1;
+	}
+	if ((long) ((tx1 - tx0) / w + 1) * ((ty1 - ty0) / h + 1) >
+			GRAD_MAX_TILES)
+		return;
 
 	/* one stretched bitmap: a column for vertical gradients, a row for
 	 * horizontal ones, else a small square */
@@ -1317,8 +1426,11 @@ static void html_redraw_gradient(const struct redraw_context *ctx,
 			ctx->plot->rounded_clip(ctx, area, rr, true);
 		}
 		ctx->plot->clip(ctx, &o);
-		ctx->plot->bitmap(ctx, bm, area->x0, area->y0, w, h,
-				0xffffff, BITMAPF_NONE);
+		for (ty = ty0; ty < ty1; ty += h) {
+			for (tx = tx0; tx < tx1; tx += w)
+				ctx->plot->bitmap(ctx, bm, tx, ty, w, h,
+						0xffffff, BITMAPF_NONE);
+		}
 		if (rc)
 			ctx->plot->rounded_clip(ctx, area, NULL, false);
 	}
@@ -1332,8 +1444,8 @@ static void html_redraw_gradient(const struct redraw_context *ctx,
  * Draw an outer box shadow around border box \a bb as up to three soft
  * rings (outside the box only), within \a clip.
  */
-static void html_redraw_shadow(const struct redraw_context *ctx,
-		const struct box *box, lwc_string *text, const struct rect *bb,
+static void html_redraw_shadow_layer(const struct redraw_context *ctx,
+		const struct box *box, const char *text, const struct rect *bb,
 		float scale, const css_unit_ctx *uctx, const struct rect *clip)
 {
 	float ox, oy, blur, spread, al, la;
@@ -1344,7 +1456,7 @@ static void html_redraw_shadow(const struct redraw_context *ctx,
 	int n, i, k;
 	colour c;
 
-	if (sscanf(lwc_string_data(text), "%f %f %f %f %lx", &ox, &oy, &blur,
+	if (sscanf(text, "%f %f %f %f %lx", &ox, &oy, &blur,
 			&spread, &col) != 5)
 		return;
 	al = ((col >> 24) & 0xff) / 255.f;
@@ -1359,8 +1471,8 @@ static void html_redraw_shadow(const struct redraw_context *ctx,
 	sr.y1 = bb->y1 + oy + spread;
 	rounded = html_box_radii(box, bb->x1 - bb->x0, bb->y1 - bb->y0,
 			scale, uctx, &rad);
-	/* about one layer per 2px of blur */
-	n = (int) (blur / 2 + 0.5f);
+	/* a layer per px of blur, up to 10 */
+	n = (int) (blur + 0.5f);
 	if (n < 1)
 		n = 1;
 	if (n > 10)
@@ -1411,6 +1523,35 @@ static void html_redraw_shadow(const struct redraw_context *ctx,
 		}
 		html_redraw_rounded(ctx, &L, &lr, ins, c, clip);
 	}
+}
+
+/** the start of the next layer of a box-shadow's text, or NULL */
+static const char *html_shadow_next(const char *s)
+{
+	int i;
+
+	for (i = 0; s != NULL && i < 5; i++) {
+		s = strchr(s, ' ');
+		if (s != NULL)
+			s++;
+	}
+	return s;
+}
+
+/** All the layers, the first one on top */
+static void html_redraw_shadow(const struct redraw_context *ctx,
+		const struct box *box, lwc_string *text, const struct rect *bb,
+		float scale, const css_unit_ctx *uctx, const struct rect *clip)
+{
+	const char *layer[8], *s;
+	int n = 0;
+
+	for (s = lwc_string_data(text); s != NULL && n < 8;
+			s = html_shadow_next(s))
+		layer[n++] = s;
+	while (n-- > 0)
+		html_redraw_shadow_layer(ctx, box, layer[n], bb, scale, uctx,
+				clip);
 }
 
 
@@ -1516,6 +1657,7 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
 	float img_w = 0, img_h = 0;
 	lwc_string *grad = NULL;
 	struct rect garea;
+	struct grad_tile gtile, *gt = NULL;
 	plot_style_t pstyle_fill_bg = {
 		.fill_type = PLOT_OP_TYPE_SOLID,
 		.fill_colour = *background_colour,
@@ -1547,6 +1689,13 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
 				garea = *clip;
 			}
 		}
+		if (html_grad_tile(background->style, unit_len_ctx, x, y,
+				box->padding[LEFT] + box->width +
+					box->padding[RIGHT],
+				box->padding[TOP] + box->height +
+					box->padding[BOTTOM],
+				scale, &gtile))
+			gt = &gtile;
 	}
 
 	if (plot_content && css_computed_background_attachment(
@@ -1708,7 +1857,7 @@ bg_repeat:
 		if (grad != NULL && lwc_string_data(grad)[0] != 'O')
 			html_redraw_gradient(ctx, grad, &garea,
 					html_rr.box == box ? &html_rr.rad :
-					NULL, scale, &r);
+					NULL, scale, &r, gt);
 		/* and plot the image */
 		if (plot_content) {
 			/* ensure clip area only as large as required */
@@ -1761,7 +1910,7 @@ bg_repeat:
 			ctx->plot->clip(ctx, &gc);
 			html_redraw_gradient(ctx, grad, &garea,
 					html_rr.box == box ? &html_rr.rad :
-					NULL, scale, &gc);
+					NULL, scale, &gc, gt);
 		}
 
 		/* only <tr> rows being clipped to child boxes loop */
@@ -2312,6 +2461,28 @@ static inline bool redraw_is_flex_item(const struct box *c)
 			c->parent->type == BOX_INLINE_FLEX);
 }
 
+/* does opacity or a transform make b a stacking context? */
+static bool redraw_is_group(const struct box *b)
+{
+	css_fixed v = 0;
+	css_unit u = CSS_UNIT_PX;
+
+	if (css_computed_opacity(b->style, &v) == CSS_OPACITY_SET &&
+	    v < INTTOFIX(1))
+		return true;
+#define GIVEN(prop, none) (css_computed_ns_##prop(b->style, &v, &u) == \
+			CSS_NS_TRANSLATE_SET && v != INTTOFIX(none))
+	return GIVEN(translate_x, 0) || GIVEN(translate_y, 0) ||
+		GIVEN(rotate, 0) || GIVEN(tscale_x, 1) || GIVEN(tscale_y, 1);
+#undef GIVEN
+}
+
+static inline bool redraw_clips(const struct box *b)
+{
+	return css_computed_overflow_x(b->style) != CSS_OVERFLOW_VISIBLE ||
+		css_computed_overflow_y(b->style) != CSS_OVERFLOW_VISIBLE;
+}
+
 /* the highest positive z-index among the descendants of a box that has no
  * stacking context of its own (they belong to its parent's): searched a
  * few levels deep, stopping at boxes that make one */
@@ -2338,7 +2509,7 @@ static int redraw_hoisted_z(const struct box *b, int depth, int *budget)
 				best = z;
 			continue;	/* a stacking context: stop */
 		}
-		if (depth > 0) {
+		if (depth > 0 && !redraw_is_group(c)) {
 			z = redraw_hoisted_z(c, depth - 1, budget);
 			if (z > best)
 				best = z;
@@ -2370,7 +2541,8 @@ static bool redraw_child_layer(const struct box *c, int *z)
 		return true;
 	*z = 0;
 	if (!(c->flags & HOIST_Z_DONE)) {
-		int hz = redraw_hoisted_z(c, 3, &budget);
+		int hz = redraw_is_group(c) ? 0 :
+				redraw_hoisted_z(c, 3, &budget);
 		((struct box *) c)->hoist_z = hz > 32767 ? 32767 : hz;
 		((struct box *) c)->flags |= HOIST_Z_DONE;
 	}
@@ -2388,6 +2560,106 @@ static bool redraw_child_layer(const struct box *c, int *z)
 	}
 	*z = c->hoist_z;
 	return true;
+}
+
+/* The boxes with a z-index of their own inside a positioned box with z-index
+ * auto are layers beside it, not part of it: when a sibling comes between
+ * (the buttons over a text box that has one raised icon), the box is drawn at
+ * its own level without them, and they at the highest level among them. */
+#define Z_HELD_MAX 8
+struct z_held {
+	struct box *b;
+	int x, y;	/* position of its parent */
+	int z;
+};
+/* those left out at the moment (a box drawn without its layers may have
+ * another such box in it) */
+struct z_held_set {
+	const struct z_held *held;
+	int n;
+	const struct z_held_set *outer;
+};
+static const struct z_held_set *z_held_now;
+
+static inline bool redraw_is_held(const struct box *b)
+{
+	const struct z_held_set *s;
+	int i;
+
+	for (s = z_held_now; s != NULL; s = s->outer)
+		for (i = 0; i < s->n; i++)
+			if (s->held[i].b == b)
+				return true;
+	return false;
+}
+
+/* list the layers inside b, as redraw_hoisted_z() finds them; x, y: the
+ * position of b.  Returns the new count, or -1 to leave b as it is */
+static int redraw_hold(const struct box *b, int x, int y, int depth,
+		int *budget, struct z_held *held, int n)
+{
+	struct box *c;
+
+	for (c = b->children; c != NULL && *budget > 0; c = c->next) {
+		int z;
+		(*budget)--;
+		if (c->style == NULL) {
+			n = redraw_hold(c, x + c->x, y + c->y, depth, budget,
+					held, n);
+			if (n < 0)
+				return -1;
+			continue;
+		}
+		if ((css_computed_position(c->style) != CSS_POSITION_STATIC ||
+		     redraw_is_flex_item(c)) &&
+		    css_computed_z_index(c->style, &z) == CSS_Z_INDEX_SET) {
+			int i;
+			if (z <= 0)
+				continue;
+			if (n == Z_HELD_MAX)
+				return -1;
+			for (i = n; i > 0 && held[i - 1].z > z; i--)
+				held[i] = held[i - 1];
+			held[i].b = c;
+			held[i].x = x;
+			held[i].y = y;
+			held[i].z = z;
+			n++;
+			continue;
+		}
+		if (depth > 0 && !redraw_is_group(c)) {
+			int m = redraw_hold(c, x + c->x, y + c->y, depth - 1,
+					budget, held, n);
+			if (m < 0 || (m > n && redraw_clips(c)))
+				return -1;
+			n = m;
+		}
+	}
+	return n;
+}
+
+/* the layers to draw apart from c, 0 if it is drawn in one; x, y: the
+ * position of its parent */
+static int redraw_split(const struct box *c, int x, int y,
+		struct z_held *held)
+{
+	const struct box *s;
+	int z, n, budget = 64;
+
+	if (!(c->flags & HOIST_Z_DONE) || c->hoist_z <= 0 ||
+	    c->style == NULL || c->layer_floats != NULL ||
+	    c->scroll_x != NULL || c->scroll_y != NULL ||
+	    css_computed_position(c->style) == CSS_POSITION_STATIC ||
+	    css_computed_z_index(c->style, &z) == CSS_Z_INDEX_SET)
+		return 0;
+	for (s = c->next; s != NULL; s = s->next)
+		if (redraw_child_layer(s, &z) && z >= 0 && z < c->hoist_z &&
+		    css_computed_position(s->style) != CSS_POSITION_STATIC)
+			break;
+	if (s == NULL)
+		return 0;
+	n = redraw_hold(c, x + c->x, y + c->y, 3, &budget, held, 0);
+	return n > 0 ? n : 0;
 }
 
 /* paint the floats a positioned box carries for its formatting context
@@ -2537,8 +2809,9 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
 				int next = 0;
 				bool have_next = false;
 				for (c = box->children; c; c = c->next) {
-					int cz = 0;
+					int cz = 0, nh = 0;
 					bool pos;
+					struct z_held held[Z_HELD_MAX];
 					if (c->type == BOX_FLOAT_LEFT ||
 							c->type == BOX_FLOAT_RIGHT ||
 							(c->flags & FLOAT_IN_LAYER))
@@ -2561,7 +2834,61 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
 							have_next = true;
 						}
 					}
+					if (redraw_is_held(c))
+						continue;
 					pos = redraw_child_layer(c, &cz);
+					if (pos && cz > 0 && pass >= 3)
+						nh = redraw_split(c, dx, dy, held);
+					if (nh > 0 && pass == 3) {
+						const struct z_held_set set = {
+							held, nh, z_held_now };
+						bool ok;
+						z_held_now = &set;
+						ok = html_redraw_box(html, c, dx, dy,
+							clip, scale,
+							current_background_color,
+							ctx);
+						z_held_now = set.outer;
+						if (!ok)
+							return false;
+						continue;
+					}
+					if (nh > 0 && cz == z) {
+						int i;
+						struct rect hc = *clip;
+						if (redraw_clips(c)) {
+							/* c's padding box */
+							struct rect p;
+							p.x0 = (dx + c->x) * scale;
+							p.y0 = (dy + c->y) * scale;
+							p.x1 = (dx + c->x + c->padding[LEFT] +
+								c->width +
+								c->padding[RIGHT]) * scale;
+							p.y1 = (dy + c->y + c->padding[TOP] +
+								c->height +
+								c->padding[BOTTOM]) * scale;
+							hc.x0 = max(hc.x0, p.x0);
+							hc.y0 = max(hc.y0, p.y0);
+							hc.x1 = min(hc.x1, p.x1);
+							hc.y1 = min(hc.y1, p.y1);
+							if (hc.x0 >= hc.x1 || hc.y0 >= hc.y1)
+								continue;
+						}
+						for (i = 0; i < nh; i++)
+							if (!redraw_is_held(held[i].b) &&
+							    (ctx->plot->clip(ctx,
+								&hc) != NSERROR_OK ||
+							    !html_redraw_box(html,
+								held[i].b, held[i].x,
+								held[i].y, &hc, scale,
+								current_background_color,
+								ctx)))
+								return false;
+						if (ctx->plot->clip(ctx, clip) !=
+								NSERROR_OK)
+							return false;
+						continue;
+					}
 					if (pass == 3 && !pos &&
 					    c->layer_floats != NULL &&
 					    !redraw_lifted_fixed(html, c,
@@ -3010,10 +3337,18 @@ bool html_redraw_box(const html_content *html, struct box *box,
 		lwc_string *sh = NULL;
 		float sv[4];
 		css_computed_ns_shadow(box->style, &sh);
-		if (sh != NULL && sscanf(lwc_string_data(sh), "%f %f %f %f",
-				&sv[0], &sv[1], &sv[2], &sv[3]) == 4) {
-			int m = (int) ((fabsf(sv[0]) + fabsf(sv[1]) +
-				fabsf(sv[2]) + fabsf(sv[3])) * scale) + 2;
+		if (sh != NULL) {
+			const char *ss = lwc_string_data(sh);
+			int m = 0;
+			for (; ss != NULL && sscanf(ss, "%f %f %f %f", &sv[0],
+					&sv[1], &sv[2], &sv[3]) == 4;
+					ss = html_shadow_next(ss)) {
+				int k = (int) ((fabsf(sv[0]) + fabsf(sv[1]) +
+					fabsf(sv[2]) + fabsf(sv[3])) *
+					scale) + 2;
+				if (k > m)
+					m = k;
+			}
 			if (m > 200)
 				m = 200;
 			r.x0 -= m; r.y0 -= m; r.x1 += m; r.y1 += m;
@@ -3836,13 +4171,14 @@ bool html_redraw_box(const html_content *html, struct box *box,
 			return false;
 		}
 
-		if (box->scroll_x != NULL)
+		/* (with scrollbar-width: none it scrolls, and shows no bars) */
+		if (box->scroll_x != NULL && box_shows_scrollbars(box))
 			scrollbar_redraw(box->scroll_x,
 					x_parent + box->x,
 					y_parent + box->y + box->padding[TOP] +
 					box->height + box->padding[BOTTOM] -
 					SCROLLBAR_WIDTH, clip, scale, ctx);
-		if (box->scroll_y != NULL)
+		if (box->scroll_y != NULL && box_shows_scrollbars(box))
 			scrollbar_redraw(box->scroll_y,
 					x_parent + box->x + box->padding[LEFT] +
 					box->width + box->padding[RIGHT] -

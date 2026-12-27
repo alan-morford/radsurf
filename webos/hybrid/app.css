@@ -48,7 +48,8 @@ body { background: #141416; }
 .enyo-toaster .enyo-radiobutton.enyo-button-down .enyo-button-icon { background-position: 0 -32px; }
 .toaster-item { padding: 8px 3px 8px 11px; }
 .toaster-item .enyo-confirmprompt .enyo-button { min-width: 100px; }
-.item-image { width: 46px; height: 46px; margin: 4px; }
+.item-image { position: absolute; top: 3px; left: 3px; width: 46px; height: 46px;
+	background: url(images/bookmark-icon-default.png) center no-repeat; }
 .item-thumb-container { position: relative; width: 52px; height: 52px; }
 .item-image-frame { position: absolute; top: 0; left: 0; width: 52px; height: 52px;
 	background: url(images/bookmark-icon-frame.png) 0 0 no-repeat; }

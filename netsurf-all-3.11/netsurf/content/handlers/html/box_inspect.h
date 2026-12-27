@@ -103,6 +103,9 @@ void box_dump(FILE *stream, struct box *box, unsigned int depth, bool style);
  */
 bool box_vscrollbar_present(const struct box *box);
 
+/** false with scrollbar-width: none */
+bool box_shows_scrollbars(const struct box *box);
+
 
 /**
  * Determine if a box has a horizontal scrollbar.

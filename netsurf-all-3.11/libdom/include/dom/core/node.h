@@ -576,4 +576,56 @@ static inline dom_exception dom_node_get_user_data(const struct dom_node *node,
 #define dom_node_get_user_data(n, k, r) dom_node_get_user_data( \
 		(dom_node *) (n), (k), (void **) (r))
 
+/**
+ * What the styles of the page need to know about a node, so that a change
+ * restyles only what it can affect.  libdom sets the first group when the
+ * tree changes; the client sets the second group while it matches selectors,
+ * and clears the first when it has restyled.
+ */
+enum dom_style_bits {
+	DOM_STYLE_CHANGED	= 0x0001, /**< the node itself changed */
+	DOM_STYLE_INLINE	= 0x0002, /**< only its style attribute did */
+	DOM_STYLE_CHILDREN	= 0x0004, /**< child elements came or went */
+	DOM_STYLE_SUB		= 0x0008, /**< something below it changed */
+	DOM_STYLE_SUB_INLINE	= 0x0010, /**< only style attributes did */
+	DOM_STYLE_NEW_PREV	= 0x0020, /**< siblings before it came, went */
+	DOM_STYLE_NEW_NEXT	= 0x0040, /**< and after it */
+	DOM_STYLE_AGAIN		= 0x10000, /**< an answer about it changed */
+	DOM_STYLE_CLASS		= 0x80000, /**< only its classes did, and the
+					   * client noted which */
+	DOM_STYLE_DIRTY		= 0x9007f,
+
+	DOM_STYLE_DEP_HOVER	= 0x0080, /**< depends on being hovered */
+	DOM_STYLE_DEP_PREV	= 0x0100, /**< depends on siblings before it */
+	DOM_STYLE_DEP_COUNT	= 0x0200, /**< ... on how many are before it */
+	DOM_STYLE_DEP_EMPTY	= 0x0400, /**< ... on having children */
+	DOM_STYLE_DEP_COUNT_END	= 0x0800, /**< ... and after it */
+	DOM_STYLE_DEP_HAS_NEXT	= 0x1000, /**< ... on siblings after it */
+	DOM_STYLE_DEP_ATTR	= 0x2000, /**< ... on any of its attributes */
+	DOM_STYLE_DEP_STATE	= 0x4000, /**< ... on a form control's state */
+	DOM_STYLE_DEP_CQ	= 0x8000, /**< ... on a container's size */
+	DOM_STYLE_DEP_BELOW	= 0x20000, /**< some of it was asked for the
+					   * style of a node inside or after */
+	DOM_STYLE_WAS_SHIFT	= 20,	  /**< the top 12 bits are free for
+					   * the client */
+};
+
+uint32_t *dom_node_style_bits(struct dom_node *node);
+#define dom_node_style_bits(n) dom_node_style_bits((dom_node *) (n))
+/** Set one of CHANGED, INLINE, AGAIN, CLASS and CHILDREN on a node */
+void dom_node_style_mark(struct dom_node *node, uint32_t bit);
+#define dom_node_style_mark(n, b) dom_node_style_mark((dom_node *) (n), (b))
+/** Whether the last change was one that no style or box depends on; asked
+ * by the handler of the change's DOMSubtreeModified */
+bool dom_style_change_was_quiet(void);
+/** How many nodes a node is inside of */
+unsigned int dom_node_depth(const struct dom_node *node);
+/** Told that an element is about to get other classes (value NULL: none);
+ * returns whether it took note, so that CLASS will do in place of CHANGED */
+typedef bool (*dom_class_change_fn)(struct dom_node *e, lwc_string **old,
+		uint32_t n_old, dom_string *value);
+void dom_set_class_change_fn(dom_class_change_fn fn);
+/** A selector looks at style attributes: their changes count as others do */
+void dom_style_attr_is_selected(void);
+
 #endif

@@ -1,0 +1,26 @@
+<!DOCTYPE html><body style="font:16px sans-serif;margin:0">
+<!-- typed on the device faster than the page handles it (text ... in the
+     injector); see the TYP lines in the console -->
+<form id=f><input id=a style="position:absolute;left:10px;top:10px;width:400px">
+<input id=p type=password style="position:absolute;left:10px;top:60px;width:400px"></form>
+<input class=o maxlength=1 style="position:absolute;left:10px;top:110px;width:30px"><input class=o style="position:absolute;left:60px;top:110px;width:30px"><input class=o maxlength=1 style="position:absolute;left:110px;top:110px;width:30px"><input class=o style="position:absolute;left:160px;top:110px;width:30px">
+<input id=m maxlength=6 style="position:absolute;left:10px;top:160px;width:200px">
+<input id=d style="position:absolute;left:10px;top:210px;width:200px">
+<script>
+var $=function(i){return document.getElementById(i)};
+function busy(ms){var t=Date.now();while(Date.now()-t<ms);}
+var st={a:'',p:''},ev={};
+function n(k){ev[k]=(ev[k]||0)+1}
+['a','p'].forEach(function(i){var e=$(i);
+ e.addEventListener('keydown',function(x){n(i+'d');/* a render from here writes the value back */e.value=st[i]});
+ e.addEventListener('keyup',function(){n(i+'u');e.value=st[i]});
+ e.addEventListener('keypress',function(){n(i+'k')});
+ e.addEventListener('input',function(){n(i+'i');st[i]=e.value;busy(250);e.value=st[i]});});
+$('f').addEventListener('submit',function(x){x.preventDefault();rep('submit')});
+var o=document.querySelectorAll('.o');
+[].forEach.call(o,function(e,i){e.addEventListener('input',function(){busy(120);if(o[i+1])o[i+1].focus()})});
+$('m').addEventListener('input',function(){busy(120)});
+$('d').addEventListener('keypress',function(x){if(!/[0-9]/.test(x.key))x.preventDefault()});
+$('d').addEventListener('input',function(){busy(120)});
+function rep(w){console.log('TYP '+w+' a='+$('a').value+' p='+$('p').value+' o='+[].map.call(o,function(e){return e.value}).join('|')+' m='+$('m').value+' d='+$('d').value+' same='+(st.a==$('a').value&&st.p==$('p').value)+' keys '+[ev.ad,ev.ak,ev.au,ev.pd,ev.pk,ev.pu]+' inputs '+[ev.ai,ev.pi])}
+</script>

@@ -170,6 +170,10 @@ struct llcache_object {
 	llcache_object *prev;	     /**< Previous in list */
 	llcache_object *next;	     /**< Next in list */
 
+	/** list of those that may have something to tell their users */
+	llcache_object *unsettled_prev, *unsettled_next;
+	bool unsettled;		     /**< in that list */
+
 	nsurl *url;		     /**< Post-redirect URL for object */
 
 	/** \todo We need a generic dynamic buffer object */
@@ -215,6 +219,13 @@ struct llcache_s {
 
 	/** Head of the low-level uncached object list */
 	llcache_object *uncached_objects;
+
+	/** Head of the list of objects that may have something to tell
+	 * their users (cached or not) */
+	llcache_object *unsettled;
+
+	/** The one to look at next, while they are told */
+	llcache_object *unsettled_next;
 
 	/** The target upper bound for the RAM cache size */
 	uint32_t limit;
@@ -338,6 +349,36 @@ static nserror llcache_object_user_destroy(llcache_object_user *user)
 	free(user);
 
 	return NSERROR_OK;
+}
+
+/** put an object in the list of those that may have something to tell */
+static void llcache_object_unsettle(llcache_object *object)
+{
+	if (object->unsettled)
+		return;
+	object->unsettled = true;
+	object->unsettled_prev = NULL;
+	object->unsettled_next = llcache->unsettled;
+	if (llcache->unsettled != NULL)
+		llcache->unsettled->unsettled_prev = object;
+	llcache->unsettled = object;
+}
+
+/** take an object out of that list */
+static void llcache_object_settle(llcache_object *object)
+{
+	if (!object->unsettled)
+		return;
+	object->unsettled = false;
+	if (llcache->unsettled_next == object)
+		llcache->unsettled_next = object->unsettled_next;
+	if (object->unsettled_prev != NULL)
+		object->unsettled_prev->unsettled_next = object->unsettled_next;
+	else
+		llcache->unsettled = object->unsettled_next;
+	if (object->unsettled_next != NULL)
+		object->unsettled_next->unsettled_prev = object->unsettled_prev;
+	object->unsettled_prev = object->unsettled_next = NULL;
 }
 
 /**
@@ -999,6 +1040,7 @@ static nserror llcache_object_refetch(llcache_object *object)
 
 	/* Reset fetch state */
 	object->fetch.state = LLCACHE_FETCH_INIT;
+	llcache_object_unsettle(object);
 
 	NSLOG(llcache, DEBUG, "Re-fetching %p", object);
 
@@ -1085,6 +1127,8 @@ static nserror llcache_object_destroy(llcache_object *object)
 
 	NSLOG(llcache, DEBUG, "Destroying object %p, %s", object,
 	      nsurl_access(object->url));
+
+	llcache_object_settle(object);
 
 	cert_chain_free(object->chain);
 
@@ -2208,6 +2252,8 @@ static nserror llcache_object_add_user(llcache_object *object,
 		object->users->prev = user;
 	object->users = user;
 
+	llcache_object_unsettle(object);
+
 	NSLOG(llcache, DEBUG, "Adding user %p to %p", user, object);
 
 	return NSERROR_OK;
@@ -3092,6 +3138,9 @@ static void llcache_fetch_callback(const fetch_msg *msg, void *p)
 
 	NSLOG(llcache, DEBUG, "Fetch event %d for %p", msg->type, object);
 
+	/* (before the rest, which may do away with it) */
+	llcache_object_unsettle(object);
+
 	switch (msg->type) {
 	case FETCH_HEADER:
 		/* Received a fetch header */
@@ -3333,6 +3382,19 @@ static bool llcache_object_in_list(const llcache_object *object,
  * \param object  Object to notify users about
  * \return NSERROR_OK on success, appropriate error otherwise
  */
+#ifdef __webos__
+/** The most data that a user is given at a time */
+#define LLCACHE_PART (32 * 1024)
+
+/** Only documents: scripts run between the parts, and those that ask for
+ * styles must not find a sheet half there */
+static bool llcache_in_parts(const llcache_handle *handle)
+{
+	const char *type = llcache_handle_get_header(handle, "Content-Type");
+
+	return type != NULL && strncasecmp(type, "text/html", 9) == 0;
+}
+#endif
 static nserror llcache_object_notify_users(llcache_object *object)
 {
 	nserror error;
@@ -3512,7 +3574,14 @@ static nserror llcache_object_notify_users(llcache_object *object)
 				handle->bytes = object->source_len = 0;
 			} else {
 				orig_handle_read = handle->bytes;
-				handle->bytes = object->source_len;
+#ifdef __webos__
+				/* a long document in parts, for the user to
+				 * be served while it is parsed */
+				if (event.data.data.len > LLCACHE_PART &&
+				    llcache_in_parts(handle))
+					event.data.data.len = LLCACHE_PART;
+#endif
+				handle->bytes += event.data.data.len;
 			}
 
 			/* Emit event */
@@ -3541,6 +3610,17 @@ static nserror llcache_object_notify_users(llcache_object *object)
 				return error;
 			}
 		}
+
+#ifdef __webos__
+		if (handle->state == LLCACHE_FETCH_DATA &&
+				object->source_len > handle->bytes) {
+			/* the next part when others had their turn */
+			user->iterator_target = false;
+			next_user = user->next;
+			llcache_users_not_caught_up();
+			continue;
+		}
+#endif
 
 		/* User: DATA, Obj: COMPLETE => User->COMPLETE */
 		if (handle->state == LLCACHE_FETCH_DATA &&
@@ -3694,14 +3774,55 @@ total_object_size(llcache_object *object)
 	return tot;
 }
 
+static void llcache_users_not_caught_up(void);
+
+#ifdef __webos__
+/** Has catching up taken so long that input should be looked at first?  The
+ * rest is done in the next pass, which finds the first ones caught up. */
+static bool llcache_catch_up_pause(uint64_t start)
+{
+	uint64_t now;
+
+	nsu_getmonotonic_ms(&now);
+	if (now - start < 40)
+		return false;
+	llcache_users_not_caught_up();
+	return true;
+}
+#endif
+
+/** do all users of an object know its state, and have all of its data? */
+static bool llcache_object_caught_up(const llcache_object *object)
+{
+	const llcache_object_user *user;
+
+	for (user = object->users; user != NULL; user = user->next) {
+		const llcache_handle *handle = user->handle;
+		if (handle->state < object->fetch.state ||
+		    (handle->state == LLCACHE_FETCH_DATA &&
+		     object->source_len > handle->bytes))
+			return false;
+	}
+	return true;
+}
+
 /**
  * Catch up the cache users with state changes from fetchers.
+ *
+ * Only the objects that may have something to tell are looked at: a page can
+ * have over a thousand in use (each style element is one), and this runs
+ * after every piece that arrives.
  *
  * \param ignored We ignore this because all our state comes from llcache.
  */
 static void llcache_catch_up_all_users(void *ignored)
 {
+	static bool running;
 	llcache_object *object;
+#ifdef __webos__
+	uint64_t start;
+	nsu_getmonotonic_ms(&start);
+#endif
 
 	/* Assume after this we'll be all caught up.  If any user of a handle
 	 * defers then we'll invalidate all_caught_up and reschedule via
@@ -3709,16 +3830,33 @@ static void llcache_catch_up_all_users(void *ignored)
 	 */
 	llcache->all_caught_up = true;
 
-	/* Catch new users up with state of objects */
-	for (object = llcache->cached_objects; object != NULL;
-			object = object->next) {
-		llcache_object_notify_users(object);
+	if (running) {
+		/* called from within a callback below */
+		llcache_users_not_caught_up();
+		return;
 	}
+	running = true;
 
-	for (object = llcache->uncached_objects; object != NULL;
-			object = object->next) {
+	/* Catch new users up with state of objects */
+	for (object = llcache->unsettled; object != NULL;
+			object = llcache->unsettled_next) {
+		/* (moved on by llcache_object_settle: callbacks may do
+		 * away with any object) */
+		llcache->unsettled_next = object->unsettled_next;
+
+		if (llcache_object_caught_up(object)) {
+			/* until something arrives, or another user */
+			llcache_object_settle(object);
+			continue;
+		}
 		llcache_object_notify_users(object);
+#ifdef __webos__
+		if (llcache_catch_up_pause(start))
+			break;
+#endif
 	}
+	llcache->unsettled_next = NULL;
+	running = false;
 }
 
 /**
@@ -4171,6 +4309,7 @@ nserror llcache_handle_abort(llcache_handle *handle)
 		}
 
 		object->fetch.state = LLCACHE_FETCH_COMPLETE;
+		llcache_object_unsettle(object);
 
 		/* Invalidate cache control data */
 		llcache_invalidate_cache_control_data(object);
@@ -4231,6 +4370,12 @@ const uint8_t *llcache_handle_get_source_data(const llcache_handle *handle,
 		size_t *size)
 {
 	*size = handle->object != NULL ? handle->object->source_len : 0;
+#ifdef __webos__
+	/* (not what the user is yet to be given: see LLCACHE_PART) */
+	if (handle->state == LLCACHE_FETCH_DATA && handle->bytes < *size)
+		*size = handle->bytes;
+#endif
+
 
 	return handle->object != NULL ? handle->object->source_data : NULL;
 }
@@ -4259,4 +4404,11 @@ bool llcache_handle_references_same_object(const llcache_handle *a,
 		const llcache_handle *b)
 {
 	return a->object == b->object;
+}
+
+/* See llcache.h for documentation */
+bool llcache_handle_is_shared(const llcache_handle *handle)
+{
+	return handle->object->users != NULL &&
+			handle->object->users->next != NULL;
 }

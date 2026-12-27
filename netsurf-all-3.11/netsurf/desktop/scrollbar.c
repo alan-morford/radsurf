@@ -688,6 +688,16 @@ int scrollbar_get_offset(struct scrollbar *s)
 /*
  * Exported interface.  Documented in scrollbar.h
  */
+int scrollbar_get_range(const struct scrollbar *s)
+{
+	return s != NULL && s->full_size > s->visible_size ?
+			s->full_size - s->visible_size : 0;
+}
+
+
+/*
+ * Exported interface.  Documented in scrollbar.h
+ */
 void scrollbar_set_extents(struct scrollbar *s, int length,
 			   int visible_size, int full_size)
 {

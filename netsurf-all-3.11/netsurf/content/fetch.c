@@ -221,25 +221,18 @@ static void fetch_dispatch_urgent(void)
 
 	RING_GETSIZE(struct fetch, queue_ring, n);
 	for (q = queue_ring, i = 0; i < n && queue_ring != NULL; i++) {
-		lwc_string *scheme;
-		bool net = true, match;
+		lwc_string *scheme = fetchers[q->fetcherd].scheme;
+		bool net = scheme == corestring_lwc_http ||
+				scheme == corestring_lwc_https;
 
 		next = q->r_next;
-		scheme = nsurl_get_component(q->url, NSURL_SCHEME);
-		if (scheme != NULL) {
-			net = (lwc_string_isequal(scheme, corestring_lwc_http,
-					&match) == lwc_error_ok && match) ||
-				(lwc_string_isequal(scheme,
-					corestring_lwc_https, &match) ==
-					lwc_error_ok && match);
-			lwc_string_unref(scheme);
-		}
 		if ((q->verifiable && !q->script) || !net)
 			fetch_dispatch_job(q);
 		q = next;
 	}
 }
 
+#ifndef __webos__
 static void dump_rings(void)
 {
 	struct fetch *q;
@@ -262,6 +255,7 @@ static void dump_rings(void)
 		} while (f != fetch_ring);
 	}
 }
+#endif
 
 /**
  * Dispatch as many jobs as we have room to dispatch.
@@ -281,7 +275,9 @@ static bool fetch_dispatch_jobs(void)
 	      "queue_ring %i, fetch_ring %i",
 	      all_queued,
 	      all_active);
-	dump_rings();
+#ifndef __webos__
+	dump_rings();	/* (walks both rings, log or no log) */
+#endif
 
 	while ((all_queued != 0) &&
 	       (all_active < nsoption_int(max_fetchers)) &&

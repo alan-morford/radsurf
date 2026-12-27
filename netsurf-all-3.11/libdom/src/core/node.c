@@ -46,6 +46,145 @@ static inline dom_exception _dom_node_attach(dom_node_internal *node,
 		dom_node_internal *next);
 static bool _dom_detach_quiet;
 uint32_t _dom_tree_gen = 1;
+
+static bool _dom_style_quiet;
+static bool _dom_style_attr_selected;
+
+/* exported functions documented in dom/core/node.h */
+uint32_t *(dom_node_style_bits)(struct dom_node *node)
+{
+	return &((dom_node_internal *) node)->style_bits;
+}
+
+void (dom_node_style_mark)(struct dom_node *node, uint32_t bit)
+{
+	dom_node_internal *n = (dom_node_internal *) node;
+	uint32_t up = bit == DOM_STYLE_INLINE ?
+			DOM_STYLE_SUB_INLINE : DOM_STYLE_SUB;
+
+	_dom_style_quiet = false;
+	n->style_bits |= bit;
+	for (n = n->parent; n != NULL && (n->style_bits & up) == 0;
+	     n = n->parent)
+		n->style_bits |= up;
+}
+
+bool dom_style_change_was_quiet(void)
+{
+	bool q = _dom_style_quiet;
+	_dom_style_quiet = false;
+	return q;
+}
+
+void dom_style_attr_is_selected(void)
+{
+	_dom_style_attr_selected = true;
+}
+
+/** the nodes on both sides of where child nodes came or went */
+static void _dom_style_neighbours(dom_node_internal *previous,
+		dom_node_internal *next)
+{
+	if (previous != NULL)
+		previous->style_bits |= DOM_STYLE_NEW_NEXT;
+	if (next != NULL)
+		next->style_bits |= DOM_STYLE_NEW_PREV;
+}
+
+/** a child was put into, or is taken out of, parent */
+void _dom_style_child_changed(dom_node_internal *parent,
+		dom_node_internal *child)
+{
+	_dom_style_quiet = false;
+	if (parent == NULL)
+		return;
+	if (child->type == DOM_ELEMENT_NODE)
+		dom_node_style_mark(parent, DOM_STYLE_CHILDREN);
+	else if (parent->style_bits & DOM_STYLE_DEP_EMPTY)
+		dom_node_style_mark(parent, DOM_STYLE_CHANGED);
+}
+
+/* exported function documented in dom/core/node.h */
+unsigned int dom_node_depth(const struct dom_node *node)
+{
+	const dom_node_internal *n = (const dom_node_internal *) node;
+	unsigned int d = 0;
+
+	while ((n = n->parent) != NULL)
+		d++;
+	return d;
+}
+
+static dom_class_change_fn _dom_class_change;
+
+/* exported function documented in dom/core/node.h */
+void dom_set_class_change_fn(dom_class_change_fn fn)
+{
+	_dom_class_change = fn;
+}
+
+/** an element's attribute is set, or removed (value NULL); same: to what it
+ * was */
+void _dom_style_attr_changed(dom_node_internal *e, dom_string *name,
+		dom_string *value, bool same)
+{
+	/* attributes only selectors can make anything of */
+	static const char *const mute[] = { "role", "tabindex", NULL };
+	/* and those that the boxes, but no styles, are made from */
+	static const char *const box[] = { "src", "srcset", "sizes", "alt",
+			"title", NULL };
+	const char *s = dom_string_data(name);
+	int i;
+
+	if (same) {
+		_dom_style_quiet = true;
+		return;
+	}
+	if (strcmp(s, "style") == 0) {
+		dom_node_style_mark(e, _dom_style_attr_selected ?
+				DOM_STYLE_CHANGED : DOM_STYLE_INLINE);
+		return;
+	}
+	_dom_style_quiet = false;
+	if (_dom_class_change != NULL && e->parent != NULL &&
+	    (e->style_bits & DOM_STYLE_CHANGED) == 0 &&
+	    strcmp(s, "class") == 0) {
+		dom_element *el = (dom_element *) e;
+		dom_node_style_mark(e, _dom_class_change((dom_node *) e,
+				el->classes, el->n_classes, value) ?
+				DOM_STYLE_CLASS : DOM_STYLE_CHANGED);
+		return;
+	}
+	if ((e->style_bits & DOM_STYLE_DEP_ATTR) == 0) {
+		if (strncmp(s, "aria-", 5) == 0) {
+			_dom_style_quiet = true;
+			return;
+		}
+		if (strncmp(s, "data-", 5) == 0) {
+			/* (lazy images: box_image() looks there) */
+			_dom_style_quiet = strncmp(s + 5, "src", 3) != 0 &&
+				strncmp(s + 5, "lazy", 4) != 0 &&
+				strncmp(s + 5, "original", 8) != 0 &&
+				strncmp(s + 5, "url", 3) != 0 &&
+				strncmp(s + 5, "hi-res", 6) != 0 &&
+				strncmp(s + 5, "default", 7) != 0;
+			return;
+		}
+		for (i = 0; mute[i] != NULL; i++) {
+			if (strcmp(s, mute[i]) == 0) {
+				_dom_style_quiet = true;
+				return;
+			}
+		}
+		for (i = 0; box[i] != NULL; i++)
+			if (strcmp(s, box[i]) == 0)
+				return;
+	} else if (strncmp(s, "aria-", 5) == 0 || strncmp(s, "data-", 5) == 0) {
+		dom_node_style_mark(e, DOM_STYLE_AGAIN);
+		return;
+	}
+	dom_node_style_mark(e, DOM_STYLE_CHANGED);
+}
 static inline void _dom_node_detach(dom_node_internal *node);
 static inline dom_exception _dom_node_attach_range(dom_node_internal *first, 
 		dom_node_internal *last,
@@ -163,6 +302,7 @@ dom_exception _dom_node_initialise(dom_node_internal *node,
 		node->value = NULL;
 
 	node->type = type;
+	node->style_bits = 0;
 
 	node->parent = NULL;
 	node->first_child = NULL;
@@ -1450,6 +1590,8 @@ dom_exception _dom_node_compare_document_position(dom_node_internal *node,
 	return DOM_NOT_SUPPORTED_ERR;
 }
 
+extern bool _dom_string_grow(dom_string *s, dom_string *more);
+
 /**
  * Retrieve the text content of a DOM node
  *
@@ -1482,10 +1624,18 @@ dom_exception _dom_node_get_text_content(dom_node_internal *node,
 		dom_node_get_text_content(n, (str == NULL) ? &str : &ret);
 		if (ret != NULL) {
 			dom_string *new_str;
-			dom_string_concat(str, ret, &new_str);
-			dom_string_unref(str);
+			/* (not all of it copied again for each node) */
+			if (!_dom_string_grow(str, ret)) {
+				if (dom_string_concat(str, ret, &new_str) !=
+						DOM_NO_ERR) {
+					dom_string_unref(ret);
+					break;
+				}
+				dom_string_unref(str);
+				str = new_str;
+			}
 			dom_string_unref(ret);
-			str = new_str;
+			ret = NULL;
 		}
 	}
 	
@@ -2132,8 +2282,13 @@ dom_exception _dom_node_attach_range(dom_node_internal *first,
 		parent->last_child = last;
 
 	/* The tree is whole before anybody is told: handlers look at it */
-	for (n = first; n != next; n = n->next)
+	_dom_style_neighbours(previous, next);
+	for (n = first; n != next; n = n->next) {
 		n->parent = parent;
+		if (n->type == DOM_ELEMENT_NODE)
+			dom_node_style_mark(n, DOM_STYLE_CHANGED);
+		_dom_style_child_changed(parent, n);
+	}
 
 	for (n = first; n != NULL && n != next && n->parent == parent; ) {
 		dom_node_internal *done = n;
@@ -2174,6 +2329,7 @@ dom_exception _dom_node_detach_range(dom_node_internal *first,
 	dom_exception err = DOM_NO_ERR;
 
 	_dom_tree_changed();
+	_dom_style_neighbours(first->previous, last->next);
 	if (first->previous != NULL)
 		first->previous->next = last->next;
 	else
@@ -2192,6 +2348,7 @@ dom_exception _dom_node_detach_range(dom_node_internal *first,
 					n->parent, DOM_MUTATION_REMOVAL, &success);
 
 		n->parent = NULL;
+		_dom_style_child_changed(parent, n);
 	}
 
 	success = true;
@@ -2224,6 +2381,7 @@ void _dom_node_replace(dom_node_internal *old,
 	dom_node_internal *n;
 
 	_dom_tree_changed();
+	_dom_style_neighbours(old->previous, old->next);
 
 	if (replacement->type == DOM_DOCUMENT_FRAGMENT_NODE) {
 		first = replacement->first_child;
@@ -2247,6 +2405,7 @@ void _dom_node_replace(dom_node_internal *old,
 		} else {
 			old->next->previous = old->previous;
 		}
+		_dom_style_child_changed(old->parent, old);
 		old->previous = old->next = old->parent = NULL;
 		return;
 	}
@@ -2267,7 +2426,11 @@ void _dom_node_replace(dom_node_internal *old,
 
 	for (n = first; n != NULL && n != last->next; n = n->next) {
 		n->parent = old->parent;
+		if (n->type == DOM_ELEMENT_NODE)
+			dom_node_style_mark(n, DOM_STYLE_CHANGED);
+		_dom_style_child_changed(n->parent, n);
 	}
+	_dom_style_child_changed(old->parent, old);
 
 	old->previous = old->next = old->parent = NULL;	_dom_tree_changed();
 }

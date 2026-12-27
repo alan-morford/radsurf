@@ -55,6 +55,9 @@ struct svgtiny_parse_state {
 	svgtiny_colour fill;
 	svgtiny_colour stroke;
 	int stroke_width;
+	bool evenodd;
+	float opacity;		/* of this and all it is in */
+	float fill_opacity, stroke_opacity;
 
 	/* gradients */
 	struct svgtiny_parse_state_gradient fill_grad;

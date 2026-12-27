@@ -1,0 +1,10 @@
+<!DOCTYPE html><style>body{margin:0;font:14px sans-serif}.g{display:grid;width:900px;margin:4px;height:30px}.g>*{background:#cde;outline:1px solid #888}
+.a{grid-template-columns:minmax(0,1fr)max(340px,calc(33.33% - 12px));column-gap:24px}
+.b{grid-template-columns:repeat(2,minmax(0,1fr))200px}
+.c{grid-template-columns:[full]1fr[mid]2fr[end]}.c>:first-child{grid-column:mid/end}
+.d{grid-template-columns:100px repeat(auto-fill,minmax(150px,1fr))}
+.e{grid-template-columns:repeat(2,[x]50px[y]minmax(0,2fr)fit-content(100px))}
+.w span{margin:6px}</style>
+<div class="g a"><i></i><i></i></div><div class="g b"><i></i><i></i><i></i></div><div class="g c"><i></i><i></i></div><div class="g d"><i></i><i></i><i></i></div><div class="g e"><i></i><i></i><i>a</i><i></i><i></i><i>bb</i></div>
+<p class=w><span style="font-weight:400">w400</span><span style="font-weight:500">w500</span><span style="font-weight:600">w600</span><span style="font-weight:700">w700</span></p>
+<script>onload=function(){setTimeout(function(){[].forEach.call(document.querySelectorAll('.g'),function(c,i){var p=c.getBoundingClientRect();console.log('GNS '+i+' '+[].map.call(c.children,function(e){var r=e.getBoundingClientRect();return [r.left-p.left,r.top-p.top,r.width,r.height].map(Math.round)}).join(' | '))})},300)}</script>

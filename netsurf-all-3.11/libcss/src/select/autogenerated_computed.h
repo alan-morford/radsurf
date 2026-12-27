@@ -139,6 +139,7 @@ struct css_computed_style_i {
  * position                         3             
  * right                            2 + 5           4
  * row_gap                          2 + 5           4
+ * scrollbar_width                  2             
  * stroke                           2               4
  * stroke_opacity                   1               4
  * table_layout                     2             
@@ -188,7 +189,7 @@ struct css_computed_style_i {
  * quotes                           1             sizeof(ptr)
  * 
  * ---                            ---             ---
- *                                627 bits        328 + 24sizeof(ptr) bytes
+ *                                629 bits        328 + 24sizeof(ptr) bytes
  *                                ===================
  *                                407 + 24sizeof(ptr) bytes
  * 
@@ -245,31 +246,31 @@ struct css_computed_style_i {
  * white_space; text_transform; position; page_break_before; page_break_after;
  * stroke
  * 
- * 15 ooovvvbbbffflllcccaaaiiigggnnnpp
+ * 15 ooovvvbbbffflllcccaaaiiigggnnnss
  * overflow_y; overflow_x; object_fit; font_family; flex_direction; clear;
- * background_repeat; align_self; align_items; align_content; pointer_events
+ * background_repeat; align_self; align_items; align_content; scrollbar_width
  * 
- * 16 ppoouullffnnaaeeiimmddccttssrrCC
- * page_break_inside; overflow_wrap; outline_color; list_style_position;
- * font_variant; font_style; float; flex_wrap; fill; empty_cells; direction;
- * content; container_type; column_span; column_rule_color; column_fill
+ * 16 ppaaoouullffnntteeiimmddccrrssCC
+ * pointer_events; page_break_inside; overflow_wrap; outline_color;
+ * list_style_position; font_variant; font_style; float; flex_wrap; fill;
+ * empty_cells; direction; content; container_type; column_span;
+ * column_rule_color
  * 
  * 17 bbbbbbbbbbbaaaaaaaaaaavvvvvvvvvw
  * border_spacing; background_position; vertical_align; widows
  * 
- * 18 ccaabboorrddeettkkggsspqhOinNlyj
- * column_count; caption_side; box_sizing; border_top_color;
+ * 18 ccooaabbrrddeellttkkggsspqhOinNS
+ * column_fill; column_count; caption_side; box_sizing; border_top_color;
  * border_right_color; border_left_color; border_collapse; border_bottom_color;
  * background_color; background_attachment; aspect_ratio; stroke_opacity;
- * quotes; orphans; order; opacity; ns_shadow; ns_gradient; ns_clip;
- * list_style_image; justify_self
+ * quotes; orphans; order; opacity; ns_shadow; ns_gradient; ns_clip
  * 
- * 19 jgridoclautfepnmCOb.............
- * justify_items; grid_template_rows; grid_template_columns;
- * grid_template_areas; grid_row_start; grid_row_end; grid_column_start;
- * grid_column_end; grid_auto_rows; grid_auto_flow; grid_auto_columns;
- * flex_shrink; flex_grow; fill_opacity; counter_reset; counter_increment;
- * container_name; color; background_image
+ * 19 ljugridocmatnfepsCOLb...........
+ * list_style_image; justify_self; justify_items; grid_template_rows;
+ * grid_template_columns; grid_template_areas; grid_row_start; grid_row_end;
+ * grid_column_start; grid_column_end; grid_auto_rows; grid_auto_flow;
+ * grid_auto_columns; flex_shrink; flex_grow; fill_opacity; counter_reset;
+ * counter_increment; container_name; color; background_image
  */
 	uint32_t bits[20];
 	

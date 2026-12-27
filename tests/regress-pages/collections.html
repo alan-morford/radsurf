@@ -1,0 +1,47 @@
+<!DOCTYPE html><title>collections</title>
+<div id=r class="a b c" data-x="1" title="t"><p id=p1>one</p><!--c--><p id=p2 class=q>two</p><span>s</span></div>
+<script>
+var r=document.getElementById('r');
+function L(n,f){var v;try{v=f()}catch(e){v='!'+e.name}console.log('COL '+n+': '+(Array.isArray(v)?v.join(','):String(v)))}
+L('same list',function(){return [r.childNodes===r.childNodes,r.attributes===r.attributes,r.classList===r.classList]});
+L('len',function(){return [r.childNodes.length,r.attributes.length,r.classList.length,r.getElementsByTagName('p').length]});
+L('index',function(){return [r.childNodes[0].id,r.childNodes['1'].nodeType,r.childNodes[9],r.childNodes[-1],r.childNodes['x']]});
+L('in',function(){return [0 in r.childNodes,3 in r.childNodes,4 in r.childNodes,'length' in r.childNodes,'item' in r.childNodes,'zz' in r.childNodes]});
+L('attr index',function(){return [r.attributes[0].name,r.attributes[1].value,r.attributes[7]]});
+L('attr named',function(){return [r.attributes.title.value,r.attributes['data-x'].value,typeof r.attributes.length,typeof r.attributes.item,r.attributes.nope]});
+L('own index',function(){return [r.childNodes.hasOwnProperty(0),r.childNodes.hasOwnProperty('0'),r.childNodes.hasOwnProperty(7),r.childNodes.hasOwnProperty('length')]});
+L('desc',function(){var d=Object.getOwnPropertyDescriptor(r.childNodes,'0');return [d.value.id,d.writable,d.enumerable,d.configurable]});
+L('keys',function(){return Object.keys(r.childNodes)});
+L('names',function(){return Object.getOwnPropertyNames(r.childNodes)});
+L('spread',function(){return [...r.childNodes].map(function(n){return n.nodeName})});
+L('from',function(){return Array.from(r.getElementsByTagName('p'),function(n){return n.id})});
+L('slice',function(){return [].slice.call(r.childNodes,1,3).map(function(n){return n.nodeName})});
+L('apply',function(){return Math.max.apply(null,[].map.call(r.childNodes,function(n){return n.nodeType}))});
+L('for of',function(){var o=[];for(var n of r.childNodes)o.push(n.nodeType);for(var a of r.attributes)o.push(a.name);for(var c of r.classList)o.push(c);return o});
+L('forEach',function(){var o=[];r.childNodes.forEach(function(n,i,l){o.push(i,l===r.childNodes)});return o});
+L('entries',function(){return Array.from(r.childNodes.entries()).map(function(e){return e[0]+e[1].nodeName})});
+L('tokens',function(){return [r.classList[0],r.classList[2],r.classList[3],r.classList.contains('b'),''+r.classList,r.classList.value]});
+L('set index',function(){r.childNodes[0]=5;return r.childNodes[0].id});
+L('set index strict',function(){'use strict';r.childNodes[0]=5;return 'no error'});
+L('expando',function(){r.childNodes.foo=7;return [r.childNodes.foo,Object.keys(r.childNodes)]});
+L('live',function(){var l=r.childNodes,g=r.getElementsByTagName('p'),n=l.length,m=g.length;r.appendChild(document.createElement('p')).id='p3';return [n,l.length,l[n].id,m,g.length,g[2].id]});
+L('live attr',function(){var a=r.attributes,n=a.length;r.setAttribute('zed','9');return [n,a.length,a.zed.value,a[a.length-1].name]});
+L('types',function(){return [Object.prototype.toString.call(r.childNodes),r.childNodes instanceof NodeList,Object.prototype.toString.call(r.attributes),r.attributes instanceof NamedNodeMap,Object.prototype.toString.call(r.classList),r.classList instanceof DOMTokenList]});
+L('proto',function(){return Object.getPrototypeOf(r.childNodes)===NodeList.prototype});
+L('inherit',function(){var o=Object.create(r.childNodes);return o[0]&&o[0].id});
+L('delete',function(){return [delete r.childNodes[99],r.childNodes[0].id]});
+L('concat',function(){return [].concat(r.childNodes).length});
+L('closest',function(){var p=document.getElementById('p2');return [p.closest('#r').id,p.closest('.q').id,p.closest('nav'),p.closest('body > div').id,p.closest('p:not(.z)').id,p.closest('script, [title="t"]').id]});
+L('closest bad',function(){return r.closest('::')});
+L('closest detached',function(){var d=document.createElement('div');d.className='k';d.appendChild(document.createElement('b'));return [d.firstChild.closest('.k')===d,d.firstChild.closest('html')]});
+L('flags',function(){return [/a/.flags,/a/gimsuy.flags,/a/dv.flags,/a/g.flags]});
+L('flags own',function(){var x=/a/;Object.defineProperty(x,'global',{value:true});return [x.flags,'aaa'.replace(x,'b')]});
+L('flags sub',function(){class R extends RegExp{get ignoreCase(){return true}}return new R('a','g').flags});
+L('flags proto',function(){var d=Object.getOwnPropertyDescriptor(RegExp.prototype,'sticky');Object.defineProperty(RegExp.prototype,'sticky',{get:function(){return true},configurable:true});var f=/a/g.flags;Object.defineProperty(RegExp.prototype,'sticky',d);return [f,/a/g.flags]});
+L('replace',function(){return ['a b  c'.replace(/\s+/g,'-'),'aXbx'.replace(/x/gi,'.'),'abc'.replace(/b/,'[$&]')]});
+</script>
+<script>
+/* events: the same wrapper while a script holds it */
+var kept,n=0;r.addEventListener('zap',function(e){n++;e.mark=(e.mark||0)+1;kept=e});document.addEventListener('zap',function(e){L('ev same',function(){return [e===kept,e.mark,e.target.id]})});
+var z=new Event('zap',{bubbles:true});r.dispatchEvent(z);r.dispatchEvent(z);L('ev after',function(){return [n,z===kept,z.mark]});
+</script>

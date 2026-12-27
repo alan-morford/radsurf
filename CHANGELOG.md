@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.5.1, 2026-12-27
+
+### Privacy Enhancements
+- Fixed: Passwords could end up in a search: typing on a page with no field selected went to the address bar, and Enter sent it to the search engine.
+- Added: Report (tap it in the drop down menu) attaches a crash log and a short report to an email. These files name the sites you visited, but no full addresses. The email also includes the address of the page you're on. You can remove any of it before sending.
+
+### New
+- Capitals and autocorrect in text fields on web pages, following your webOS text settings.
+- Screenshots (Power + Home) now work
+- The page moves up when the keyboard would cover what you type.
+- Bookmarks show each site's own icon.
+
+### Typing and scrolling
+- Letters show at once on heavy pages, stay in place, and the cursor is now black unless themed by the site.
+- X in the address bar stops a loading page fully. This helps on heavy sites and allows you to then browse and scroll smoothly.
+- Scrolling inside panels and chat windows works.
+- After you erase part of the address, Enter goes to, or searches for, what is left.
+
+### Websites
+- duck.ai, GitHub's Code menu, Steam sign-in and downloads from vimm.net work.
+- Many layout and picture fixes. Heavy pages such as The Guardian, Amazon and Allrecipes load faster.
+
+### Known issues
+- AP News and NPR can take over two minutes; NFL, eBay and Gmail are slow too. eBay sign-in fails; Box can lock up.
+- If RadSurf closes, jumps back to the Home screen, or gives you too many cards errors in webOS, please use Report in the drop down menu.
+
 ## 0.5.0 (alpha), 2026-12-24
 
 ### New

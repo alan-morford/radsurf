@@ -1,6 +1,7 @@
 # HTML content handler sources
 
 S_HTML := box_construct.c	\
+	assist.c		\
 	site_js.c		\
 	box_inspect.c		\
 	box_manipulate.c	\

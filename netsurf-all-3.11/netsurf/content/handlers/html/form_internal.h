@@ -95,6 +95,7 @@ struct form_control {
 	unsigned int maxlength;		/**< Maximum characters permitted */
 
 	bool selected;			/**< Whether control is selected */
+	unsigned int webos_state;	/**< as styled, see html_webos_control_states() */
 
 	union {
 		struct {

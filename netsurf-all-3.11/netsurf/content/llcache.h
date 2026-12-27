@@ -316,4 +316,12 @@ const char *llcache_handle_get_header(const llcache_handle *handle,
 bool llcache_handle_references_same_object(const llcache_handle *a,
 		const llcache_handle *b);
 
+/**
+ * Determine if there are other handles for the object of a handle
+ *
+ * \param handle  Handle
+ * \return True if the object has more than one handle, false otherwise
+ */
+bool llcache_handle_is_shared(const llcache_handle *handle);
+
 #endif

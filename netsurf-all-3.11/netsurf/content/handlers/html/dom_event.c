@@ -660,7 +660,9 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
 
 	exc = dom_node_get_node_type(node, &type);
 #ifdef __webos__
-	{
+	if (exc == DOM_NO_ERR && type == DOM_ATTRIBUTE_NODE) {
+		/* (the element's DOMSubtreeModified comes next) */
+	} else {
 		/* elements that are never rendered need no new layout (pages
 		 * add scripts, preloads and metadata to the head all the
 		 * time; each full rebuild costs seconds on a big page).  A
@@ -684,7 +686,7 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
 		if (unrendered)
 			htmlc->dom_generation++;
 		else
-			html_webos_document_changed(htmlc);
+			html_webos_tree_changed(htmlc);
 	}
 #endif
 	if ((exc == DOM_NO_ERR) && (type == DOM_ELEMENT_NODE)) {
@@ -727,6 +729,12 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
 		case DOM_HTML_ELEMENT_TYPE_TITLE:
 			html_process_inserted_title(htmlc, (dom_node *)node);
 			break;
+
+#ifdef __webos__
+		case DOM_HTML_ELEMENT_TYPE_IFRAME:
+			html_frame_inserted(htmlc, (struct dom_node *) node);
+			break;
+#endif
 
 		default:
 			html_shadow_template_seen(htmlc, (dom_node *)node);
@@ -784,6 +792,12 @@ dom_default_action_DOMNodeInsertedIntoDocument_cb(struct dom_event *evt,
 			switch (tag_type) {
 			case DOM_HTML_ELEMENT_TYPE_SCRIPT:
 				dom_SCRIPT_showed_up(htmlc, (dom_html_script_element *) node);
+				break;
+#ifdef __webos__
+			case DOM_HTML_ELEMENT_TYPE_IFRAME:
+				html_frame_inserted(htmlc, (struct dom_node *) node);
+				break;
+#endif
 			default:
 				break;
 			}
@@ -803,6 +817,7 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
 	dom_node_type type;
 	dom_exception exc;
 	html_content *htmlc = pw;
+	bool quiet = dom_style_change_was_quiet();
 
 	htmlc->mut_generation++;
 
@@ -870,7 +885,8 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
 			case DOM_HTML_ELEMENT_TYPE_TITLE:
 				break;
 			default:
-				html_webos_document_changed(htmlc);
+				if (!quiet)
+					html_webos_tree_changed(htmlc);
 				break;
 #else
 			default:

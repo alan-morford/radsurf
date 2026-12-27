@@ -79,6 +79,8 @@ struct gitem {
 	/* resolved lines, 0 based; -1 = auto */
 	int s[2], e[2], span[2];
 	int minc, maxc;	/* column contributions */
+	int mincc;	/* min-content contribution: what a min-content track
+			 * goes by, whatever the item's minimum */
 	int hc;		/* row contribution (outer height) */
 };
 
@@ -109,9 +111,24 @@ static char *grid_dup(struct gctx *g, lwc_string *s)
 	char *d;
 	if (s == NULL || g->nstrs >= (int) (sizeof(g->strs) / sizeof(*g->strs)))
 		return NULL;
-	d = strndup(lwc_string_data(s), lwc_string_length(s));
-	if (d != NULL)
+	/* minified style sheets have no space beside a bracket, where it
+	 * separates words all the same: "minmax(0,1fr)340px", "[a]1fr[b]" */
+	d = malloc(lwc_string_length(s) * 2 + 1);
+	if (d != NULL) {
+		const char *t = lwc_string_data(s);
+		size_t i, n = lwc_string_length(s), o = 0;
+		for (i = 0; i < n; i++) {
+			if (i > 0 && t[i] != ' ' && t[i - 1] != ' ' &&
+			    (((t[i - 1] == ')' || t[i - 1] == ']') &&
+			      t[i] != ')' && t[i] != ',') ||
+			     (t[i] == '[' && t[i - 1] != '(' &&
+			      t[i - 1] != ',')))
+				d[o++] = ' ';
+			d[o++] = t[i];
+		}
+		d[o] = '\0';
 		g->strs[g->nstrs++] = d;
+	}
 	return d;
 }
 
@@ -960,6 +977,8 @@ static void grid_size_axis(struct gctx *g, int axis, int avail,
 							it->b->style) !=
 						CSS_OVERFLOW_VISIBLE)
 					mc = 0;
+				if (axis == 0 && tt->mn.t == GS_MIN)
+					mc = it->mincc;
 				if (intrinsic(tt->mn.t))
 					base[s] = max(base[s],
 						tt->mn.t == GS_MAX ? maxc : mc);
@@ -969,7 +988,8 @@ static void grid_size_axis(struct gctx *g, int axis, int avail,
 				}
 				if (intrinsic(tt->mx.t))
 					lim[s] = max(lim[s], tt->mx.t ==
-						GS_MIN ? minc : maxc);
+						GS_MIN ? (axis == 0 ?
+						it->mincc : minc) : maxc);
 				else if (tt->mx.t == GS_FIT)
 					lim[s] = max(lim[s],
 						min(maxc, tt->mx.v));
@@ -1363,6 +1383,7 @@ static bool grid_ctx_init(struct gctx *g, struct box *grid,
 				css_computed_min_width_is_auto(b->style);
 		}
 		layout_grid_item_contribution(b, content, &it->minc, &it->maxc);
+		it->mincc = it->minc;
 		/* minimum contribution: an explicit min-width (min-width: 0)
 		 * or a scroll container has no automatic minimum, so the
 		 * item never forces auto-minimum tracks wider than that */
@@ -1371,6 +1392,7 @@ static bool grid_ctx_init(struct gctx *g, struct box *grid,
 			css_unit unit = CSS_UNIT_PX;
 			if (css_computed_width(b->style, &len, &unit) ==
 					CSS_WIDTH_AUTO &&
+			    css_computed_min_width_keyword(b->style) <= 0 &&
 			    (!css_computed_min_width_is_auto(b->style) ||
 			     css_computed_overflow_x(b->style) !=
 					CSS_OVERFLOW_VISIBLE)) {

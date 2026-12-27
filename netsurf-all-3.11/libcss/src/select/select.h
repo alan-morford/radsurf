@@ -46,6 +46,7 @@ typedef enum css_node_flags {
 	CSS_NODE_FLAGS_TAINT_ATTRIBUTE      = (1 <<  8),
 	CSS_NODE_FLAGS_TAINT_SIBLING        = (1 <<  9),
 	CSS_NODE_FLAGS_TAINT_CONTAINER      = (1 << 10),
+	CSS_NODE_FLAGS_ANIMATED             = (1 << 11),
 	CSS_NODE_FLAGS__PSEUDO_CLASSES_MASK =
 			(CSS_NODE_FLAGS_PSEUDO_CLASS_ACTIVE |
 			 CSS_NODE_FLAGS_PSEUDO_CLASS_FOCUS  |
@@ -76,6 +77,11 @@ struct css_node_data {
 	css_select_results partial;
 	css_bloom *bloom;
 	css_node_flags flags;
+	struct css_var_map *vars_base;	/* the parent's, for partial */
+	bool vars_any;			/* it doesn't depend on those */
+	uint32_t asked[4];		/* names rules wanted around it */
+	uint8_t client[2];		/* css_node_data_client() */
+	bool asked_nested;		/* and in :is() or :not() */
 	bool replay_overflow;
 	uint32_t taint_count;		/* tainting tests seen so far */
 	uint32_t replay_ctx;		/* serial of the context it is from */
@@ -115,6 +121,7 @@ typedef struct css_select_state {
 	lwc_string *id;			/* Node id, if any */
 	lwc_string **classes;		/* Node classes, if any */
 	uint32_t n_classes;		/* Number of classes */
+	struct css_hash_names names;	/* The name, id and classes as bits */
 
 	reject_item reject_cache[128];	/* Reject cache (filled from end) */
 	reject_item *next_reject;	/* Next free slot in reject cache */
@@ -130,6 +137,8 @@ typedef struct css_select_state {
 	uint16_t scope_layer;		/* rank of an inner scope, else 0 */
 	bool in_host;			/* matching what is in :host() */
 	bool no_share;			/* siblings can't have its style */
+	bool probe;			/* only find out if a rule matches */
+	bool probe_hit;
 
 	/* chains whose result depended on the node's attributes, pseudo
 	 * classes or siblings (interned into node_data->replay) */

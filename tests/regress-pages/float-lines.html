@@ -1,0 +1,9 @@
+<!DOCTYPE html><title>lines beside a float</title><style>body{margin:0;font:14px/20px Arial}.w{width:244px;background:#eee;margin:5px}.f{float:right;width:118px;height:76px;background:#99f;margin:0 0 8px 8px}</style>
+<div class=w><div class=f></div><span>A touchpad or trackpad is a type of pointing device. Its largest component is a tactile sensor: an electronic device</span></div>
+<div class=w style="display:flow-root"><div class=f></div><div><span>A touchpad or trackpad is a type of pointing device. Its largest component is a tactile sensor: an electronic device</span></div></div>
+<div class=w style="display:flow-root"><div class=f></div><div>A touchpad or trackpad is a type of pointing device. Its largest component is a <b>tactile</b> sensor: an electronic device</div></div>
+<script>onload=function(){console.log('FLL '+[].map.call(document.querySelectorAll('span,.w'),function(e){return Math.round(e.getBoundingClientRect().height)+'/'+e.getClientRects().length}))}</script>
+<div class=w><div class=t><span>A touchpad or trackpad is a type of pointing device. Its largest component is a tactile sensor: an electronic device</span></div></div>
+<div class=w style="display:flex"><div class=t><span>A touchpad or trackpad is a type of pointing device. Its largest component is a tactile sensor: an electronic device</span></div></div>
+<div class=w style="display:flex"><div class=t style="overflow:hidden"><span>A touchpad or trackpad is a type of pointing device. </span><span>Its largest component is a tactile sensor: an electronic device</span></div></div>
+<div class=w style="display:flex"><div class=t style="overflow:hidden;max-height:200px"><span>A touchpad or trackpad is a type of pointing device. </span><span>Its largest component is a tactile sensor: an electronic device</span></div></div>

@@ -8,6 +8,8 @@
 #ifndef SVGTINY_H
 #define SVGTINY_H
 
+#include <stdbool.h>
+
 typedef int svgtiny_colour;
 #define svgtiny_TRANSPARENT 0x1000000
 #ifdef __riscos__
@@ -30,6 +32,8 @@ struct svgtiny_shape {
 	svgtiny_colour fill;
 	svgtiny_colour stroke;
 	int stroke_width;
+	unsigned char fill_alpha, stroke_alpha;	/* 255: opaque */
+	bool evenodd;	/* fill-rule */
 };
 
 struct svgtiny_diagram {

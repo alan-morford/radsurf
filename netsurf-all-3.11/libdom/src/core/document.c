@@ -36,6 +36,7 @@
  */
 struct dom_doc_nl {
 	dom_nodelist *list;	/**< Nodelist */
+	dom_node_internal *root;	/**< Its root */
 
 	struct dom_doc_nl *next;	/**< Next item */
 	struct dom_doc_nl *prev;	/**< Previous item */
@@ -132,6 +133,7 @@ dom_exception _dom_document_initialise(dom_document *doc,
 	}
 
 	doc->nodelists = NULL;
+	doc->nodelists_size = doc->nodelists_used = 0;
 
 	err = _dom_node_initialise(&doc->base, doc, DOM_DOCUMENT_NODE,
 			name, NULL, NULL, NULL);
@@ -318,7 +320,9 @@ bool _dom_document_finalise(dom_document *doc)
 	 * then the document's reference count will be
 	 * non-zero as these data structures reference the document because
 	 * they are held by the client. */
+	free(doc->nodelists);
 	doc->nodelists = NULL;
+	doc->nodelists_size = doc->nodelists_used = 0;
 
 	if (doc->id_name != NULL)
 		dom_string_unref(doc->id_name);
@@ -1263,6 +1267,46 @@ dom_exception _dom_document_copy(dom_node_internal *old,
 
 /* Helper functions */
 
+/** The slot of the lists with a root */
+static inline struct dom_doc_nl **_dom_document_nl_slot(dom_document *doc,
+		const dom_node_internal *root)
+{
+	uintptr_t h = (uintptr_t) root >> 3;
+
+	h ^= h >> 7 ^ h >> 14;
+	return &doc->nodelists[h & (doc->nodelists_size - 1)];
+}
+
+/** Make room for another list */
+static bool _dom_document_nl_room(dom_document *doc)
+{
+	struct dom_doc_nl **old = doc->nodelists, **slots, *l, *next;
+	uint32_t old_size = doc->nodelists_size, i;
+	uint32_t size = old_size == 0 ? 16 : old_size * 4;
+
+	if (old_size != 0 && doc->nodelists_used < old_size * 2)
+		return true;
+	slots = calloc(size, sizeof(*slots));
+	if (slots == NULL)
+		return old_size != 0;	/* longer chains will do */
+	doc->nodelists = slots;
+	doc->nodelists_size = size;
+	for (i = 0; i < old_size; i++) {
+		for (l = old[i]; l != NULL; l = next) {
+			struct dom_doc_nl **slot =
+					_dom_document_nl_slot(doc, l->root);
+			next = l->next;
+			l->prev = NULL;
+			l->next = *slot;
+			if (*slot != NULL)
+				(*slot)->prev = l;
+			*slot = l;
+		}
+	}
+	free(old);
+	return true;
+}
+
 /**
  * Get a nodelist, creating one if necessary
  *
@@ -1284,12 +1328,14 @@ dom_exception _dom_document_get_nodelist(dom_document *doc,
 		dom_string *tagname, dom_string *namespace,
 		dom_string *localname, dom_nodelist **list)
 {
-	struct dom_doc_nl *l;
+	struct dom_doc_nl *l = NULL, **slot;
 	dom_exception err;
 
-	for (l = doc->nodelists; l; l = l->next) {
-		if (_dom_nodelist_match(l->list, type, root, tagname,
-				namespace, localname))
+	if (doc->nodelists != NULL)
+		l = *_dom_document_nl_slot(doc, root);
+	for (; l != NULL; l = l->next) {
+		if (l->root == root && _dom_nodelist_match(l->list, type,
+				root, tagname, namespace, localname))
 			break;
 	}
 
@@ -1298,6 +1344,8 @@ dom_exception _dom_document_get_nodelist(dom_document *doc,
 		dom_nodelist_ref(l->list);
 	} else {
 		/* No existing list */
+		if (!_dom_document_nl_room(doc))
+			return DOM_NO_MEM_ERR;
 
 		/* Create active list entry */
 		l = malloc(sizeof(struct dom_doc_nl));
@@ -1313,11 +1361,14 @@ dom_exception _dom_document_get_nodelist(dom_document *doc,
 		}
 
 		/* Add to document's list of active nodelists */
+		l->root = root;
+		slot = _dom_document_nl_slot(doc, root);
 		l->prev = NULL;
-		l->next = doc->nodelists;
-		if (doc->nodelists)
-			doc->nodelists->prev = l;
-		doc->nodelists = l;
+		l->next = *slot;
+		if (*slot != NULL)
+			(*slot)->prev = l;
+		*slot = l;
+		doc->nodelists_used++;
 	}
 
 	/* Note: the document does not claim a reference on the nodelist
@@ -1340,9 +1391,13 @@ dom_exception _dom_document_get_nodelist(dom_document *doc,
 void _dom_document_remove_nodelist(dom_document *doc,
 		dom_nodelist *list)
 {
-	struct dom_doc_nl *l;
+	struct dom_doc_nl *l = NULL, **slot = NULL;
 
-	for (l = doc->nodelists; l; l = l->next) {
+	if (doc->nodelists != NULL) {
+		slot = _dom_document_nl_slot(doc, _dom_nodelist_root(list));
+		l = *slot;
+	}
+	for (; l != NULL; l = l->next) {
 		if (l->list == list)
 			break;
 	}
@@ -1356,13 +1411,14 @@ void _dom_document_remove_nodelist(dom_document *doc,
 	if (l->prev != NULL)
 		l->prev->next = l->next;
 	else
-		doc->nodelists = l->next;
+		*slot = l->next;
 
 	if (l->next != NULL)
 		l->next->prev = l->prev;
 
 	/* And free item */
 	free(l);
+	doc->nodelists_used--;
 }
 
 /**

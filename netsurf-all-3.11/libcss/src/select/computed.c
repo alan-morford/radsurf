@@ -1444,6 +1444,11 @@ uint8_t css_computed_word_break(const css_computed_style *style)
 	return get_word_break(style);
 }
 
+uint8_t css_computed_scrollbar_width(const css_computed_style *style)
+{
+	return get_scrollbar_width(style);
+}
+
 uint8_t css_computed_pointer_events(const css_computed_style *style)
 {
 	return get_pointer_events(style);

@@ -45,6 +45,17 @@ void html_css_fini(void);
  */
 nserror html_css_new_selection_context(struct html_content *c, css_select_ctx **select_ctx);
 
+/**
+ * Note the stylesheets and the screen that styles are about to be selected
+ * for, and see what became of those of the last time.
+ *
+ * \param added    updated to the sheets that are new
+ * \param n_added  room in added, updated to their number
+ * \return false if styles selected before can't be of any use
+ */
+bool html_css_restyle_check(struct html_content *c, css_stylesheet **added,
+		unsigned int *n_added);
+
 /** For a shadow tree: the browser's and the user's stylesheets */
 void html_css_base_sheets(struct html_content *c, css_stylesheet ***sheets,
 		unsigned int *n);
@@ -126,6 +137,9 @@ bool html_css_update_style(struct html_content *htmlc, dom_node *node);
 css_select_ctx *html_css_sync_select_ctx(struct html_content *c,
 		css_stylesheet ***temps, unsigned int *ntemps);
 void html_css_sync_select_ctx_free(struct html_content *c);
+
+/** Free the big sheet kept for that; not while its context is */
+void html_css_sync_big_free(struct html_content *c);
 void html_css_sync_select_ctx_done(struct html_content *c,
 		css_select_ctx *ctx, css_stylesheet **temps,
 		unsigned int ntemps);

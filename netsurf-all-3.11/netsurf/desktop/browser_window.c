@@ -4316,12 +4316,36 @@ void browser_window_stop(struct browser_window *bw)
 			browser_window_stop(bw->iframes[index]);
 	}
 
+	browser_window_stop_throbber(bw);
+
+	/* (once it is not throbbing: that shows the address of the page that
+	 * was on its way, over the one that stays) */
 	if (bw->current_content != NULL) {
 		browser_window_refresh_url_bar(bw);
 	}
-
-	browser_window_stop_throbber(bw);
 }
+
+#ifdef __webos__
+/**
+ * The user stopped the page in a window: it and its frames hold everything
+ * they would do by themselves (html_webos_pause()); or they go on
+ */
+void html_webos_pause(struct content *c, bool pause);
+void browser_window_webos_pause(struct browser_window *bw, bool pause)
+{
+	int i;
+
+	if (bw->current_content != NULL &&
+	    content_get_type(bw->current_content) == CONTENT_HTML)
+		html_webos_pause(hlcache_handle_get_content(
+				bw->current_content), pause);
+	for (i = 0; bw->children != NULL && i < bw->rows * bw->cols; i++)
+		browser_window_webos_pause(&bw->children[i], pause);
+	for (i = 0; bw->iframes != NULL && i < bw->iframe_count; i++)
+		if (bw->iframes[i] != NULL)
+			browser_window_webos_pause(bw->iframes[i], pause);
+}
+#endif
 
 
 /* Exported interface, documented in netsurf/browser_window.h */
@@ -4796,8 +4820,17 @@ int browser_window_webos_touch(struct browser_window *bw, int phase,
 						&w, &h) == NSERROR_OK &&
 				    browser_window_get_extents(bw, true, &cw,
 						&ch) == NSERROR_OK &&
-				    cw <= w && ch <= h)
-					r = 1;
+				    cw <= w && ch <= h) {
+					/* (unless a part of the page does) */
+					extern bool html_webos_scroll_probe;
+					html_webos_scroll_probe = true;
+					if (!browser_window_scroll_at_point(bw,
+							fx, fy,
+							abs(x - fx) > abs(y - fy),
+							abs(x - fx) <= abs(y - fy)))
+						r = 1;
+					html_webos_scroll_probe = false;
+				}
 			}
 		}
 		return r;
@@ -5172,8 +5205,9 @@ nserror browser_window_show_certificates(struct browser_window *bw)
 
 #ifdef __webos__
 /* DEBUG: the window tree's contents and their load state */
-/* show text typed while a script runs in the focused control; keys NULL:
- * they are about to be handled */
+/* show the text typed that the focused control does not have yet (a script
+ * runs, or the page is slow with each key) after what it has; keys NULL or
+ * nothing waiting: no more of it.  Returns whether some is shown */
 bool browser_window_webos_type_ahead(struct browser_window *bw,
 		const char *keys, int len);
 bool browser_window_webos_type_ahead(struct browser_window *bw,
@@ -5181,21 +5215,23 @@ bool browser_window_webos_type_ahead(struct browser_window *bw,
 {
 	extern bool html_webos_type_ahead(struct content *, const char *, int);
 	extern void html_webos_caret_restore(struct content *);
-	extern void textarea_preview_clear(void);
+	extern bool textarea_preview_clear(void);
 	struct hlcache_handle *h;
 
 	if (bw->focus != NULL)
 		bw = bw->focus;
 	h = bw->current_content;
-	if (keys == NULL)
+	if (h == NULL || content_get_type(h) != CONTENT_HTML) {
 		textarea_preview_clear();
-	if (h == NULL || content_get_type(h) != CONTENT_HTML)
 		return false;
-	if (keys == NULL) {
-		html_webos_caret_restore(hlcache_handle_get_content(h));
-		return true;
 	}
-	return html_webos_type_ahead(hlcache_handle_get_content(h), keys, len);
+	if (keys != NULL && html_webos_type_ahead(
+			hlcache_handle_get_content(h), keys, len))
+		return true;
+	/* all is in: the text itself shows again */
+	if (textarea_preview_clear())
+		html_webos_caret_restore(hlcache_handle_get_content(h));
+	return false;
 }
 
 void html_webos_debug_content(FILE *f, struct content *cc);

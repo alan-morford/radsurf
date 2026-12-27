@@ -278,7 +278,7 @@ framebuffer_plot_polygon(const struct redraw_context *ctx,
  * Paths are flattened to line segments and scan converted with 4x4
  * supersampling into an 8-bit coverage mask, which is then blended in
  * the fill colour by the alpha-glyph blitter (that also clips).  All
- * sub-paths fill together under the non-zero rule, so holes work.
+ * sub-paths fill together under the non-zero or even-odd rule.
  */
 
 struct fbpath_edge {
@@ -344,7 +344,7 @@ static int fbpath_edge_cmp(const void *a, const void *b)
 /* scan convert the edges and blend them in colour c: edges sorted by top,
  * an active list of those crossing the sub-scanline, crossings kept in
  * order by insertion sort (few per line) */
-static bool fbpath_fill(struct fbpath *pa, colour c)
+static bool fbpath_fill(struct fbpath *pa, colour c, bool evenodd)
 {
 	nsfb_bbox_t clip, loc;
 	int x0, y0, x1, y1, w, h, y, k;
@@ -434,7 +434,7 @@ static bool fbpath_fill(struct fbpath *pa, colour c)
 			for (i = 0; i + 1 < nx; i++) {
 				int sa, sb, s;
 				wind += xs[i].dir;
-				if (wind == 0)
+				if (evenodd ? (i & 1) != 0 : wind == 0)
 					continue;
 				/* subsamples at x + (j + 0.5) / 4 inside */
 				sa = (int) ceilf((xs[i].x - x0) * 4 - 0.5f);
@@ -633,7 +633,8 @@ done:
 			a = b;
 		}
 		if (res == NSERROR_OK && !fbpath_fill(&pa,
-			ctx->mask ? ctx->mask_colour : pstyle->fill_colour))
+			ctx->mask ? ctx->mask_colour : pstyle->fill_colour,
+			pstyle->fill_evenodd))
 			res = NSERROR_NOMEM;
 	}
 
@@ -657,7 +658,7 @@ done:
 			a = b;
 		}
 		if (!fbpath_fill(&pa, ctx->mask ? ctx->mask_colour :
-				pstyle->stroke_colour))
+				pstyle->stroke_colour, false))
 			res = NSERROR_NOMEM;
 	}
 

@@ -657,6 +657,18 @@ svgtiny_code svgtiny_parse(struct svgtiny_diagram *diagram,
 	float x, y, width, height;
 	svgtiny_code code;
 
+	/* parsed again for another size: not on top of what it had */
+	if (diagram != NULL) {
+		unsigned int k;
+		for (k = 0; k != diagram->shape_count; k++) {
+			free(diagram->shape[k].path);
+			free(diagram->shape[k].text);
+		}
+		free(diagram->shape);
+		diagram->shape = NULL;
+		diagram->shape_count = 0;
+	}
+
 	assert(diagram);
 	assert(buffer);
 	assert(url);
@@ -759,6 +771,8 @@ svgtiny_code svgtiny_parse(struct svgtiny_diagram *diagram,
 	state.fill = 0x000000;
 	state.stroke = svgtiny_TRANSPARENT;
 	state.stroke_width = 1;
+	state.evenodd = false;
+	state.opacity = state.fill_opacity = state.stroke_opacity = 1;
 
 	/* parse tree */
 	code = svgtiny_parse_svg(svg, state);
@@ -2088,6 +2102,39 @@ float svgtiny_parse_length(dom_string *s, int viewport_size,
 	return ret;
 }
 
+/** An opacity: a number or percentage; anything else leaves it as it is */
+static void svgtiny_parse_opacity(const char *s, float *o, bool within)
+{
+	char *end;
+	float v = strtof(s, &end);
+
+	if (end == s || !(v == v))
+		return;
+	if (*end == '%')
+		v /= 100;
+	v = v < 0 ? 0 : v > 1 ? 1 : v;
+	*o = within ? *o * v : v;
+}
+
+/** The value of a property in a style attribute, NULL if it is not there */
+static const char *svgtiny_style_value(const char *style, const char *name)
+{
+	const char *s = style;
+	size_t len = strlen(name);
+
+	while ((s = strstr(s, name)) != NULL) {
+		if ((s == style || s[-1] == ';' || s[-1] == ' ') &&
+		    s[len] == ':') {
+			s += len + 1;
+			while (*s == ' ')
+				s++;
+			return s;
+		}
+		s += len;
+	}
+	return NULL;
+}
+
 /**
  * Parse paint attributes, if present.
  */
@@ -2117,12 +2164,55 @@ void svgtiny_parse_paint_attributes(dom_element *node,
 		dom_string_unref(attr);
 	}
 
+	exc = dom_element_get_attribute(node, state->interned_fill_rule, &attr);
+	if (exc == DOM_NO_ERR && attr != NULL) {
+		if (strncmp(dom_string_data(attr), "inherit", 7) != 0)
+			state->evenodd = strncmp(dom_string_data(attr),
+					"evenodd", 7) == 0;
+		dom_string_unref(attr);
+	}
+	exc = dom_element_get_attribute(node, state->interned_fill_opacity,
+			&attr);
+	if (exc == DOM_NO_ERR && attr != NULL) {
+		svgtiny_parse_opacity(dom_string_data(attr),
+				&state->fill_opacity, false);
+		dom_string_unref(attr);
+	}
+	exc = dom_element_get_attribute(node, state->interned_stroke_opacity,
+			&attr);
+	if (exc == DOM_NO_ERR && attr != NULL) {
+		svgtiny_parse_opacity(dom_string_data(attr),
+				&state->stroke_opacity, false);
+		dom_string_unref(attr);
+	}
+
 	exc = dom_element_get_attribute(node, state->interned_style, &attr);
+	if (exc != DOM_NO_ERR)
+		attr = NULL;
+	if (attr == NULL ||
+	    svgtiny_style_value(dom_string_data(attr), "opacity") == NULL) {
+		/* (the style has precedence, and this one accumulates) */
+		dom_string *o = NULL;
+		if (dom_element_get_attribute(node, state->interned_opacity,
+				&o) == DOM_NO_ERR && o != NULL) {
+			svgtiny_parse_opacity(dom_string_data(o),
+					&state->opacity, true);
+			dom_string_unref(o);
+		}
+	}
 	if (exc == DOM_NO_ERR && attr != NULL) {
 		char *style = strndup(dom_string_data(attr),
 				      dom_string_byte_length(attr));
 		const char *s;
 		char *value;
+		if ((s = svgtiny_style_value(style, "opacity")))
+			svgtiny_parse_opacity(s, &state->opacity, true);
+		if ((s = svgtiny_style_value(style, "fill-opacity")))
+			svgtiny_parse_opacity(s, &state->fill_opacity, false);
+		if ((s = svgtiny_style_value(style, "stroke-opacity")))
+			svgtiny_parse_opacity(s, &state->stroke_opacity, false);
+		if ((s = svgtiny_style_value(style, "fill-rule")))
+			state->evenodd = strncmp(s, "evenodd", 7) == 0;
 		if ((s = strstr(style, "fill:"))) {
 			s += 5;
 			while (*s == ' ')
@@ -2418,6 +2508,12 @@ struct svgtiny_shape *svgtiny_add_shape(struct svgtiny_parse_state *state)
 			(state->ctm.a + state->ctm.d) / 2.0);
 	if (0 < state->stroke_width && shape->stroke_width == 0)
 		shape->stroke_width = 1;
+	shape->evenodd = state->evenodd;
+	/* (what overlaps inside a group with opacity shows through) */
+	shape->fill_alpha = lroundf(255 * state->opacity *
+			state->fill_opacity);
+	shape->stroke_alpha = lroundf(255 * state->opacity *
+			state->stroke_opacity);
 
 	return shape;
 }

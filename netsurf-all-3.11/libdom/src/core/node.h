@@ -60,6 +60,7 @@ struct dom_node_internal {
 		 			 * namespace exists) */
 	dom_string *value;		/**< Node value */
 	dom_node_type type;		/**< Node type */
+	uint32_t style_bits;		/**< enum dom_style_bits */
 	dom_node_internal *parent;	/**< Parent node */
 	dom_node_internal *first_child;	/**< First child node */
 	dom_node_internal *last_child;	/**< Last child node */
@@ -313,5 +314,11 @@ static inline void _dom_tree_changed(void)
 	if (++_dom_tree_gen == 0)
 		_dom_tree_gen = 1;
 }
+
+/* what a change means for styles, see enum dom_style_bits */
+void _dom_style_child_changed(dom_node_internal *parent,
+		dom_node_internal *child);
+void _dom_style_attr_changed(dom_node_internal *e, dom_string *name,
+		dom_string *value, bool same);
 
 #endif

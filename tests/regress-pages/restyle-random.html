@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<!-- Random small changes under one stylesheet that depends on siblings, places, :has(), attributes, states and containers.  For a build with NS_RESTYLE_CHECK (html.c), which compares every partial restyle with a full one. Ends with "RSR done". -->
+<title>restyle-random</title><style>
+.c0{color:#111}.c1 .c2{color:red}.c1>.c3{margin:2px}.c1+.c2{padding:3px}.c2~.c4{color:blue}.c1+.c2 .c3{border:1px solid}
+.c3 ~ .c5 span{font-weight:bold}li:nth-child(2n+1){background:#eee}p:last-child{margin-top:7px}div:first-child>span{color:green}
+span:only-child{letter-spacing:1px}p:nth-last-of-type(2){color:teal}div:empty{height:9px}.c4:has(.c5){background:pink}
+.c6:has(> .c1) .c0{color:navy}.c2:has(+ .c3){outline:1px solid}.c3:has(~ .c6) span{text-indent:3px}.c5:not(:has(p)){opacity:.5}
+[data-a]{color:orange}[data-a="2"] span{color:brown}[data-a="3"]+div{padding:1px}[style*="width"] li{color:gray}
+input:checked+div{color:lime}input:checked~p{color:olive}.c7:hover{color:red}.c7{display:flex}.c7>*{flex:1}
+.c0 .c7:is(.c1,.c2) span{font-style:italic}div:not([data-a]) .c6{padding-left:4px}.c4::before{content:attr(data-b) "x"}
+.q{container-type:inline-size}@container (min-width:300px){.c1{font-size:19px}.c2 span{font-size:21px}}
+#root:has(li .c2) .c1{word-spacing:2px}.c1.c3{animation:k3 1s forwards}.v{--k:3px}.v .c5{margin-left:var(--k)}.c6:nth-child(3){--k:8px}
+:is(.c3,.c6 .c2) b{color:#808}:not(.c2)>.c4{text-decoration:underline}p:not(.c1 .c5 p){right:4px}.c5:is(.c0 *){left:5px}
+:not(.c7) :not(.c3) li{top:6px}.q.c2{container-name:n}@container n (min-width:10px){.c4{bottom:7px}}
+</style><style id=st></style>
+<div id=root></div><script>
+var seed=+(location.hash.slice(1)||11),ops=0,errs=0;function R(n){seed=(seed*1103515245+12345)&0x7fffffff;return (seed>>8)%n}
+var sheets=0,root=document.getElementById('root'),tags=['div','div','div','span','p','ul','li','input','b'];
+function all(){return root.getElementsByTagName('*')}function any(){var a=all();return a.length?a[R(a.length)]:root}
+function mk(){var n=document.createElement(tags[R(tags.length)]);n.className='c'+R(8)+(R(6)?'':' q')+(R(7)?'':' v');if(n.tagName=='INPUT')n.type='checkbox';else if(R(3))n.textContent='t'+ops;return n}
+function op(){var e=any(),x=any(),n;switch(R(17)){
+case 0:case 1:e.appendChild(mk());break;
+case 2:if(e!==root)e.parentNode.insertBefore(mk(),e);break;
+case 3:if(e!==root)e.parentNode.removeChild(e);break;
+case 4:if(!x.contains(e)&&!e.contains(x))x.insertBefore(e,x.firstChild);break;
+case 5:e.className='c'+R(8)+' c'+R(8);break;
+case 6:e.classList.toggle('c'+R(8));break;
+case 7:e.style.width=R(500)+'px';break;
+case 8:e.style.color='rgb('+R(255)+',9,9)';break;
+case 9:e.setAttribute('data-a',R(4));break;
+case 10:e.removeAttribute('data-a');break;
+case 11:e.setAttribute('data-b',R(4));break;
+case 12:n=root.getElementsByTagName('input');if(n.length)n[R(n.length)].checked=!!R(2);break;
+case 13:if(e.firstChild&&e.firstChild.nodeType==3)e.firstChild.data=R(2)?'':'z'+ops;else if(!e.firstChild)e.textContent='q';break;
+case 15:e.classList.toggle('q');break;
+case 16:e.classList.toggle('v');break;
+case 14:if(R(8)||sheets>7)break;n=document.createElement('style');n.textContent='.c'+R(8)+' .c'+R(8)+'{border-left:'+ ++sheets+'px solid}.c'+R(8)+'+div{text-indent:2px}@keyframes k'+sheets+'{to{color:red}}li:has(.c'+R(8)+'){padding-top:'+sheets+'px}';if(location.search=='?l'){if(R(2))n.textContent='@import url("data:text/css,.c'+R(8)+'%7Bright:'+sheets+'px%7D.c'+R(8)+'%20b%7Btop:9px%7D");'+n.textContent;if(R(2))n.textContent+=(R(2)?':root':'.c'+R(8))+'{--k:'+sheets+'px}.c'+R(8)+' span{left:var(--k)}.c'+R(8)+'::after{content:"a";margin-left:var(--k)}';n.textContent+='.c'+R(8)+'{color:revert;margin:revert}@layer '+(sheets%2?'z,y':'y,z')+'{.c'+R(8)+'{color:#'+sheets+'0f}}@layer z{.c1,.c4{color:#0'+sheets+'0}}';if(R(3)==0){document.head.insertBefore(n,st);break}}document.head.appendChild(n);break}}
+if(location.search=='?k'){var k=document.createElement('style');k.textContent='[class*="c7"] p{color:#123}[class~="c1"]+*{color:#321}';document.head.appendChild(k)}
+var i;for(i=0;i<120;i++)any().appendChild(mk());
+var h=setInterval(function(){for(var i=0;i<3;i++){ops++;try{op()}catch(z){errs++;if(errs<4)console.log('RSR err '+z)}}
+if(all().length>260)root.lastChild.remove();while(all().length<60)root.appendChild(mk());
+if(ops>=900){clearInterval(h);console.log('RSR done ops '+ops+' errs '+errs)}},100);
+</script>

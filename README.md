@@ -2,7 +2,7 @@
 
 A fast, light web browser for the **HP TouchPad** (webOS 3.0.5 and webOS Community Edition 3.x), built on the [NetSurf](https://www.netsurf-browser.org/) 3.11 engine with a modern JavaScript engine ([QuickJS-ng](https://github.com/quickjs-ng/quickjs)).
 
-**Status: 0.5.0 alpha.** See [CHANGELOG.md](CHANGELOG.md) for what's new. It is usable for everyday browsing and stable in testing, but expect rough edges on some sites. Please report pages that break: use **Report** in the app menu, or open an issue here.
+**Current version: 0.5.1.** See [CHANGELOG.md](CHANGELOG.md) for what's new. It is usable for everyday browsing and stable in testing, but expect rough edges on some sites. Please report pages that break: use **Report** in the app menu, or open an issue here.
 
 ## Why
 
@@ -54,27 +54,30 @@ Taken on an HP TouchPad.
 - Several cards at once, each with its own page.
 - Upload photos and other files to websites, chosen with the webOS file picker.
 - The webOS on-screen keyboard, or a Bluetooth keyboard, for the address bar and web forms. With a Bluetooth keyboard, just start typing to go to the address bar.
+- Capitals and autocorrect (English) in web page text fields, following your webOS text settings.
+- The page moves up when the on-screen keyboard would cover what you type.
+- System screenshots (Power + Home) include the page.
 
 ### Toolbar and menus
 - **Back, forward and Home.**
-- **Address bar:** type an address or search words, a lock on HTTPS pages, and a loading line that always completes. Sites you have visited complete as you type and show in a list below ("wi" finds Wikipedia). Tap once to select the address, again for arrows and **Cut / Copy / Paste**, again to place the cursor; the keyboard's cursor tool moves the cursor.
-- **Reload and Stop.**
+- **Address bar:** type an address or search words, a lock on HTTPS pages, and a loading line that always completes. Sites from your history and bookmarks complete as you type and show in a list below ("wi" finds Wikipedia); erase the completed part and Enter takes just what is left. Tap once to select the address, again for arrows and **Cut / Copy / Paste**, again to place the cursor; the keyboard's cursor tool moves the cursor.
+- **Reload and Stop.** Stop (X) also pauses the page's scripts, so a heavy page scrolls smoothly; tapping a button, menu or text field in the page starts them again.
 - **Share:** Add Bookmark, Share Link by email, Add to Launcher (a home-screen icon for the page).
 - **New Card.**
-- **Bookmarks / History / Downloads** panel, sliding in from the right.
+- **Bookmarks / History / Downloads** panel, sliding in from the right. Bookmarks show each site's own icon.
 - **App menu:**
   - **Reader View:** the article text alone, easy to read.
   - **Find in Page:** marks every match, with next and previous.
   - **New Private Card:** keeps no history, cookies, site data or passwords; its toolbar is purple.
   - **Disable JavaScript on This Site** and **Allow Ads on This Site:** per-site switches.
   - **Preferences.**
-  - **Report:** emails the address of a page that does not work well.
+  - **Report:** emails the address of a page that does not work well, with a crash log and a short report attached.
   - **Help.**
-- **Home page** (the Home button): a page you choose in Preferences, or the start page with your 15 most recent sites, shown with their icons; bookmarked ones are marked. Tap and hold a tile to bookmark it.
+- **Home page** (the Home button): a page you choose in Preferences, or the start page with your 15 most visited sites, shown with their icons; bookmarked ones are marked. Tap and hold a tile to bookmark it.
 - **Update check:** tells you when a newer RadSurf is released and installs it through Preware.
 
 ### Preferences
-- Home page: your recent sites, or a page you choose.
+- Home page: your most visited sites, or a page you choose.
 - Default search engine: Google, Bing, DuckDuckGo, Wikipedia or Yahoo.
 - Turn JavaScript on or off, and turn image loading on or off.
 - Block advertisements.
@@ -106,7 +109,7 @@ Taken on an HP TouchPad.
 - Cascade layers (`@layer`), `@supports`, nested `@media`, and range media queries (`width >= 50rem`).
 - Modern selectors: `:is()`, `:where()`, `:not()` lists and `:scope`.
 - `display: contents`, logical properties (`margin-inline`, `inset-block`...), `aspect-ratio`, `object-fit`.
-- Rounded corners, linear gradients, `background-size`, CSS masks, `translate` transforms.
+- Rounded corners, linear gradients, `background-size`, CSS masks, and `translate`, `rotate` and `scale` transforms.
 - `#rgba` colours.
 - Icon web fonts (WOFF and WOFF2), so site icons show; text uses the TouchPad's own fonts.
 
@@ -125,10 +128,10 @@ Taken on an HP TouchPad.
 
 ## Install
 
-1. Download `com.radsurf.browser_0.5.0_all.ipk` from [Releases](https://github.com/alan-morford/radsurf/releases).
+1. Download `com.radsurf.browser_0.5.1_all.ipk` from [Releases](https://github.com/alan-morford/radsurf/releases).
 2. Install it with Preware, WebOS Quick Install, or from a shell on the device:
 
-       luna-send -n 1 palm://com.palm.appinstaller/installNoVerify '{"subscribe":true,"target":"/media/internal/com.radsurf.browser_0.5.0_all.ipk"}'
+       luna-send -n 1 palm://com.palm.appinstaller/installNoVerify '{"subscribe":true,"target":"/media/internal/com.radsurf.browser_0.5.1_all.ipk"}'
 
 RadSurf installs as its own app. It does not replace the stock browser or earlier NetSurf test builds.
 
@@ -142,24 +145,24 @@ RadSurf installs as its own app. It does not replace the stock browser or earlie
   - **New Private Card** opens a card that leaves nothing behind on the TouchPad except files you download.
   - **Disable JavaScript on This Site** turns scripts off for just that site.
   - **Preferences**: home page, search engine, JavaScript, images, ad blocking, Do Not Track, mobile sites, text size, and clearing history, cookies and cache.
-  - **Report** emails the address of a page that does not work well.
+  - **Report** emails the address of a page that does not work well, with a crash log and a short report attached.
   - **Help**.
 - **Files:** settings and history live in `/media/internal/.netsurf/`; cookies and sites' stored data in the app's `private` folder. Downloads go to `/media/internal/downloads`.
 
 ## Please report issues
 
-This is an alpha, and reports from real use are the best way to improve it. If a page looks wrong, loads slowly, won't work or crashes RadSurf:
+Reports from real use are the best way to improve RadSurf. If a page looks wrong, loads slowly, won't work or crashes RadSurf:
 
 1. While the page is open, tap **RadSurf** at the top left of the screen to open the app menu.
 2. Choose **Report** from the drop-down.
-3. An email opens with the page address and RadSurf version already filled in. Add a line on what went wrong, then send it.
+3. An email opens with the page address and RadSurf version already filled in, and a crash log and a short report attached. Add a line on what went wrong, then send it.
 
-The report includes the page address, so check that it holds nothing private before you send it.
+The email includes the page address, and the attached files name the sites you visited (names only, no full addresses). Check that nothing in it is private before you send it; you can remove the attachments.
 
-## Known limitations (alpha)
+## Known limitations
 
 - Very script-heavy sites (large React/Next.js apps) can keep the CPU busy for many seconds after the page appears. Scrolling stays responsive during that time, but new content fills in slowly.
-- AP News and NPR can take over a minute or never finish loading, eBay sign-in fails, and Box can lock up.
+- AP News and NPR can take over two minutes to load, NFL, eBay and Gmail are slow, eBay sign-in fails, and Box can lock up.
 - No audio or video playback, and no Flash.
 - Not yet supported in CSS: radial and conic gradients, `text-shadow`, and 3D transforms. Page text uses the TouchPad's own fonts, not the site's.
 - Some layouts are still off: for example, column content on nytimes.com.

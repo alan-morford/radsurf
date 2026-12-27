@@ -796,3 +796,37 @@ css_error css__parse_pointer_events(css_language *c,
 		*ctx = orig;
 	return error;
 }
+
+/* scrollbar-width: auto | thin | none */
+css_error css__parse_scrollbar_width(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result)
+{
+	static const opcode_t props[1] = { CSS_PROP_SCROLLBAR_WIDTH };
+	int32_t orig = *ctx;
+	const css_token *token;
+	uint16_t value = CSS_SCROLLBAR_WIDTH_INHERIT;
+	css_error error;
+
+	if (grid_flag(c, vector, ctx, result, props, 1, &error))
+		return error;
+	token = parserutils_vector_iterate(vector, ctx);
+	if (token != NULL && token->type == CSS_TOKEN_IDENT &&
+	    lwc_string_length(token->idata) == 4) {
+		const char *s = lwc_string_data(token->idata);
+		if (strncasecmp(s, "none", 4) == 0)
+			value = CSS_SCROLLBAR_WIDTH_NONE;
+		else if (strncasecmp(s, "auto", 4) == 0 ||
+			 strncasecmp(s, "thin", 4) == 0)
+			value = CSS_SCROLLBAR_WIDTH_AUTO;
+	}
+	if (value == CSS_SCROLLBAR_WIDTH_INHERIT) {
+		*ctx = orig;
+		return CSS_INVALID;
+	}
+	error = css__stylesheet_style_appendOPV(result,
+			CSS_PROP_SCROLLBAR_WIDTH, 0, value);
+	if (error != CSS_OK)
+		*ctx = orig;
+	return error;
+}

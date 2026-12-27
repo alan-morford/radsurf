@@ -20,6 +20,11 @@ wasm3 (deps/wasm3/), modified: WebAssembly interpreter
   Copyright Steven Massey, Volodymyr Shymanskyy and the wasm3 authors.
   MIT licence; see deps/wasm3/LICENSE.
 
+English spelling dictionary (webos/hybrid/res/spell/)
+  Built from SCOWL, copyright Kevin Atkinson and others; see
+  webos/hybrid/res/spell/LICENSE.txt. The spelling library itself is the
+  tablet's own (libhunspell) and is not included.
+
 The release package also statically links these unmodified libraries,
 built from their upstream release sources (see scripts/fetch-deps.sh):
   zlib 1.3.1 (zlib licence), libpng 1.6.44 (libpng licence),

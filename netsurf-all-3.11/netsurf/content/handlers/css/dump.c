@@ -17,6 +17,7 @@
  */
 
 #include <stdio.h>
+#include <string.h>
 #include <libcss/libcss.h>
 
 #include "netsurf/inttypes.h"
@@ -1476,7 +1477,7 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		fprintf(stream, "overflow-x: scroll ");
 		break;
 	case CSS_OVERFLOW_AUTO:
-		fprintf(stream, "overflow-x auto ");
+		fprintf(stream, "overflow-x: auto ");
 		break;
 	default:
 		break;
@@ -1928,26 +1929,40 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		fprintf(stream, " ");
 	}
 
-	/* box-shadow (the first outer one), clip-path */
+	/* box-shadow (the outer ones), clip-path */
 	{
 		lwc_string *t = NULL;
 		float sv[4];
 		unsigned int sc;
 		int cv[4], cu[4], i;
 		css_computed_ns_shadow(style, &t);
-		if (t != NULL && sscanf(lwc_string_data(t), "%f %f %f %f %x",
-				&sv[0], &sv[1], &sv[2], &sv[3], &sc) == 5) {
-			fprintf(stream, "box-shadow: ");
-			if ((sc >> 24) == 0xff)
-				fprintf(stream, "rgb(%u, %u, %u)",
-					(sc >> 16) & 0xff, (sc >> 8) & 0xff,
-					sc & 0xff);
-			else
-				fprintf(stream, "rgba(%u, %u, %u, %.3g)",
-					(sc >> 16) & 0xff, (sc >> 8) & 0xff,
-					sc & 0xff, (sc >> 24) / 255.0);
-			fprintf(stream, " %gpx %gpx %gpx %gpx ", sv[0], sv[1],
-					sv[2], sv[3]);
+		if (t != NULL) {
+			const char *p = lwc_string_data(t);
+			fprintf(stream, "box-shadow:");
+			while (p != NULL && sscanf(p, "%f %f %f %f %x",
+					&sv[0], &sv[1], &sv[2], &sv[3],
+					&sc) == 5) {
+				if ((sc >> 24) == 0xff)
+					fprintf(stream, " rgb(%u, %u, %u)",
+						(sc >> 16) & 0xff,
+						(sc >> 8) & 0xff, sc & 0xff);
+				else
+					fprintf(stream,
+						" rgba(%u, %u, %u, %.3g)",
+						(sc >> 16) & 0xff,
+						(sc >> 8) & 0xff, sc & 0xff,
+						(sc >> 24) / 255.0);
+				fprintf(stream, " %gpx %gpx %gpx %gpx",
+						sv[0], sv[1], sv[2], sv[3]);
+				for (i = 0; p != NULL && i < 5; i++) {
+					p = strchr(p, ' ');
+					if (p != NULL)
+						p++;
+				}
+				if (p != NULL)
+					fprintf(stream, ",");
+			}
+			fprintf(stream, " ");
 		} else {
 			fprintf(stream, "box-shadow: none ");
 		}

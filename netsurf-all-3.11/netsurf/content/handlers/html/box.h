@@ -104,6 +104,9 @@ typedef enum {
 	CLAMPED     = 1 << 17,	/* line-clamp cuts the text off after this
 				 * line (its first box, and its inline
 				 * container) */
+	NO_HSCROLL  = 1 << 20,	/* what hangs out to the right, or down, are only */
+	NO_VSCROLL  = 1 << 21,	/* absolute boxes placed by a box further out:
+				 * nothing to scroll to */
 	FLOAT_IN_LAYER = 1 << 16 /* float painted by a positioned box between
 				  * it and its float_container (in that box's
 				  * layer_floats), not by the container */

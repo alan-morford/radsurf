@@ -203,6 +203,7 @@ enum css_properties_e {
 	 * their last keyframe when over (a bit for each) */
 	CSS_PROP_NS_ANIM_NAME	= 0x0ae,
 	CSS_PROP_NS_ANIM_FILL	= 0x0af,
+	CSS_PROP_SCROLLBAR_WIDTH	= 0x0b0,
 
 	CSS_N_PROPERTIES
 };
@@ -1024,6 +1025,12 @@ enum css_word_break_e {
 };
 
 /* the SVG values are all "auto" on a page's boxes */
+enum css_scrollbar_width_e {
+	CSS_SCROLLBAR_WIDTH_INHERIT	= 0x0,
+	CSS_SCROLLBAR_WIDTH_AUTO	= 0x1,	/* and thin */
+	CSS_SCROLLBAR_WIDTH_NONE	= 0x2
+};
+
 enum css_pointer_events_e {
 	CSS_POINTER_EVENTS_INHERIT	= 0x0,
 	CSS_POINTER_EVENTS_AUTO		= 0x1,

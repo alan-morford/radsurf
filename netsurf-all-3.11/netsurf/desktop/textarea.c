@@ -41,7 +41,7 @@
 #include "desktop/scrollbar.h"
 #include "desktop/gui_internal.h"
 
-#define CARET_COLOR 0x0000FF
+#define CARET_COLOR 0x000000
 #define TA_ALLOC_STEP 512
 
 static plot_style_t pstyle_stroke_caret = {
@@ -154,6 +154,8 @@ struct textarea {
 
 	struct textarea_undo undo; /**< Undo/redo information */
 
+	unsigned int max_length;	/**< Characters the user may enter,
+				 * 0: any number */
 	char *preview;		/**< Caret's line as it will be once the keys
 				 *   waiting are handled, or NULL */
 	int preview_x;		/**< Where its caret is, from its start */
@@ -1629,6 +1631,21 @@ static bool textarea_replace_text(struct textarea *ta, size_t b_start,
 		size_t b_end, const char *rep, size_t rep_len,
 		bool add_to_clipboard, int *byte_delta, struct rect *r)
 {
+	if (ta->max_length != 0 && rep != NULL && rep_len > 0) {
+		/* only as much as there is room for (maxlength) */
+		size_t left = ta->text.utf8_len - utf8_bounded_length(
+				ta->show->data + b_start, b_end - b_start);
+		size_t room = left < ta->max_length ?
+				ta->max_length - left : 0;
+
+		if (utf8_bounded_length(rep, rep_len) > room)
+			rep_len = utf8_bounded_byte_length(rep, rep_len, room);
+		if (rep_len == 0 && b_start == b_end) {
+			*byte_delta = 0;
+			return true;
+		}
+	}
+
 	if (!(b_start != b_end && rep == NULL && add_to_clipboard) &&
 			!(ta->flags & TEXTAREA_PASSWORD)) {
 		/* Not just copying to clipboard, and not a password field;
@@ -2031,6 +2048,12 @@ void textarea_destroy(struct textarea *ta)
 	free(ta);
 }
 
+
+/* exported interface, documented in textarea.h */
+void textarea_set_max_length(struct textarea *ta, unsigned int max)
+{
+	ta->max_length = max;
+}
 
 /* exported interface, documented in textarea.h */
 void textarea_set_placeholder_style(struct textarea *ta, colour fg, int percent)
@@ -2590,6 +2613,38 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 	}
 }
 
+
+/* exported interface, documented in textarea.h */
+int textarea_caret_byte(const struct textarea *ta)
+{
+	if (ta->sel_start != -1 || ta->caret_pos.byte_off < 0 ||
+	    ta->caret_pos.line < 0 || ta->caret_pos.line >= ta->line_count)
+		return -1;
+	return ta->lines[ta->caret_pos.line].b_start + ta->caret_pos.byte_off;
+}
+
+/* exported interface, documented in textarea.h */
+void textarea_correct(struct textarea *ta, unsigned int start,
+		unsigned int end, const char *text)
+{
+	int caret = textarea_caret_byte(ta), delta = 0;
+	struct textarea_msg msg;
+	struct rect r;
+
+	if (caret < (int) end || start > end || end >= ta->show->len ||
+	    ta->show != &ta->text ||
+	    !textarea_replace_text(ta, start, end, text, strlen(text), false,
+			&delta, &r))
+		return;
+	textarea_set_caret_internal(ta, caret + delta);
+	msg.ta = ta;
+	msg.type = TEXTAREA_MSG_REDRAW_REQUEST;
+	msg.data.redraw.x0 = ta->border_width;
+	msg.data.redraw.y0 = ta->border_width;
+	msg.data.redraw.x1 = ta->vis_width - ta->border_width;
+	msg.data.redraw.y1 = ta->vis_height - ta->border_width;
+	ta->callback(ta->data, &msg);
+}
 
 /* exported interface, documented in textarea.h */
 bool textarea_keypress(struct textarea *ta, uint32_t key)
@@ -3446,16 +3501,17 @@ static int textarea_preview_scroll(const struct textarea *ta)
 
 
 /* exported interface, documented in textarea.h */
-void textarea_preview_clear(void)
+bool textarea_preview_clear(void)
 {
 	struct textarea *ta = textarea_previewing;
 
 	if (ta == NULL)
-		return;
+		return false;
 	textarea_previewing = NULL;
 	free(ta->preview);
 	ta->preview = NULL;
 	textarea_redraw_all(ta);
+	return true;
 }
 
 
@@ -3518,6 +3574,16 @@ bool textarea_preview(struct textarea *ta, const char *keys, int len,
 	*y = ta->caret_y - ta->scroll_y;
 	*height = ta->line_height;
 	return true;
+}
+
+
+/* exported interface, documented in textarea.h */
+colour textarea_caret_colour(const struct textarea *ta)
+{
+	colour fg = ta->fstyle.foreground;
+
+	/* dark text: black.  Light text is on something dark */
+	return colour_lightness(fg) < 128 ? 0x000000 : fg & 0xFFFFFF;
 }
 
 

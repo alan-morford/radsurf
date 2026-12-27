@@ -32,6 +32,7 @@
 #include "utils/http.h"
 #include "utils/log.h"
 #include "utils/messages.h"
+#include "utils/webos_busy.h"
 #include "content/content_protected.h"
 #include "content/content_factory.h"
 #include "content/fetch.h"
@@ -413,15 +414,26 @@ static css_error nscss_process_css_data(struct content_css_data *c,
 		if (c->flatten == NULL)
 			return CSS_NOMEM;
 	}
-	n = css_flatten_chunk(c->flatten, data, size, &out);
-	if (n < 0) {
-		return CSS_NOMEM;
-	}
-	{
-		css_error e = n > 0 ? css_stylesheet_append_data(c->sheet,
-			(const uint8_t *) out, n) : CSS_NEEDDATA;
-		return e;
-	}
+	/* a big sheet takes seconds: in parts, for the user to be served */
+	do {
+		css_error e = CSS_NEEDDATA;
+		unsigned int part = min(size, 4096);
+
+		n = css_flatten_chunk(c->flatten, data, part, &out);
+		if (n < 0)
+			return CSS_NOMEM;
+		if (n > 0)
+			e = css_stylesheet_append_data(c->sheet,
+					(const uint8_t *) out, n);
+		data += part;
+		size -= part;
+		if (size == 0 || (e != CSS_OK && e != CSS_NEEDDATA))
+			return e;
+#ifdef __webos__
+		if (webos_page_hook != NULL)
+			webos_page_hook();
+#endif
+	} while (true);
 }
 
 /**

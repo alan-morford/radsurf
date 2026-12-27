@@ -230,6 +230,15 @@ void textarea_set_placeholder(struct textarea *ta, const char *text,
 #define TEXTAREA_PLACEHOLDER_PERCENT 45
 
 /**
+ * Set how many characters the user may type or paste into it.  Longer text
+ * set with textarea_set_text stays as it is.
+ *
+ * \param ta   Text area
+ * \param max  the most characters, 0 for any number
+ */
+void textarea_set_max_length(struct textarea *ta, unsigned int max);
+
+/**
  * Set how the placeholder is drawn (::placeholder).
  *
  * \param ta       Text area
@@ -396,8 +405,25 @@ void textarea_report_caret(struct textarea *ta);
 bool textarea_preview(struct textarea *ta, const char *keys, int len,
 		int *x, int *y, int *height);
 
-/** Stop showing a preview, if there is one. */
-void textarea_preview_clear(void);
+/** What colour the caret has in the textarea, to be seen there */
+colour textarea_caret_colour(const struct textarea *ta);
+
+/**
+ * Where the caret is in textarea_data(), in bytes; -1 without one or with
+ * something selected
+ */
+int textarea_caret_byte(const struct textarea *ta);
+
+/**
+ * Put text in place of the bytes from start to end, which are before the
+ * caret: it keeps its place in what follows them
+ */
+void textarea_correct(struct textarea *ta, unsigned int start,
+		unsigned int end, const char *text);
+
+/** Stop showing a preview, if there is one.
+ * \return whether there was */
+bool textarea_preview_clear(void);
 
 
 /**

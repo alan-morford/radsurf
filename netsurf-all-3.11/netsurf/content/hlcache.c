@@ -229,12 +229,21 @@ static nserror hlcache_find_content(hlcache_retrieval_ctx *ctx,
 	hlcache_event event;
 	nserror error = NSERROR_OK;
 
-	/* Search list of cached contents for a suitable one */
-	for (entry = hlcache->content_list; entry != NULL; entry = entry->next) {
+	/* Search list of cached contents for a suitable one.  (A content has a
+	 * handle of its own: with none but ours, no need to look) */
+	entry = llcache_handle_is_shared(ctx->llcache) ?
+			hlcache->content_list : NULL;
+	for (; entry != NULL; entry = entry->next) {
 		hlcache_handle entry_handle = { entry, NULL, NULL };
 		const llcache_handle *entry_llcache;
 
 		if (entry->content == NULL)
+			continue;
+
+		/* (first: it is what rules out nearly all of them) */
+		if (!llcache_handle_references_same_object(
+				content_get_llcache_handle(entry->content),
+				ctx->llcache))
 			continue;
 
 		/* Ignore contents in the error state */

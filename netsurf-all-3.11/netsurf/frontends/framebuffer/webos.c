@@ -43,6 +43,7 @@
 
 #include <PDL.h>
 
+#include "utils/utf8.h"
 #include "utils/log.h"
 #include "netsurf/misc.h"
 #include "framebuffer/schedule.h"
@@ -51,6 +52,9 @@
 #include <libnsfb.h>
 #include <libnsfb_event.h>
 #include "framebuffer/webos.h"
+#include "framebuffer/webos_report.h"
+#include "framebuffer/webos_shot.h"
+#include "framebuffer/webos_spell.h"
 
 static void webos_install_stage_dump(void);
 static void jsq_push(const char *a0, const char *a1, const char *a2);
@@ -61,6 +65,7 @@ static int screen_height = 768;
 static char *launch_url = NULL;
 static bool kbd_wanted = false;
 static bool kbd_shown = false;
+static bool kbd_over = false;	/* the system says it is on screen */
 static bool kbd_dismissed = false;	/* put away while it was wanted */
 static bool kbd_pending = false;
 static bool kbd_manual = false;
@@ -251,6 +256,11 @@ int webos_instance;
 
 /* exported interface documented in webos.h */
 bool webos_private;
+
+/* the log of the last run that ended without being closed */
+#define REPORT_CRASH WEBOS_USER_DIR "/netsurf.crash.log"
+#define REPORT_FILE WEBOS_USER_DIR "/radsurf-report.txt"
+static char webos_log[64];	/* this run's log, empty if none */
 static char private_start[600];	/* the private card's Home page */
 
 /* exported interface documented in webos.h */
@@ -341,7 +351,11 @@ void webos_early_init(int *pargc, char **argv)
 			if (ln > 4 && ln + 6 < sizeof prev) {
 				memcpy(prev, logname, ln - 4);
 				memcpy(prev + ln - 4, ".prev.log", 10);
+				/* (prev is gone after one more start) */
+				webos_report_keep_crash(logname, REPORT_CRASH);
 				rename(logname, prev);
+				snprintf(webos_log, sizeof webos_log, "%s",
+						logname);
 			}
 		}
 		lf = fopen(logname, "w");
@@ -478,6 +492,8 @@ void webos_keyboard_state(bool shown)
 {
 	/* the user closed (or opened) the keyboard themselves */
 	kbd_shown = shown;
+	kbd_over = shown;
+	webos_gui_keyboard_over();
 	if (!shown) {
 		if (kbd_wanted)
 			kbd_dismissed = true;
@@ -489,6 +505,12 @@ void webos_keyboard_state(bool shown)
 bool webos_keyboard_up(void)
 {
 	return kbd_shown;
+}
+
+/* exported interface documented in webos.h */
+bool webos_keyboard_over(void)
+{
+	return kbd_over;
 }
 
 /* exported interface documented in webos.h */
@@ -601,6 +623,7 @@ static void inject_mouse(int type, int x, int y)
 #include <limits.h>
 #include <pthread.h>
 static int tdrag_a[5];
+static int tdrag_wait;	/* ms before it starts */
 static void *tdrag_thread(void *p)
 {
 	int x = tdrag_a[0], y0 = tdrag_a[1], y1 = tdrag_a[2];
@@ -608,6 +631,8 @@ static void *tdrag_thread(void *p)
 	struct timespec ts;
 	ts.tv_sec = ms / 1000;
 	ts.tv_nsec = (ms % 1000) * 1000000L;
+	if (tdrag_wait > 0)
+		usleep(tdrag_wait * 1000);
 	inject_mouse_f(SDL_MOUSEBUTTONDOWN, x, y0, 0);
 	for (i = 1; i <= steps; i++) {
 		nanosleep(&ts, NULL);
@@ -639,7 +664,7 @@ static void inject_key(int sym, int uni)
 }
 
 /* DEBUG: "ttext ms string": typing pushed in real time from a thread, as
- * the keyboard does ('<' is backspace) */
+ * the keyboard does ('<' is backspace, '_' a space) */
 static char ttext_s[128];
 static int ttext_ms;
 static void *ttext_thread(void *p)
@@ -649,6 +674,8 @@ static void *ttext_thread(void *p)
 	for (c = ttext_s; *c; c++) {
 		if (*c == '<')
 			inject_key_mod(SDLK_BACKSPACE, 8, KMOD_NONE);
+		else if (*c == '_')
+			inject_key_mod(SDLK_SPACE, ' ', KMOD_NONE);
 		else if (*c >= 'A' && *c <= 'Z')
 			inject_key_mod(*c + 32, *c, KMOD_LSHIFT);
 		else
@@ -690,6 +717,21 @@ static void inject_poll_modal(void)
 #define CPROF_MAX (400 * 1000)
 static uint32_t *cprof_buf;
 static volatile int cprof_n;
+#ifdef NS_STALL
+int webos_cprof_at(void);
+int webos_cprof_at(void) { return cprof_n; }
+void webos_cprof_dump(int from);
+void webos_cprof_dump(int from)
+{
+	int i, n = cprof_n, step = (n - from) / 2 / 150 + 1;
+	if (cprof_buf == NULL || n - from < 100)
+		return;
+	fprintf(stderr, "STALLPC");
+	for (i = from & ~1; i + 1 < n; i += 2 * step)
+		fprintf(stderr, " %x:%x", (unsigned) cprof_buf[i], (unsigned) cprof_buf[i + 1]);
+	fprintf(stderr, "\n");
+}
+#endif
 static void cprof_handler(int sig, siginfo_t *si, void *ucv)
 {
 	ucontext_t *uc = ucv;
@@ -816,9 +858,10 @@ static void inject_poll(void *p)
 			inject_mouse(SDL_MOUSEMOTION, x, y);
 		} else if (sscanf(line, "up %d %d", &x, &y) == 2) {
 			inject_mouse(SDL_MOUSEBUTTONUP, x, y);
-		} else if (sscanf(line, "tdrag %d %d %d %d %d", &tdrag_a[0],
+		} else if ((tdrag_wait = 0, sscanf(line,
+				  "tdrag %d %d %d %d %d %d", &tdrag_a[0],
 				  &tdrag_a[1], &tdrag_a[2], &tdrag_a[3],
-				  &tdrag_a[4]) == 5) {
+				  &tdrag_a[4], &tdrag_wait)) >= 5) {
 			pthread_t t;
 			if (pthread_create(&t, NULL, tdrag_thread, NULL) == 0)
 				pthread_detach(t);
@@ -941,6 +984,30 @@ static void stage_dump(int sig)
 	}
 }
 
+/** RadSurf's version, as in appinfo.json (in the working directory) */
+static const char *webos_version(void)
+{
+	static char v[24];
+	char buf[1024], *s;
+	size_t n;
+	FILE *f;
+
+	if (v[0] != 0)
+		return v;
+	snprintf(v, sizeof v, "?");
+	f = fopen("appinfo.json", "r");
+	if (f != NULL) {
+		n = fread(buf, 1, sizeof buf - 1, f);
+		buf[n] = 0;
+		fclose(f);
+		s = json_get_string(buf, "version");
+		if (s != NULL && s[0] != 0)
+			snprintf(v, sizeof v, "%s", s);
+		free(s);
+	}
+	return v;
+}
+
 /* Fatal signals: log where it happened (pc, lr, fault address and the
  * stack words that point into our code, for addr2line -f -e nsfb) before
  * dying, since there are no core dumps on the device. */
@@ -954,6 +1021,9 @@ static void crash_hex(char *b, int *n, uint32_t v)
 /* end of the main stack (from /proc/self/maps at startup) and a log
  * that survives the relaunch truncating netsurf.log */
 static uintptr_t crash_stack_end;
+/* which RadSurf it was, made beforehand; the time is added */
+static char crash_who[96];
+static int crash_who_len;
 static int crash_fd = -1;
 static void crash_write(const char *b, int n)
 {
@@ -972,7 +1042,20 @@ static void crash_handler(int sig, siginfo_t *si, void *ucv)
 	uint32_t hi = (uint32_t) (uintptr_t) &etext;
 	char b[160];
 	int n = 0, i, found = 0;
+	time_t now = time(NULL);
 
+	if (crash_who_len > 0) {
+		char d[12];
+		memcpy(b, crash_who, crash_who_len);
+		n = crash_who_len;
+		for (i = 0; i < 11 && (now > 0 || i == 0); i++, now /= 10)
+			d[i] = '0' + now % 10;
+		while (i > 0)
+			b[n++] = d[--i];
+		b[n++] = '\n';
+		crash_write(b, n);
+		n = 0;
+	}
 	memcpy(b + n, "CRASH sig ", 10); n += 10;
 	crash_hex(b, &n, sig);
 	memcpy(b + n, " pc ", 4); n += 4;
@@ -1049,6 +1132,11 @@ static void webos_install_stage_dump(void)
 		if (m != NULL)
 			fclose(m);
 	}
+	crash_who_len = snprintf(crash_who, sizeof crash_who,
+			"CRASH version %.20s built " __DATE__ " " __TIME__
+			" time ", webos_version());
+	if (webos_instance == 0)
+		webos_report_trim(WEBOS_USER_DIR "/crash.log", 64 * 1024);
 	crash_fd = open(WEBOS_USER_DIR "/crash.log",
 			O_WRONLY | O_CREAT | O_APPEND, 0644);
 
@@ -1631,6 +1719,45 @@ void webos_js_call(const char *fn, const char *arg)
 	}
 }
 
+/* a word should be another (on webos_spell.c's thread) */
+static void spell_answer(unsigned int serial, const char *word)
+{
+	char n[16];
+
+	snprintf(n, sizeof n, "%u", serial);
+	jsq_push("spelled", n, word);
+}
+
+/* (for assist.c) look a word up; the answer, if there is one, comes to
+ * html_webos_assist_reply() */
+bool webos_spell_ask(const char *word, unsigned int serial);
+bool webos_spell_ask(const char *word, unsigned int serial)
+{
+	return webos_spell_queue(word, serial, spell_answer);
+}
+
+/* exported interface documented in webos.h */
+void webos_report(const char *url)
+{
+	struct stat st;
+	size_t len = strlen(url) + 4;
+	char *arg = malloc(len);
+	/* a private card keeps no log, and tells nothing of the others */
+	bool log = !webos_private && webos_log[0] != 0 &&
+			webos_report_write(REPORT_FILE, webos_version(),
+				webos_log, REPORT_CRASH);
+	bool crash = stat(WEBOS_USER_DIR "/crash.log", &st) == 0 &&
+			st.st_size > 0;
+
+	/* which files there are, then the address */
+	if (arg != NULL) {
+		snprintf(arg, len, "%c%c %s", log ? 'r' : '-',
+				crash ? 'c' : '-', url);
+		webos_js_call("report", arg);
+		free(arg);
+	}
+}
+
 /* exported interface documented in webos.h */
 bool webos_is_hybrid(void)
 {
@@ -1887,7 +2014,7 @@ static void webos_start_bookmarks(const char *json, const char *reload)
 		return;
 	free(start_json);
 	start_json = strdup(json);
-	/* {bookmarks: [url]} from the card */
+	/* {titles: [title], bookmarks: [url]} from the card */
 	fprintf(f, "window.radStart = %s;\n", json[0] == '{' ? json : "{}");
 	if (fclose(f) == 0)
 		rename(START_BOOKMARKS ".tmp", START_BOOKMARKS);
@@ -1907,28 +2034,101 @@ static size_t start_key(const char *u, size_t n)
 	return n;
 }
 
+/* the card's list, read from the last run's copy if it has not come yet */
+static bool start_load(void)
+{
+	FILE *f;
+	long size;
+
+	if (start_json != NULL)
+		return true;
+	f = fopen(START_BOOKMARKS, "r");
+	if (f == NULL)
+		return false;
+	fseek(f, 0, SEEK_END);
+	size = ftell(f);
+	rewind(f);
+	if (size > 0 && size < 2000000)
+		start_json = calloc(1, size + 1);
+	if (start_json != NULL &&
+	    fread(start_json, 1, size, f) != (size_t) size)
+		start_json[0] = 0;
+	fclose(f);
+	return start_json != NULL;
+}
+
+/* the next string of a JSON array of strings, unescaped into out (cut to
+ * fit); NULL at the array's end, else where to go on */
+static const char *start_string(const char *p, char *out, size_t cap)
+{
+	size_t n = 0;
+
+	while (*p == ',' || *p == ' ')
+		p++;
+	if (*p != '"')
+		return NULL;
+	for (p++; *p != '"'; ) {
+		char u[8];
+		size_t l = 1;
+
+		if (*p == '\0')
+			return NULL;
+		u[0] = *p++;
+		if (u[0] == '\\') {
+			unsigned int c;
+			if (*p == '\0')
+				return NULL;
+			u[0] = *p++;
+			if (u[0] == 'u') {
+				if (sscanf(p, "%4x", &c) != 1 ||
+				    strnlen(p, 4) < 4)
+					return NULL;
+				p += 4;
+				if (c < 32 || (c >= 0xd800 && c < 0xe000))
+					c = ' ';
+				l = utf8_from_ucs4(c, u);
+			} else if (strchr("nrtbf", u[0]) != NULL) {
+				u[0] = ' ';
+			}
+		}
+		if (n + l < cap) {
+			memcpy(out + n, u, l);
+			n += l;
+		}
+	}
+	out[n] = '\0';
+	return p + 1;
+}
+
+/* exported function documented in webos.h */
+void webos_bookmarks_each(void (*cb)(const char *url, const char *title))
+{
+	const char *p, *t;
+	char url[2100], title[400];
+
+	if (!start_load() ||
+	    (p = strstr(start_json, "\"bookmarks\":[")) == NULL)
+		return;
+	p += 13;
+	/* (the titles, in the same order; lists of older versions have none) */
+	t = strstr(start_json, "\"titles\":[");
+	if (t != NULL)
+		t += 10;
+	while ((p = start_string(p, url, sizeof url)) != NULL) {
+		title[0] = '\0';
+		if (t != NULL)
+			t = start_string(t, title, sizeof title);
+		cb(url, title);
+	}
+}
+
 static bool start_is_bookmark(const char *url)
 {
 	const char *p, *e;
 	size_t n = start_key(url, strlen(url));
 
-	if (start_json == NULL) {
-		FILE *f = fopen(START_BOOKMARKS, "r");
-		long size;
-		if (f == NULL)
-			return false;
-		fseek(f, 0, SEEK_END);
-		size = ftell(f);
-		rewind(f);
-		if (size > 0 && size < 2000000)
-			start_json = calloc(1, size + 1);
-		if (start_json != NULL &&
-		    fread(start_json, 1, size, f) != (size_t) size)
-			start_json[0] = 0;
-		fclose(f);
-		if (start_json == NULL)
-			return false;
-	}
+	if (!start_load())
+		return false;
 	p = strstr(start_json, "\"bookmarks\":[");
 	if (p == NULL)
 		return false;
@@ -2018,6 +2218,51 @@ static bool start_icon(DIR *d, const char *host, size_t n, char *file,
 		return true;
 	}
 	return false;
+}
+
+/** Tell the card which file has the icon of each of the hosts (separated by
+ * spaces), as {"host":"file",...}: for its list of bookmarks */
+static void webos_site_icons(const char *hosts)
+{
+	size_t size = 3, len = 1, n;
+	const char *p, *p1;
+	char *json = malloc(size), icon[300], *more;
+	DIR *d = opendir(FAVICON_DIR);
+	int w;
+
+	if (json == NULL || d == NULL)
+		goto out;
+	strcpy(json, "{");
+	for (p = hosts; *p != 0; p += n + (p[n] == ' ')) {
+		n = strcspn(p, " ");
+		/* (host names only, so nothing needs escaping) */
+		if (n == 0 || n > 250 || strspn(p, "abcdefghijklmnopqrstuvwxyz"
+				"0123456789.-") < n ||
+		    !start_icon(d, p, n, icon, sizeof icon, &w))
+			continue;
+		p1 = strrchr(icon, '.');
+		if (strcmp(p1, ".svg") == 0 || strcmp(p1, ".webp") == 0) {
+			/* the card cannot show these: see icon_png() */
+			char path[400];
+			snprintf(icon, sizeof icon, "%.*s.p.png", (int) n, p);
+			snprintf(path, sizeof path, FAVICON_DIR "/%s", icon);
+			if (access(path, R_OK) != 0)
+				continue;
+		}
+		size += n + strlen(icon) + 8;
+		more = realloc(json, size);
+		if (more == NULL)
+			goto out;
+		json = more;
+		len += sprintf(json + len, "%s\"%.*s\":\"%s\"",
+				len > 1 ? "," : "", (int) n, p, icon);
+	}
+	strcpy(json + len, "}");
+	webos_js_call("siteIcons", json);
+out:
+	if (d != NULL)
+		closedir(d);
+	free(json);
 }
 
 static void start_text(FILE *f, const char *s, size_t n)
@@ -2322,6 +2567,17 @@ static void webos_run_command(char **a)
 		webos_gui_toggle_site_ads();
 	} else if (strcmp(a[0], "cancelDownload") == 0) {
 		webos_download_cancel(atoi(a[1]));
+	} else if (strcmp(a[0], "spelled") == 0) {
+		extern void html_webos_assist_reply(unsigned int, const char *);
+		html_webos_assist_reply(strtoul(a[1], NULL, 10), a[2]);
+	} else if (strcmp(a[0], "textAssist") == 0) {
+		extern void html_webos_assist_prefs(bool caps, bool spell);
+		html_webos_assist_prefs(a[1][0] == '1', a[2][0] == '1');
+	} else if (strcmp(a[0], "shot") == 0) {
+		extern fbtk_widget_t *fbtk;
+		webos_shot_take(fbtk_get_nsfb(fbtk));
+	} else if (strcmp(a[0], "siteIcons") == 0) {
+		webos_site_icons(a[1]);
 	} else if (strcmp(a[0], "keyboard") == 0) {
 		webos_keyboard_state(strcmp(a[1], "shown") == 0);
 	} else if (strcmp(a[0], "cardHidden") == 0) {
@@ -2411,9 +2667,16 @@ void webos_user_options(void)
 	}
 }
 
+/* the system is writing a screenshot (on webos_shot.c's thread) */
+static void shot_begun(void)
+{
+	jsq_push("shot", "", "");
+}
+
 /* exported interface documented in webos.h */
 void webos_debug_init(void)
 {
+	webos_shot_init(shot_begun);
 	framebuffer_schedule(10000, webos_mem_watch, NULL);
 	/* (the Home page's lists up to 0.4.0) */
 	unlink(WEBOS_USER_DIR "/topsites.js");
@@ -2443,10 +2706,72 @@ void webos_debug_init(void)
 #include "content/hlcache.h"
 #define FAVICON_MAX (64 * 1024)
 
+#include <png.h>
+#include "netsurf/plotters.h"
+#include "netsurf/content.h"
+#include "framebuffer/framebuffer.h"
+#define ICON_PNG 64	/* pixels each way */
+
+/* An icon of a kind the card's own WebKit cannot show, drawn on white as a
+ * PNG for its list of bookmarks. */
+static void icon_png(struct hlcache_handle *icon, const char *path)
+{
+	struct redraw_context ctx = {
+		.interactive = false,
+		.background_images = true,
+		.plot = &fb_plotters
+	};
+	png_structp png = NULL;
+	png_infop info = NULL;
+	nsfb_t *bm = nsfb_new(NSFB_SURFACE_RAM), *current;
+	uint8_t *px;
+	int len, y;
+	FILE *f = NULL;
+	bool ok = false;
+
+	if (bm == NULL)
+		return;
+	nsfb_set_geometry(bm, ICON_PNG, ICON_PNG, NSFB_FMT_XBGR8888);
+	if (nsfb_init(bm) == -1 || nsfb_get_buffer(bm, &px, &len) != 0)
+		goto out;
+	for (y = 0; y < ICON_PNG; y++)
+		memset(px + y * len, 0xFF, ICON_PNG * 4);
+	current = framebuffer_set_surface(bm);
+	ok = content_scaled_redraw(icon, ICON_PNG, ICON_PNG, &ctx);
+	framebuffer_set_surface(current);
+	if (!ok)
+		goto out;
+	ok = false;
+	f = fopen(path, "wb");
+	png = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+	if (png != NULL)
+		info = png_create_info_struct(png);
+	if (f == NULL || info == NULL || setjmp(png_jmpbuf(png)))
+		goto out;
+	png_init_io(png, f);
+	png_set_IHDR(png, info, ICON_PNG, ICON_PNG, 8, PNG_COLOR_TYPE_RGB,
+			PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT,
+			PNG_FILTER_TYPE_DEFAULT);
+	png_write_info(png, info);
+	png_set_filler(png, 0, PNG_FILLER_AFTER);
+	for (y = 0; y < ICON_PNG; y++)
+		png_write_row(png, px + y * len);
+	png_write_end(png, info);
+	ok = true;
+out:
+	if (png != NULL)
+		png_destroy_write_struct(&png, info != NULL ? &info : NULL);
+	if (f != NULL && fclose(f) != 0)
+		ok = false;
+	if (f != NULL && !ok)
+		unlink(path);
+	nsfb_free(bm);
+}
+
 /* exported interface documented in webos.h */
 void webos_save_favicon(const char *page, struct hlcache_handle *icon)
 {
-	char host[256], path[400], old[400];
+	char host[256], path[400], old[400], shown[400];
 	const char *h, *m, *ext;
 	const uint8_t *data;
 	size_t size = 0, n = 0;
@@ -2497,9 +2822,14 @@ void webos_save_favicon(const char *page, struct hlcache_handle *icon)
 		return;
 	snprintf(path, sizeof path, FAVICON_DIR "/%s.%d.%s", host,
 		 content_get_width(icon), ext);
+	snprintf(shown, sizeof shown, FAVICON_DIR "/%s.p.png", host);
 	/* the same icon as last time: nothing to do */
-	if (stat(path, &st) == 0 && (size_t)st.st_size == size)
+	if (stat(path, &st) == 0 && (size_t)st.st_size == size) {
+		if ((strcmp(ext, "svg") == 0 || strcmp(ext, "webp") == 0) &&
+		    access(shown, F_OK) != 0)
+			icon_png(icon, shown);
 		return;
+	}
 
 	mkdir(FAVICON_DIR, 0755);
 	/* this host's older icon goes */
@@ -2517,6 +2847,7 @@ void webos_save_favicon(const char *page, struct hlcache_handle *icon)
 		}
 		closedir(d);
 	}
+	unlink(shown);
 	f = fopen(path, "wb");
 	if (f == NULL)
 		return;
@@ -2525,6 +2856,8 @@ void webos_save_favicon(const char *page, struct hlcache_handle *icon)
 		unlink(path);
 		return;
 	}
+	if (strcmp(ext, "svg") == 0 || strcmp(ext, "webp") == 0)
+		icon_png(icon, shown);
 }
 
 

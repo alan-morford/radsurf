@@ -104,9 +104,15 @@ enyo.kind({
 	kind: enyo.Control,
 	className: "item-thumb-container",
 	components: [
-		{name: "icon", kind: "Image", className: "item-image", src: "images/bookmark-icon-default.png"},
+		{name: "icon", className: "item-image"},
 		{className: "item-image-frame"}
-	]
+	],
+	/* the site's own icon, or without one the plain tile */
+	setIcon: function(inSrc) {
+		this.$.icon.applyStyle("background-image", inSrc ? "url(" + inSrc + ")" : null);
+		this.$.icon.applyStyle("background-color", inSrc ? "#fff" : null);
+		this.$.icon.applyStyle("-webkit-background-size", inSrc ? "32px 32px" : null);
+	}
 });
 
 enyo.kind({
@@ -117,13 +123,14 @@ enyo.kind({
 		onSelectItem: "",
 		onEditItem: "",
 		onAddBookmark: "",
+		onWantIcons: "",
 		onClose: ""
 	},
 	components: [
 		{name: "list", kind: "VirtualList", flex: 1, onSetupRow: "setupRow", components: [
 			{name: "item", kind: "SwipeableItem", className: "toaster-item", layoutKind: "HFlexLayout",
 				align: "center", tapHighlight: true, onclick: "itemClick", onConfirm: "deleteItem", components: [
-				{kind: "NetSurfThumb"},
+				{name: "thumb", kind: "NetSurfThumb"},
 				{kind: "VFlexBox", flex: 1, pack: "center", components: [
 					{name: "title", className: "url-item-title enyo-text-ellipsis"},
 					{name: "url", className: "url-item-url enyo-item-ternary enyo-text-ellipsis"}
@@ -143,6 +150,37 @@ enyo.kind({
 		this.$.empty.setShowing(this.items.length == 0);
 		this.$.list.setShowing(this.items.length != 0);
 		this.$.list.punt();
+		this.doWantIcons(this.items.map(this.hostOf).filter(function(h, i, l) {
+			return h && l.indexOf(h) == i;
+		}));
+	},
+	/* as the plugin names the icons it keeps */
+	hostOf: function(inBookmark) {
+		var m = /^https?:\/\/(?:www\.)?([a-z0-9.\-]+)/i.exec(inBookmark.url);
+		return m ? m[1].toLowerCase() : "";
+	},
+	iconOf: function(inBookmark) {
+		return (this.icons || {})[this.hostOf(inBookmark)];
+	},
+	/* {host: file}: each is used once it has loaded, as this WebKit does
+	 * not know every kind */
+	setIcons: function(inIcons) {
+		var h;
+		this.icons = this.icons || {};
+		for (h in inIcons) {
+			this.loadIcon(h, "file:///media/internal/.netsurf/favicons/" + inIcons[h]);
+		}
+	},
+	loadIcon: function(inHost, inSrc) {
+		var img = new Image();
+		if (this.icons[inHost] == inSrc) {
+			return;
+		}
+		img.onload = enyo.bind(this, function() {
+			this.icons[inHost] = inSrc;
+			enyo.job("radsurf-bmicons", enyo.bind(this.$.list, "refresh"), 50);
+		});
+		img.src = inSrc;
 	},
 	setupRow: function(inSender, inIndex) {
 		var b = (this.items || [])[inIndex];
@@ -152,6 +190,7 @@ enyo.kind({
 		this.$.item.domStyles["border-top"] = inIndex == 0 ? "0" : null;
 		this.$.title.setContent(enyo.string.escapeHtml(b.title || b.url));
 		this.$.url.setContent(enyo.string.escapeHtml(b.url));
+		this.$.thumb.setIcon(this.iconOf(b));
 		return true;
 	},
 	itemClick: function(inSender, inEvent) {

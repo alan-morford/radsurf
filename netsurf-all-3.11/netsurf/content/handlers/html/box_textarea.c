@@ -21,6 +21,8 @@
  * Box tree treeview box replacement (implementation).
  */
 
+#include <limits.h>
+#include <stdlib.h>
 #include <string.h>
 #include <dom/dom.h>
 
@@ -42,6 +44,30 @@
 #include "html/login.h"
 
 
+/** the maxlength attribute as it is now, for the control and its widget */
+static void box_textarea_max_length(struct form_control *gadget)
+{
+	dom_string *s = NULL;
+	long max = -1;
+
+	if (gadget->node != NULL &&
+	    dom_element_get_attribute(gadget->node, corestring_dom_maxlength,
+			&s) == DOM_NO_ERR && s != NULL) {
+		char *end, *v = strndup(dom_string_data(s),
+				dom_string_byte_length(s));
+		if (v != NULL) {
+			max = strtol(v, &end, 10);
+			if (end == v)
+				max = -1;
+			free(v);
+		}
+		dom_string_unref(s);
+	}
+	/* 0 (nothing may be typed) is as rare as it is useless */
+	gadget->maxlength = max > 0 ? (unsigned int)max : UINT_MAX;
+	textarea_set_max_length(gadget->data.text.ta, max > 0 ? max : 0);
+}
+
 nserror box_textarea_keypress(html_content *html, struct box *box, uint32_t key)
 {
 	struct form_control *gadget = box->gadget;
@@ -51,6 +77,7 @@ nserror box_textarea_keypress(html_content *html, struct box *box, uint32_t key)
 	nserror res = NSERROR_OK;
 
 	assert(ta != NULL);
+	box_textarea_max_length(gadget);
 
 	if (gadget->type == GADGET_TEXTAREA) {
 		if (textarea_keypress(ta, key)) {
@@ -71,7 +98,9 @@ nserror box_textarea_keypress(html_content *html, struct box *box, uint32_t key)
 		if (form != NULL && form->node != NULL)
 			html_login_submit(html, form->node);
 #endif
-		if (form && form_submit_event(form)) {
+		if (form && form_submit_event(form) &&
+		    (res = html_forms_refresh(html, form, NULL)) ==
+				NSERROR_OK) {
 			res = form_submit(content_get_url(c),
 					  html->bw,
 					  form,
@@ -250,6 +279,7 @@ static void box_textarea_callback(void *data, struct textarea_msg *msg)
 		} else {
 			union html_focus_owner focus_owner;
 			focus_owner.textarea = box;
+			html_webos_caret_note(box);
 			html_set_focus(html, HTML_FOCUS_TEXTAREA,
 					focus_owner, false,
 					msg->data.caret.pos.x,
@@ -440,6 +470,7 @@ bool box_textarea_create_textarea(html_content *html,
 
 	if (!textarea_set_text(gadget->data.text.ta, text))
 		return false;
+	box_textarea_max_length(gadget);
 
 	{
 		dom_string *ph = NULL;

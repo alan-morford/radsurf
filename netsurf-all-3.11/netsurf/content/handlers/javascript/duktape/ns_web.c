@@ -177,7 +177,8 @@ static void nsweb_dreq_retry(void *p)
 		return;
 	}
 	if (html_webos_defer_scripts(hc)) {
-		guit->misc->schedule(25, nsweb_dreq_retry, r);
+		guit->misc->schedule(hc != NULL && hc->webos_paused ?
+				HTML_PAUSED_MS : 25, nsweb_dreq_retry, r);
 		return;
 	}
 	r->held = false;
@@ -200,7 +201,8 @@ static void nsweb_dreq_finish(struct nsweb_dreq *r, int status)
 		r->held = true;
 		r->status = status;
 		r->finished = true;	/* no more fetch messages */
-		guit->misc->schedule(25, nsweb_dreq_retry, r);
+		guit->misc->schedule(hc != NULL && hc->webos_paused ?
+				HTML_PAUSED_MS : 25, nsweb_dreq_retry, r);
 		return;
 	}
 #endif
@@ -2622,6 +2624,189 @@ static bool qs_match(dom_node *n, const struct qs_sel *q)
 	return false;
 }
 
+/* ---- innerText --------------------------------------------------------- */
+
+struct it_out {
+	uint8_t *buf;
+	size_t len, cap;
+	int breaks;		/* line ends that blocks ask for here */
+	char last;
+};
+
+static bool it_put1(struct it_out *o, char ch)
+{
+	if (o->len == o->cap) {
+		size_t nc = o->cap ? o->cap * 2 : 1024;
+		uint8_t *nb = realloc(o->buf, nc);
+		if (nb == NULL)
+			return false;
+		o->buf = nb;
+		o->cap = nc;
+	}
+	o->buf[o->len++] = ch;
+	return true;
+}
+
+/* the start or end of a block: n line ends, not added to those of others
+ * here, and none at the start and end of the text */
+static void it_break(struct it_out *o, int n)
+{
+	while (o->len > 0 && o->buf[o->len - 1] == ' ')
+		o->len--;
+	if (o->breaks < n)
+		o->breaks = n;
+	o->last = '\n';
+}
+
+static bool it_put(struct it_out *o, char ch)
+{
+	if (o->breaks > 0 && o->len > 0)
+		for (; o->breaks > 0; o->breaks--)
+			if (!it_put1(o, '\n'))
+				return false;
+	o->breaks = 0;
+	o->last = ch;
+	return it_put1(o, ch);
+}
+
+static bool it_in(const char *list, const char *name)
+{
+	size_t n = strlen(name);
+	const char *p;
+
+	for (p = list; (p = strstr(p, name)) != NULL; p += n)
+		if (p[-1] == ' ' && p[n] == ' ')
+			return true;
+	return false;
+}
+
+static bool it_walk(struct it_out *o, dom_node *n, bool pre, int depth)
+{
+	dom_document_fragment *host = dom_shadow_used() ?
+			dom_node_shadow_root(n) : NULL;
+	dom_node *c = NULL, *next;
+	bool ok = true, cell = false;
+
+	if (depth > 1000 || dom_node_get_first_child(n, &c) != DOM_NO_ERR)
+		return true;
+	for (; c != NULL; c = next) {
+		dom_node_type type;
+		dom_string *s = NULL;
+		char name[16];
+		size_t i, len;
+		bool block, para, skip = false;
+
+		if (dom_node_get_node_type(c, &type) != DOM_NO_ERR)
+			type = DOM_COMMENT_NODE;
+		if (type == DOM_TEXT_NODE &&
+		    dom_characterdata_get_data((dom_characterdata *) c, &s) ==
+				DOM_NO_ERR && s != NULL) {
+			const char *d = dom_string_data(s);
+			bool space = false, first = true;
+
+			len = dom_string_byte_length(s);
+			for (i = 0; ok && i < len; i++) {
+				char ch = d[i];
+				if (pre) {
+					ok = it_put(o, ch);
+					continue;
+				}
+				if (ch == ' ' || ch == '\t' || ch == '\r' ||
+				    ch == '\n' || ch == '\f') {
+					if (!space && !(first &&
+					    (o->last == ' ' ||
+					     o->last == '\n')))
+						ok = it_put(o, ' ');
+					space = true;
+				} else {
+					ok = it_put(o, ch);
+					space = false;
+				}
+				first = false;
+			}
+			dom_string_unref(s);
+		} else if (type == DOM_ELEMENT_NODE &&
+			   dom_node_get_node_name(c, &s) == DOM_NO_ERR &&
+			   s != NULL) {
+			len = dom_string_byte_length(s);
+			if (len >= sizeof(name))
+				len = 0;
+			for (i = 0; i < len; i++) {
+				char ch = dom_string_data(s)[i];
+				name[i] = ch >= 'a' && ch <= 'z' ? ch - 32 : ch;
+			}
+			name[len] = 0;
+			dom_string_unref(s);
+			if (len != 0 && it_in(" SCRIPT STYLE TEMPLATE NOSCRIPT "
+					"HEAD TITLE META LINK ", name))
+				skip = true;
+			if (!skip)
+				dom_element_has_attribute(c,
+						corestring_dom_hidden, &skip);
+			if (!skip && host != NULL) {
+				/* its children show in slots only */
+				dom_node *slot = dom_node_assigned_slot(c);
+				skip = slot == NULL;
+			}
+			if (skip) {
+				/* nothing */
+			} else if (strcmp(name, "BR") == 0) {
+				while (o->len > 0 && o->buf[o->len - 1] == ' ')
+					o->len--;
+				ok = it_put(o, '\n');
+			} else {
+				para = strcmp(name, "P") == 0;
+				block = len != 0 && it_in(" ADDRESS ARTICLE "
+					"ASIDE BLOCKQUOTE CAPTION DD DETAILS "
+					"DIALOG DIV DL DT FIELDSET FIGCAPTION "
+					"FIGURE FOOTER FORM H1 H2 H3 H4 H5 H6 "
+					"HEADER HGROUP HR LEGEND LI MAIN MENU "
+					"NAV OL P PRE SECTION SUMMARY TABLE "
+					"TBODY THEAD TFOOT TR UL ", name);
+				if (block) {
+					it_break(o, para ? 2 : 1);
+				} else if (strcmp(name, "TD") == 0 ||
+						strcmp(name, "TH") == 0) {
+					if (cell)
+						ok = it_put(o, '\t');
+					o->last = '\n';
+					cell = true;
+				}
+				ok = ok && it_walk(o, c, pre ||
+						strcmp(name, "PRE") == 0 ||
+						strcmp(name, "TEXTAREA") == 0,
+						depth + 1);
+				if (block)
+					it_break(o, para ? 2 : 1);
+			}
+		}
+		if (!ok || dom_node_get_next_sibling(c, &next) != DOM_NO_ERR)
+			next = NULL;
+		dom_node_unref(c);
+	}
+	return ok;
+}
+
+/* __nsinnertext(node, pre): the text as rendered, approximated without
+ * layout or computed style (cheap): no script, style, template or hidden
+ * subtrees, line breaks at blocks and <br>, white space collapsed outside
+ * <pre> */
+static duk_ret_t nsweb_inner_text(duk_context *ctx)
+{
+	dom_node *n = nsweb_node_arg(ctx, 0);
+	struct it_out o = { NULL, 0, 0, 0, '\n' };
+
+	if (n == NULL)
+		return 0;
+	it_walk(&o, n, duk_to_boolean(ctx, 1), 0);
+	while (o.len > 0 && (o.buf[o.len - 1] == ' ' ||
+			o.buf[o.len - 1] == '\n'))
+		o.len--;
+	duk_push_lstring(ctx, o.len > 0 ? (const char *) o.buf : "", o.len);
+	free(o.buf);
+	return 1;
+}
+
 /* __nsqsa(root, selector, limit): the elements below root that match, in
  * document order; undefined when it can't be done here */
 static duk_ret_t nsweb_qsa(duk_context *ctx)
@@ -2682,6 +2867,43 @@ static duk_ret_t nsweb_match(duk_context *ctx)
 	return 1;
 }
 
+/* __nsclosest(element, selector): it or the nearest ancestor that matches,
+ * or null; undefined as above */
+static duk_ret_t nsweb_closest(duk_context *ctx)
+{
+	dom_node *n = nsweb_node_arg(ctx, 0), *p;
+	dom_node_type type;
+	struct qs_sel *q;
+	duk_size_t len;
+	const char *k;
+
+	if (n == NULL || !duk_is_string(ctx, 1))
+		return 0;
+	k = duk_safe_to_lstring(ctx, 1, &len);
+	q = qs_get(k, len);
+	if (q == NULL)
+		return 0;
+	dom_node_ref(n);
+	while (n != NULL) {
+		if (dom_node_get_node_type(n, &type) != DOM_NO_ERR ||
+		    type != DOM_ELEMENT_NODE) {
+			dom_node_unref(n);
+			break;
+		}
+		if (qs_match(n, q)) {
+			bool ok = dukky_push_node(ctx, n);
+			dom_node_unref(n);
+			return ok ? 1 : 0;
+		}
+		if (dom_node_get_parent_node(n, &p) != DOM_NO_ERR)
+			p = NULL;
+		dom_node_unref(n);
+		n = p;
+	}
+	duk_push_null(ctx);
+	return 1;
+}
+
 
 /* ---- getComputedStyle -------------------------------------------------- */
 
@@ -2713,6 +2935,8 @@ static css_select_results *nsweb_select(html_content *c,
 	ctx.root_style = root;
 	ctx.parent_style = parent;
 	ctx.html = c;
+	ctx.again = false;
+	ctx.record = false;
 	html_webos_ensure_dims(c);
 	html_cq_begin(c, n);
 	r = nscss_get_style(&ctx, n, &c->media, &c->unit_len_ctx,
@@ -3332,6 +3556,17 @@ static html_content *nsweb_ctx_html(duk_context *ctx)
 	duk_pop(ctx);
 	return c;
 }
+
+/* exported interface documented in ns_web.h */
+bool nsweb_ctx_paused(duk_context *ctx)
+{
+	html_content *c;
+
+	if (html_webos_paused_n == 0)
+		return false;
+	c = nsweb_ctx_html(ctx);
+	return c != NULL && c->webos_paused;
+}
 #endif
 
 #include "ns_ws.inc"
@@ -3559,8 +3794,10 @@ static duk_ret_t nsweb_shadow(duk_context *ctx)
 			(dom_document_fragment *) f) != DOM_NO_ERR)
 		return 0;
 	c = nsweb_node_html(n);
-	if (c != NULL)
+	if (c != NULL) {
+		c->webos_shadow = true;
 		html_webos_document_changed(c);
+	}
 	duk_push_true(ctx);
 	return 1;
 }
@@ -3963,6 +4200,8 @@ static void nsweb_dump_more(FILE *f, html_content *c,
 #undef KW
 	fprintf(f, "box-sizing: %s ", css_computed_box_sizing(s) ==
 			CSS_BOX_SIZING_BORDER_BOX ? "border-box" : "content-box");
+	fprintf(f, "scrollbar-width: %s ", css_computed_scrollbar_width(s) ==
+			CSS_SCROLLBAR_WIDTH_NONE ? "none" : "auto");
 	fprintf(f, "pointer-events: %s ", css_computed_pointer_events(s) ==
 			CSS_POINTER_EVENTS_NONE ? "none" : "auto");
 	if (css_computed_flex_grow(s, &v) == CSS_FLEX_GROW_SET)
@@ -4051,6 +4290,45 @@ static duk_ret_t nsweb_rect(duk_context *ctx)
 	a = duk_push_array(ctx);
 	for (i = 0; i < 11; i++) {
 		duk_push_int(ctx, vals[i]);
+		duk_put_prop_index(ctx, a, i);
+	}
+	return 1;
+}
+
+/* __nselscroll(element, x, y): where the element's box is scrolled to, as
+ * [x, y], after moving it to x, y (undefined: left as it is); null when it
+ * is not one that scrolls */
+static duk_ret_t nsweb_elscroll(duk_context *ctx)
+{
+	dom_node *n = nsweb_node_arg(ctx, 0);
+	html_content *c = nsweb_node_html(n);
+	struct box *b = NULL;
+	int v[2], r[2], i;
+	bool set[2];
+	duk_idx_t a;
+
+	if (c == NULL || c->layout == NULL)
+		return 0;
+	html_webos_layout_for_script(c);
+	if (dom_node_get_user_data(n, corestring_dom___ns_key_box_node_data,
+			(void *) &b) != DOM_NO_ERR || b == NULL ||
+			b->node != n || (b->flags & IS_CONTENTS) ||
+			!nsweb_box_current(c, b))
+		return 0;
+	for (i = 0; i < 2; i++) {
+		double d = 0;
+		set[i] = !duk_is_undefined(ctx, 1 + i);
+		if (set[i])
+			d = duk_to_number(ctx, 1 + i);
+		/* (NaN is 0) */
+		v[i] = d > 0 ? (d < 1e8 ? (int)(d + 0.5) : 100000000) : 0;
+	}
+	if (!html_webos_box_scroll(c, b, set[0] ? &v[0] : NULL,
+			set[1] ? &v[1] : NULL, &r[0], &r[1]))
+		return 0;
+	a = duk_push_array(ctx);
+	for (i = 0; i < 2; i++) {
+		duk_push_int(ctx, r[i]);
 		duk_put_prop_index(ctx, a, i);
 	}
 	return 1;
@@ -4251,6 +4529,15 @@ static duk_ret_t nsweb_offset(duk_context *ctx)
 			DOM_NO_ERR && et != DOM_HTML_ELEMENT_TYPE_BODY) {
 		/* relative to the parent's padding edge */
 		box_coords(pb, &px, &py);
+	} else {
+		pb = NULL;
+	}
+	/* wherever it, and what is around it, is scrolled to */
+	for (b = b->parent; b != NULL; b = b->parent) {
+		x0 += scrollbar_get_offset(b->scroll_x);
+		y0 += scrollbar_get_offset(b->scroll_y);
+		if (b == pb)
+			break;
 	}
 	a = duk_push_array(ctx);
 	if (p != NULL) {
@@ -4960,7 +5247,9 @@ static void nsweb_fmsg_flush(void *p)
 		duk_context *ctx;
 		if (!hc->webos_closed && html_webos_defer_scripts(hc)) {
 			nsweb_fmsg_sched = true;
-			guit->misc->schedule(25, nsweb_fmsg_flush, NULL);
+			guit->misc->schedule(hc->webos_paused ?
+					HTML_PAUSED_MS : 25,
+					nsweb_fmsg_flush, NULL);
 			return;
 		}
 		nsweb_fmsgs = m->next;
@@ -6047,6 +6336,12 @@ void nsweb_install(duk_context *ctx)
 	duk_push_string(ctx, "__nsmatch");
 	duk_push_c_function(ctx, nsweb_match, 2);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE);
+	duk_push_string(ctx, "__nsclosest");
+	duk_push_c_function(ctx, nsweb_closest, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE);
+	duk_push_string(ctx, "__nsinnertext");
+	duk_push_c_function(ctx, nsweb_inner_text, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE);
 	duk_push_string(ctx, "__nsfind");
 	duk_push_c_function(ctx, nsweb_find, 6);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE |
@@ -6191,6 +6486,10 @@ void nsweb_install(duk_context *ctx)
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 	duk_push_string(ctx, "__nsrect");
 	duk_push_c_function(ctx, nsweb_rect, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nselscroll");
+	duk_push_c_function(ctx, nsweb_elscroll, 3);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 	duk_push_string(ctx, "__nstouchy");

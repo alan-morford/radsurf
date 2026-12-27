@@ -136,6 +136,10 @@ void html_object_reformat_cb(void *p)
 {
 	html_content *c = p;
 	c->object_reformat_pending = false;
+	if (c->webos_paused) {
+		c->webos_paused_layout = true;
+		return;
+	}
 	if (c->base.status == CONTENT_STATUS_READY ||
 	    c->base.status == CONTENT_STATUS_DONE)
 		content__reformat(&c->base, false, c->base.available_width,
@@ -206,7 +210,7 @@ static void html_object_fallback(html_content *c, struct content_html_object *o)
 			NULL, &old) != DOM_NO_ERR || old != NULL)
 		return;
 #ifdef __webos__
-	html_webos_document_changed(c);
+	html_webos_tree_changed(c);
 #endif
 }
 
@@ -585,8 +589,12 @@ html_object_callback(hlcache_handle *object,
 		}
 		content__reformat(&c->base, false, c->base.available_width,
 				c->base.available_height);
-		content_set_done(&c->base);
-		html_load_event_begin(c);
+		/* deferred scripts still to run: 'load' comes after them
+		 * (html_webos_run_deferred), also when all is in the cache */
+		if (!c->webos_dcl_pending) {
+			content_set_done(&c->base);
+			html_load_event_begin(c);
+		}
 	} else if (nsoption_bool(incremental_reflow) &&
 		   event->type == CONTENT_MSG_DONE &&
 		   box != NULL &&
@@ -605,7 +613,9 @@ html_object_callback(hlcache_handle *object,
 		 * would, so it is put off instead */
 		uint64_t ms_now;
 		nsu_getmonotonic_ms(&ms_now);
-		if (ms_now > c->base.reformat_time) {
+		if (c->webos_paused) {
+			c->webos_paused_layout = true;
+		} else if (ms_now > c->base.reformat_time) {
 			if (c->object_reformat_pending) {
 				guit->misc->schedule(-1, html_object_reformat_cb, c);
 				c->object_reformat_pending = false;

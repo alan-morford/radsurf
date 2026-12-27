@@ -1,0 +1,13 @@
+<!DOCTYPE html><title>innertext</title>
+<div id=a>  one   <b>two</b>
+ three<p>para  <i> x </i></p><p>next</p>tail<br>after<br><br><br><br>end  </div>
+<div id=b><pre>  keep   this
+  line</pre><ul><li>a<li>b</ul><table><tr><td>1<td>2<tr><td>3<td>4</table></div>
+<div id=c><script>var x=1</script><style>a{}</style>shown<span hidden>no</span><div hidden>no</div></div>
+<div id=d></div><div id=e>   </div><p id=f> only </p><div id=g><div><div>deep</div></div></div>
+<div id=h>é ü <span>日本</span>&nbsp;x</div>
+<script>
+'abcdefgh'.split('').forEach(function(k){console.log('ITX '+k+' '+JSON.stringify(document.getElementById(k).innerText))});
+var d=document.createElement('div');d.innerHTML='x <b>y</b><p>z</p>';console.log('ITX det '+JSON.stringify(d.innerText));
+d.innerText='l1\nl2 & <i>';console.log('ITX set '+d.innerHTML);
+</script>

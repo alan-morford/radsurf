@@ -38,6 +38,7 @@ typedef struct dom_string_internal {
 		struct {
 			uint8_t *ptr;	/**< Pointer to string data */
 			size_t len;	/**< Byte length of string */
+			size_t size;	/**< What there is room for */
 		} cdata;
 		lwc_string *intern;	/**< Interned string */
 	} data;
@@ -50,7 +51,7 @@ typedef struct dom_string_internal {
  */
 static const dom_string_internal empty_string = {
 	{ 0 },
-	{ { (uint8_t *) "", 0 } },
+	{ { (uint8_t *) "", 0, 0 } },
 	DOM_STRING_CDATA
 };
 
@@ -112,6 +113,7 @@ dom_exception dom_string_create(const uint8_t *ptr, size_t len,
 	ret->data.cdata.ptr[len] = '\0';
 
 	ret->data.cdata.len = len;
+	ret->data.cdata.size = len;
 
 	ret->base.refcnt = 1;
 
@@ -532,6 +534,37 @@ dom_exception dom_string_at(dom_string *str, uint32_t index,
 	}
 }
 
+/**
+ * Append to a long string itself, if nobody else has it
+ *
+ * \param s     The string
+ * \param more  What to append
+ * \return false if this can't be done: nothing has changed
+ */
+bool _dom_string_grow(dom_string *s, dom_string *more)
+{
+	dom_string_internal *is = (dom_string_internal *) s;
+	size_t len, add;
+
+	if (s == NULL || s == more || s->refcnt != 1 ||
+	    is->type != DOM_STRING_CDATA || is->data.cdata.len < 4096)
+		return false;
+	len = is->data.cdata.len;
+	add = dom_string_byte_length(more);
+	if (len + add > is->data.cdata.size) {
+		size_t size = len + add + len / 4;
+		uint8_t *ptr = realloc(is->data.cdata.ptr, size + 1);
+		if (ptr == NULL)
+			return false;
+		is->data.cdata.ptr = ptr;
+		is->data.cdata.size = size;
+	}
+	memcpy(is->data.cdata.ptr + len, dom_string_data(more), add);
+	is->data.cdata.ptr[len + add] = '\0';
+	is->data.cdata.len = len + add;
+	return true;
+}
+
 /** 
  * Concatenate two dom strings 
  * 
@@ -577,6 +610,7 @@ dom_exception dom_string_concat(dom_string *s1, dom_string *s2,
 	concat->data.cdata.ptr[s1len + s2len] = '\0';
 
 	concat->data.cdata.len = s1len + s2len;
+	concat->data.cdata.size = s1len + s2len;
 
 	concat->base.refcnt = 1;
 
@@ -730,6 +764,7 @@ dom_exception dom_string_insert(dom_string *target,
 	res->data.cdata.ptr[tlen + slen] = '\0';
 
 	res->data.cdata.len = tlen + slen;
+	res->data.cdata.size = tlen + slen;
 
 	res->base.refcnt = 1;
 
@@ -833,6 +868,7 @@ dom_exception dom_string_replace(dom_string *target,
 	res->data.cdata.ptr[tlen + slen - (b2 - b1)] = '\0';
 
 	res->data.cdata.len = tlen + slen - (b2 - b1);
+	res->data.cdata.size = tlen + slen - (b2 - b1);
 
 	res->base.refcnt = 1;
 

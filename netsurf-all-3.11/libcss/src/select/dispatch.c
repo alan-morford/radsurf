@@ -722,5 +722,9 @@ struct prop_table prop_dispatch[CSS_N_PROPERTIES] = {
 	{
 		PROPERTY_FUNCS(ns_anim_fill),
 		0,
+	},
+	{
+		PROPERTY_FUNCS(scrollbar_width),
+		0,
 	}
 };

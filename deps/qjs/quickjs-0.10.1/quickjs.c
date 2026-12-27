@@ -6675,6 +6675,15 @@ void JS_NetSurfSetGlobals(JSContext *ctx, JSValueConst global, JSValueConst var)
     JS_FreeValue(ctx, ov);
 }
 
+int JS_NetSurfAtomKind(JSContext *ctx, JSAtom atom, uint32_t *idx)
+{
+    if (__JS_AtomIsTaggedInt(atom)) {
+        *idx = __JS_AtomToUInt32(atom);
+        return 0;
+    }
+    return JS_AtomGetKind(ctx, atom) == JS_ATOM_KIND_STRING ? 1 : 2;
+}
+
 JSValue JS_NetSurfGetGlobalVar(JSContext *ctx)
 {
     return js_dup(ctx->global_var_obj);
@@ -45888,6 +45897,37 @@ static JSValue js_re_get_flag(JSContext *ctx, JSValueConst rx, int i)
     return JS_GetProperty(ctx, rx, rt->re_flag_atoms[i]);
 }
 
+/* The flags of a regular expression whose eight flag properties are the
+ * built-in ones, or -1.  (replace() and others get "flags" each time: eight
+ * calls of getters) */
+static int js_regexp_plain_flags(JSContext *ctx, JSValueConst this_val)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(this_val), *f;
+    JSRegExp *re = js_get_regexp(ctx, this_val, false);
+    JSProperty *pr;
+    JSShapeProperty *prs;
+    int i;
+
+    /* (its one own property is lastIndex) */
+    if (!re || p->shape->prop_count != 1 || !p->shape->proto)
+        return -1;
+    p = p->shape->proto;
+    for (i = 0; i < 8; i++) {
+        JSAtom a = i == 6 ? JS_ATOM_global : i == 7 ? JS_ATOM_unicode :
+            ctx->rt->re_flag_atoms[i];
+        if (a == JS_ATOM_NULL)
+            return -1;
+        prs = find_own_property(&pr, p, a);
+        if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_GETSET)
+            return -1;
+        f = pr->u.getset.getter;
+        if (!f || f->class_id != JS_CLASS_C_FUNCTION ||
+            f->u.cfunc.c_function.getter_magic != js_regexp_get_flag)
+            return -1;
+    }
+    return lre_get_flags(str8(re->bytecode));
+}
+
 static JSValue js_regexp_get_flags(JSContext *ctx, JSValueConst this_val)
 {
     char str[8], *p = str;
@@ -45895,6 +45935,29 @@ static JSValue js_regexp_get_flags(JSContext *ctx, JSValueConst this_val)
 
     if (JS_VALUE_GET_TAG(this_val) != JS_TAG_OBJECT)
         return JS_ThrowTypeErrorNotAnObject(ctx);
+
+    res = js_regexp_plain_flags(ctx, this_val);
+    if (res >= 0) {
+        if (res & LRE_FLAG_INDICES)
+            *p++ = 'd';
+        if (res & LRE_FLAG_GLOBAL)
+            *p++ = 'g';
+        if (res & LRE_FLAG_IGNORECASE)
+            *p++ = 'i';
+        if (res & LRE_FLAG_MULTILINE)
+            *p++ = 'm';
+        if (res & LRE_FLAG_DOTALL)
+            *p++ = 's';
+        if (res & LRE_FLAG_UNICODE)
+            *p++ = 'u';
+        if (res & LRE_FLAG_UNICODE_SETS)
+            *p++ = 'v';
+        if (res & LRE_FLAG_STICKY)
+            *p++ = 'y';
+        if (p == str)
+            return JS_AtomToString(ctx, JS_ATOM_empty_string);
+        return js_new_string8_len(ctx, str, p - str);
+    }
 
     res = JS_ToBoolFree(ctx, js_re_get_flag(ctx, this_val, 0));
     if (res < 0)

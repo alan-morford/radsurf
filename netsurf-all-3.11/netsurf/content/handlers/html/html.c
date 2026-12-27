@@ -75,6 +75,7 @@ int html_live_contents;	/* DEBUG: memory reports */
 #include "html/box.h"
 #include "html/box_construct.h"
 #include "html/box_inspect.h"
+#include "html/box_manipulate.h"
 #include "html/form_internal.h"
 #include "html/imagemap.h"
 #include "html/layout.h"
@@ -232,6 +233,10 @@ bool fire_dom_keyboard_event(dom_string *type, dom_node *target,
 	return result;
 }
 
+#ifdef __webos__
+static void html_webos_control_states(html_content *c);
+#endif
+
 /**
  * Perform post-box-creation conversion of a document
  *
@@ -353,6 +358,11 @@ void html_load_event_check(void *p)
 
 	if (htmlc->load_fired)
 		return;
+	if (htmlc->webos_paused) {
+		guit->misc->schedule(HTML_PAUSED_MS, html_load_event_check,
+				htmlc);
+		return;
+	}
 	if (html_load_iframes_pending(htmlc) &&
 	    htmlc->load_wait_ms < HTML_LOAD_WAIT_MS) {
 		htmlc->load_wait_ms += 50;
@@ -370,16 +380,60 @@ void html_load_event_check(void *p)
 /* load events for <iframe>/<object> elements: queued when their content
  * finishes and fired from the scheduler, so a handler that removes the
  * element cannot free a window while its fetch callback is running */
+/* a frame without an address: its document is empty or its srcdoc, and is
+ * there as soon as the frame is in the page */
+static bool html_frame_has_no_src(struct dom_node *node)
+{
+	dom_string *s = NULL;
+	bool none = true;
+
+	if (dom_element_get_attribute(node, corestring_dom_src, &s) ==
+	    DOM_NO_ERR && s != NULL) {
+		none = dom_string_byte_length(s) == 0;
+		dom_string_unref(s);
+	}
+	return none;
+}
+
+/* is it in the page, not in something kept apart from it? */
+static bool html_node_in_page(html_content *htmlc, struct dom_node *node)
+{
+	struct dom_node *n = dom_node_ref(node), *up;
+
+	while (n != NULL && n != (struct dom_node *) htmlc->document) {
+		up = NULL;
+		if (dom_node_get_parent_node(n, &up) != DOM_NO_ERR)
+			up = NULL;
+		dom_node_unref(n);
+		n = up;
+	}
+	if (n == NULL)
+		return false;
+	dom_node_unref(n);
+	return true;
+}
+
 static void html_frame_load_fire(void *p)
 {
 	html_content *htmlc = p;
 	struct dom_node **nodes = htmlc->frame_load_nodes;
 	unsigned int i, n = htmlc->frame_load_count;
 
+	if (htmlc->webos_paused) {
+		guit->misc->schedule(HTML_PAUSED_MS, html_frame_load_fire,
+				htmlc);
+		return;
+	}
 	htmlc->frame_load_nodes = NULL;
 	htmlc->frame_load_count = 0;
 	for (i = 0; i < n; i++) {
-		if (htmlc->jsthread != NULL)
+		uintptr_t v = (uintptr_t) nodes[i];
+		bool empty = (v & 1) != 0;
+		nodes[i] = (struct dom_node *) (v & ~(uintptr_t) 1);
+		/* (one given an address since loads that instead) */
+		if (htmlc->jsthread != NULL &&
+		    (!empty || (html_frame_has_no_src(nodes[i]) &&
+				html_node_in_page(htmlc, nodes[i]))))
 			fire_generic_dom_event(corestring_dom_load, nodes[i],
 					false, false);
 		dom_node_unref(nodes[i]);
@@ -392,7 +446,8 @@ static void html_frame_load_free(html_content *htmlc)
 	unsigned int i;
 	guit->misc->schedule(-1, html_frame_load_fire, htmlc);
 	for (i = 0; i < htmlc->frame_load_count; i++)
-		dom_node_unref(htmlc->frame_load_nodes[i]);
+		dom_node_unref((struct dom_node *) ((uintptr_t)
+				htmlc->frame_load_nodes[i] & ~(uintptr_t) 1));
 	free(htmlc->frame_load_nodes);
 	htmlc->frame_load_nodes = NULL;
 	htmlc->frame_load_count = 0;
@@ -410,6 +465,24 @@ void html_frame_load_queue(html_content *htmlc, struct dom_node *node)
 	htmlc->frame_load_nodes = n;
 	n[htmlc->frame_load_count++] = dom_node_ref(node);
 	guit->misc->schedule(0, html_frame_load_fire, htmlc);
+}
+
+/* exported function documented in html/private.h */
+void html_frame_inserted(html_content *htmlc, struct dom_node *node)
+{
+	unsigned int i, n = htmlc->frame_load_count;
+
+	if (!html_frame_has_no_src(node))
+		return;
+	for (i = 0; i < n; i++)
+		if (((uintptr_t) htmlc->frame_load_nodes[i] & ~(uintptr_t) 1)
+				== (uintptr_t) node)
+			return;
+	html_frame_load_queue(htmlc, node);
+	/* the low bit marks it as one without an address */
+	if (htmlc->frame_load_count > n)
+		htmlc->frame_load_nodes[n] = (struct dom_node *)
+			((uintptr_t) htmlc->frame_load_nodes[n] | 1);
 }
 
 /* Exported interface, see html.h */
@@ -431,6 +504,26 @@ void html_load_event_begin(html_content *htmlc)
 {
 	if (!htmlc->load_fired)
 		guit->misc->schedule(0, html_load_event_check, htmlc);
+}
+
+/** is there a password field in the page?  (for the frontend) */
+bool html_has_password_field(struct hlcache_handle *h);
+bool html_has_password_field(struct hlcache_handle *h)
+{
+	const html_content *c;
+	const struct form *f;
+	const struct form_control *g;
+
+	if (h == NULL || content_get_type(h) != CONTENT_HTML)
+		return false;
+	c = (const html_content *) hlcache_handle_get_content(h);
+	if (c == NULL)
+		return false;
+	for (f = c->forms; f != NULL; f = f->prev)
+		for (g = f->controls; g != NULL; g = g->next)
+			if (g->type == GADGET_PASSWORD)
+				return true;
+	return false;
 }
 
 /* exported function documented in html/private.h */
@@ -514,6 +607,9 @@ void html_webos_ensure_dims(html_content *htmlc)
 
 void html_finish_conversion(html_content *htmlc)
 {
+#ifdef __webos__
+	unsigned int n_added;
+#endif
 	union content_msg_data msg_data;
 	dom_exception exc; /* returned by libdom functions */
 	dom_node *html;
@@ -538,8 +634,9 @@ void html_finish_conversion(html_content *htmlc)
 	 */
 	if (htmlc->select_ctx != NULL) {
 #ifdef __webos__
-		/* rebuild the layout with the new stylesheet */
-		html_webos_document_changed(htmlc);
+		/* rebuild the layout with the new stylesheet (which
+		 * html_css_restyle_key() tells of) */
+		html_webos_tree_changed(htmlc);
 #else
 		NSLOG(netsurf, INFO,
 				"Ignoring style change: NS layout is static.");
@@ -581,6 +678,13 @@ void html_finish_conversion(html_content *htmlc)
 
 	htmlc->box_generation = htmlc->dom_generation;
 #ifdef __webos__
+	/* what changes from here on is noted for the first rebuild */
+	nscss_webos_clear_node_data(html);
+	htmlc->webos_restyle_all = false;
+	n_added = 0;
+	html_css_restyle_check(htmlc, NULL, &n_added);
+	html_webos_control_states(htmlc);
+	nscss_webos_has_forget(htmlc);
 	nsu_getmonotonic_ms(&htmlc->webos_conv_start);
 #endif
 	error = dom_to_box(html, htmlc, html_box_convert_done, &htmlc->box_conversion_context);
@@ -608,6 +712,33 @@ void html_finish_conversion(html_content *htmlc)
  */
 
 static bool html_webos_rebox_ok;
+
+/** the page whose new boxes are being made, while its old ones are whole */
+static html_content *html_webos_rebuilding;
+static int *html_webos_old_bctx;
+static void html_webos_fixed_apply(html_content *c, int x, int y, bool redraw);
+
+/* exported function documented in html/html.h */
+bool html_webos_can_show_old(void)
+{
+	return html_webos_rebuilding != NULL;
+}
+
+/* exported function documented in html/html.h */
+void html_webos_show_old(bool begin)
+{
+	html_content *c = html_webos_rebuilding;
+	int *bctx;
+
+	if (c == NULL)
+		return;
+	bctx = c->bctx;
+	c->bctx = html_webos_old_bctx;
+	html_webos_old_bctx = bctx;
+	/* (fixed boxes are in their first place while boxes are made) */
+	html_webos_fixed_apply(c, begin ? c->webos_fixed_x : 0,
+			begin ? c->webos_fixed_y : 0, false);
+}
 
 static void html_webos_rebox_done(html_content *c, bool success)
 {
@@ -676,6 +807,10 @@ static void html_webos_scroll_redraw(void *p)
 				c->base.height);
 }
 
+/* offsets are being put back: nothing was scrolled */
+static bool html_webos_restoring;
+bool html_webos_scroll_probe;
+
 /* exported function documented in html/private.h */
 void html_webos_scroll_restore(html_content *c, struct box *box)
 {
@@ -688,12 +823,100 @@ void html_webos_scroll_restore(html_content *c, struct box *box)
 			continue;
 		/* the entry stays until shortly after the rebox: layout may
 		 * make the scrollbars more than once */
+		html_webos_restoring = true;
 		if (box->scroll_y != NULL && e->y != 0)
 			scrollbar_set(box->scroll_y, e->y, false);
 		if (box->scroll_x != NULL && e->x != 0)
 			scrollbar_set(box->scroll_x, e->x, false);
+		html_webos_restoring = false;
 		guit->misc->schedule(0, html_webos_scroll_redraw, c);
 		return;
+	}
+}
+
+/* exported function documented in html/private.h */
+bool html_webos_box_scroll(html_content *c, struct box *box, const int *x,
+		const int *y, int *rx, int *ry)
+{
+	uint8_t ox, oy;
+	bool h, v;
+
+	*rx = *ry = 0;
+	if (box->style == NULL || box->parent == NULL || box->gadget != NULL ||
+	    box->object != NULL || box->iframe != NULL)
+		return false;
+	ox = css_computed_overflow_x(box->style);
+	oy = css_computed_overflow_y(box->style);
+	if (ox == CSS_OVERFLOW_VISIBLE && oy == CSS_OVERFLOW_VISIBLE)
+		return true;	/* it stays at 0, 0 */
+	/* (layout does not keep how much is in one that hides it all) */
+	if (box->type == BOX_BR || box->type == BOX_TABLE ||
+	    box->type == BOX_INLINE ||
+	    (ox == CSS_OVERFLOW_HIDDEN && oy == CSS_OVERFLOW_HIDDEN))
+		return false;
+	/* the scrollbars are made when it is drawn: that may be to come */
+	h = ox == CSS_OVERFLOW_SCROLL ||
+		(ox == CSS_OVERFLOW_AUTO && box_hscrollbar_present(box));
+	v = oy == CSS_OVERFLOW_SCROLL ||
+		(oy == CSS_OVERFLOW_AUTO && box_vscrollbar_present(box));
+	if (box_handle_scrollbars(&c->base, box, h, v) != NSERROR_OK)
+		return false;
+	if (x != NULL && box->scroll_x != NULL)
+		scrollbar_set(box->scroll_x, *x, false);
+	if (y != NULL && box->scroll_y != NULL)
+		scrollbar_set(box->scroll_y, *y, false);
+	*rx = scrollbar_get_offset(box->scroll_x);
+	*ry = scrollbar_get_offset(box->scroll_y);
+	return true;
+}
+
+/* tell the elements that were scrolled, once they have come to rest */
+static void html_webos_scrolled_tell(void *p)
+{
+	html_content *c = p;
+	struct dom_node *n[NOF_ELEMENTS(c->webos_scrolled_el)];
+	unsigned int i;
+
+	if (html_webos_rebuilding != NULL && !c->webos_closed) {
+		guit->misc->schedule(20, html_webos_scrolled_tell, c);
+		return;
+	}
+	memcpy(n, c->webos_scrolled_el, sizeof n);
+	memset(c->webos_scrolled_el, 0, sizeof c->webos_scrolled_el);
+	for (i = 0; i < NOF_ELEMENTS(n) && n[i] != NULL; i++) {
+		if (c->jsthread != NULL && !c->webos_paused &&
+		    !c->webos_closed)
+			js_element_scrolled(c->jsthread, n[i]);
+		dom_node_unref(n[i]);
+	}
+}
+
+/* exported function documented in html/private.h */
+void html_webos_scrolled_box(html_content *c, struct box *box)
+{
+	unsigned int i;
+
+	if (html_webos_restoring || box->node == NULL ||
+	    c->jsthread == NULL || c->webos_paused || c->webos_closed)
+		return;
+	for (i = 0; i < NOF_ELEMENTS(c->webos_scrolled_el); i++) {
+		if (c->webos_scrolled_el[i] == NULL)
+			c->webos_scrolled_el[i] = dom_node_ref(box->node);
+		if (c->webos_scrolled_el[i] == box->node)
+			break;
+	}
+	guit->misc->schedule(60, html_webos_scrolled_tell, c);
+}
+
+static void html_webos_scrolled_free(html_content *c)
+{
+	unsigned int i;
+
+	guit->misc->schedule(-1, html_webos_scrolled_tell, c);
+	for (i = 0; i < NOF_ELEMENTS(c->webos_scrolled_el); i++) {
+		if (c->webos_scrolled_el[i] != NULL)
+			dom_node_unref(c->webos_scrolled_el[i]);
+		c->webos_scrolled_el[i] = NULL;
 	}
 }
 
@@ -718,6 +941,23 @@ static bool html_webos_navigating_away(html_content *c)
 		if (bw->loading_content != NULL)
 			return true;
 	return false;
+}
+
+/* exported variable documented in html/private.h */
+colour html_webos_caret_colour;
+bool html_webos_caret_fixed;
+int html_webos_caret_dx, html_webos_caret_dy;
+
+/* exported function documented in html/private.h */
+void html_webos_caret_note(const struct box *box)
+{
+	html_webos_caret_colour = textarea_caret_colour(
+			box->gadget->data.text.ta);
+	html_webos_caret_fixed = false;
+	for (; box != NULL; box = box->parent)
+		if (box->style != NULL && css_computed_position(box->style) ==
+				CSS_POSITION_FIXED)
+			html_webos_caret_fixed = true;
 }
 
 /* show the caret of the focused text control again, after a new layout */
@@ -747,18 +987,43 @@ bool html_webos_type_ahead(struct content *cc, const char *keys, int len)
 	struct form_control *g;
 	struct box *b;
 	int x, y, h, bx, by;
+	char all[HTML_TYPED_MAX + 1 + 64];
+	int i;
 
-	if (c->webos_closed || c->reflowing || c->layout == NULL ||
+	if (c->webos_typed_n > 0 || c->webos_key_now != 0) {
+		/* letters taken but held back come first, then the one the
+		 * page is being told of */
+		for (i = 0; i < c->webos_typed_n; i++)
+			all[i] = (char)c->webos_typed[i];
+		if (c->webos_key_now != 0)
+			all[i++] = c->webos_key_now;
+		if (len > 64)
+			len = 64;
+		if (len > 0)
+			memcpy(all + i, keys, len);
+		len += i;
+		keys = all;
+	}
+
+	if (len <= 0 || c->webos_closed || c->reflowing || c->layout == NULL ||
 	    c->focus_type != HTML_FOCUS_TEXTAREA)
 		return false;
 	b = c->focus_owner.textarea;
 	if (b == NULL || (g = b->gadget) == NULL || g->box != b ||
 	    (g->type != GADGET_TEXTBOX && g->type != GADGET_PASSWORD &&
 	     g->type != GADGET_TEXTAREA) || g->data.text.ta == NULL ||
-	    !textarea_preview(g->data.text.ta, keys, len, &x, &y, &h))
+	    len > (int) sizeof all)
+		return false;
+	/* with the capitals they will get */
+	for (i = 0; i < len; i++) {
+		uint8_t k = keys[i];
+		all[i] = k < 0x80 ? html_webos_autocap(c, all, i, k, false) : k;
+	}
+	if (!textarea_preview(g->data.text.ta, all, len, &x, &y, &h))
 		return false;
 
 	box_coords(b, &bx, &by);
+	html_webos_caret_note(b);
 	msg.caret.type = CONTENT_CARET_SET_POS;
 	msg.caret.pos.x = x + bx;
 	msg.caret.pos.y = y + by;
@@ -830,6 +1095,103 @@ static unsigned int html_webos_control_boxes(html_content *c,
 
 static void html_webos_fixed_apply(html_content *c, int x, int y, bool redraw);
 
+/** Mark the form controls whose state selectors asked for, and which is not
+ * what it was (typing, tapping and scripts change it, not attributes) */
+static void html_webos_control_states(html_content *c)
+{
+	struct form *f;
+	struct form_control *g;
+
+	for (f = c->forms; f != NULL; f = f->prev) {
+		for (g = f->controls; g != NULL; g = g->next) {
+			unsigned int st;
+			if (g->node == NULL || (*dom_node_style_bits(g->node) &
+					DOM_STYLE_DEP_STATE) == 0)
+				continue;
+			st = nscss_form_state(g->node) | 0x8000;
+			if (g->type == GADGET_CHECKBOX ||
+			    g->type == GADGET_RADIO) {
+				bool on = false;
+				dom_html_input_element_get_checked(
+					(dom_html_input_element *) g->node, &on);
+				st |= on ? 0x4000 : 0;
+			}
+			if (st != g->webos_state)
+				dom_node_style_mark(g->node, DOM_STYLE_AGAIN);
+			g->webos_state = st;
+		}
+	}
+}
+
+#ifdef NS_RESTYLE_CHECK
+static void html_webos_rebox(void *p);
+
+/** Diagnostic: do styles taken over equal those of a full restyle? */
+static void html_webos_restyle_check(html_content *c)
+{
+	static bool busy;
+	static struct { dom_node *n; void *nd; } *a;
+	dom_node *n = NULL, *x;
+	unsigned int cnt = 0, cap = 0, i, bad = 0;
+
+	if (busy || c->webos_restyle_cq ||	/* (known to be outdated) */
+	    dom_document_get_document_element(c->document,
+			(void *) &n) != DOM_NO_ERR || n == NULL)
+		return;
+	busy = true;
+	while (n != NULL) {
+		dom_node_type t;
+		if (dom_node_get_node_type(n, &t) == DOM_NO_ERR &&
+		    t == DOM_ELEMENT_NODE) {
+			if (cnt == cap)
+				a = realloc(a, (cap = cap * 2 + 256) *
+						sizeof(*a));
+			a[cnt].n = dom_node_ref(n);
+			a[cnt++].nd = nscss_node_data_detach(n);
+		}
+		x = NULL;
+		dom_node_get_first_child(n, &x);
+		while (x == NULL && n != NULL) {
+			dom_node *up = NULL;
+			dom_node_get_next_sibling(n, &x);
+			if (x == NULL)
+				dom_node_get_parent_node(n, &up);
+			dom_node_unref(n);
+			n = x != NULL ? NULL : up;
+		}
+		if (n != NULL)
+			dom_node_unref(n);
+		n = x;
+	}
+	c->webos_restyle_all = true;
+	html_webos_rebox(c);
+	for (i = 0; i < cnt; i++) {
+		void *now = nscss_node_data_detach(a[i].n);
+		/* (nothing inside display:none is selected for) */
+		if (a[i].nd != NULL && now != NULL &&
+		    !css_node_data_same_styles(a[i].nd, now) && bad++ < 8) {
+			dom_string *nm = NULL, *cl = NULL;
+			dom_node_get_node_name(a[i].n, &nm);
+			dom_element_get_attribute(a[i].n, corestring_dom_class,
+					&cl);
+			fprintf(stderr, "RESTYLE DIFF %s .%.60s bits %x\n",
+				nm ? dom_string_data(nm) : "?",
+				cl ? dom_string_data(cl) : "",
+				*dom_node_style_bits(a[i].n));
+			if (nm) dom_string_unref(nm);
+			if (cl) dom_string_unref(cl);
+		}
+		nscss_node_data_restore(a[i].n, a[i].nd);
+		nscss_node_data_restore(a[i].n, now);
+		dom_node_unref(a[i].n);
+	}
+	fprintf(stderr, "RESTYLE CHECK %u elements, %u differ\n", cnt, bad);
+	free(a);
+	a = NULL;
+	busy = false;
+}
+#endif
+
 static void html_webos_rebox(void *p)
 {
 	html_content *c = p;
@@ -842,10 +1204,17 @@ static void html_webos_rebox(void *p)
 	struct html_webos_control_box *ctl_boxes = NULL;
 	unsigned int n_ctl, ci;
 	uint64_t t0, t1, tb;
+	css_stylesheet *added[8];	/* sheets */
+	unsigned int n_added;
+	bool part;
 
 	c->webos_rebox_pending = false;
 	if (c->aborted || c->webos_closed)
 		return;
+	if (c->webos_paused) {
+		c->webos_paused_layout = true;
+		return;
+	}
 	if (html_webos_navigating_away(c)) {
 		/* not now: kept for when the navigation is cancelled */
 		c->webos_rebox_pending = true;
@@ -894,13 +1263,26 @@ static void html_webos_rebox(void *p)
 	c->focus_type = HTML_FOCUS_SELF;
 	c->focus_owner.self = true;
 
-	/* a new selection context picks up stylesheets added since */
 	old_select = c->select_ctx;
-	c->select_ctx = NULL;
-	if (html_css_new_selection_context(c, &c->select_ctx) != NSERROR_OK) {
-		c->select_ctx = old_select;
-		dom_node_unref(html);
-		return;
+	n_added = NOF_ELEMENTS(added);
+	html_webos_control_states(c);
+	part = html_css_restyle_check(c, added, &n_added) &&
+			!c->webos_restyle_all && !c->webos_shadow;
+#ifdef NS_STALL
+	fprintf(stderr, "RESTYLE part %d: all %d shadow %d added %u of %u\n",
+			part, c->webos_restyle_all, c->webos_shadow, n_added,
+			c->webos_restyle_nsheets);
+#endif
+	if (!part || n_added > 0) {
+		/* a new selection context picks up stylesheets added since */
+		c->select_ctx = NULL;
+		if (html_css_new_selection_context(c, &c->select_ctx) !=
+		    NSERROR_OK) {
+			c->select_ctx = old_select;
+			c->webos_restyle_all = true;
+			dom_node_unref(html);
+			return;
+		}
 	}
 
 	old_bctx = c->bctx;
@@ -918,7 +1300,17 @@ static void html_webos_rebox(void *p)
 	c->iframe = NULL;
 	html_object_rebox_begin(c);
 
-	nscss_webos_clear_node_data(html);
+	if (part) {
+		nscss_webos_restyle_changed(c, html, c->webos_restyle_cq,
+				added, n_added);
+	} else {
+		nscss_webos_has_forget(c);
+		nscss_webos_clear_node_data(html);
+	}
+	/* (true if this rebuild fails; set again by changes from here on) */
+	c->webos_restyle_all = false;
+	c->webos_restyle_cq = false;
+	c->webos_restyle_part = part;
 	html_cq_invalidate();
 
 	/* a control gets its box when it is built; inside something no longer
@@ -932,8 +1324,15 @@ static void html_webos_rebox(void *p)
 
 	html_webos_rebox_ok = false;
 	c->box_generation = c->dom_generation;
+	if (!c->webos_script_layout && html_webos_rebuilding == NULL) {
+		html_webos_old_bctx = old_bctx;
+		html_webos_rebuilding = c;
+	}
 	if (dom_to_box_sync(html, c, html_webos_rebox_done) != NSERROR_OK)
 		html_webos_rebox_ok = false;
+	if (html_webos_rebuilding == c)
+		html_webos_rebuilding = NULL;
+	c->webos_restyle_part = false;
 	nsu_getmonotonic_ms(&tb);
 	dom_node_unref(html);
 
@@ -948,14 +1347,18 @@ static void html_webos_rebox(void *p)
 		c->layout = old_layout;
 		c->bctx = old_bctx;
 		c->iframe = old_iframes;
-		css_select_ctx_destroy(c->select_ctx);
-		c->select_ctx = old_select;
+		if (c->select_ctx != old_select) {
+			css_select_ctx_destroy(c->select_ctx);
+			c->select_ctx = old_select;
+		}
+		c->webos_restyle_all = true;
 		html_webos_fixed_apply(c, c->webos_fixed_x, c->webos_fixed_y,
 				false);
 		return;
 	}
 	free(ctl_boxes);
-	css_select_ctx_destroy(old_select);
+	if (c->select_ctx != old_select)
+		css_select_ctx_destroy(old_select);
 	html_object_rebox_end(c, true);
 
 	/* iframes: those still in the page keep their window */
@@ -1002,9 +1405,22 @@ static void html_webos_rebox(void *p)
 	nsu_getmonotonic_ms(&t1);
 	c->webos_rebox_ms = (unsigned int)(t1 - t0);
 	c->webos_rebox_count++;
-	fprintf(stderr, "REBOX %u took %u ms (boxes %u)\n",
+#ifdef NS_STALL
+	{ extern unsigned int nscss_stat[12];
+	fprintf(stderr, "RESTYLE reused %u vars %u new %u | cleared: again %u "
+		"place %u inline %u container %u above %u changed %u sheet %u\n", nscss_stat[0],
+		nscss_stat[1], nscss_stat[2], nscss_stat[3], nscss_stat[4],
+		nscss_stat[5], nscss_stat[6], nscss_stat[7],
+		nscss_stat[8], nscss_stat[9]);
+	memset(nscss_stat, 0, 12 * sizeof(int)); }
+#endif
+	fprintf(stderr, "REBOX %u took %u ms (boxes %u%s)\n",
 	      c->webos_rebox_count, c->webos_rebox_ms,
-	      (unsigned int)(tb - t0));
+	      (unsigned int)(tb - t0), part ? "" : ", all styles");
+#ifdef NS_RESTYLE_CHECK
+	if (part)
+		html_webos_restyle_check(c);
+#endif
 }
 
 /* exported function documented in html/private.h */
@@ -1021,10 +1437,49 @@ void html_webos_debug_content(FILE *f, struct content *cc)
 		cc->llcache ? nsurl_access(llcache_handle_get_url(cc->llcache)) : "-");
 }
 
+unsigned int html_webos_paused_n;
+
+/* exported function documented in html/private.h */
+void html_webos_pause(struct content *cc, bool pause)
+{
+	html_content *c = (html_content *) cc;
+
+	if (c->webos_paused == pause)
+		return;
+	/* (a page still being parsed is given up, html_stop()) */
+	if (pause && (c->webos_closed || c->aborted ||
+		      (cc->status != CONTENT_STATUS_READY &&
+		       cc->status != CONTENT_STATUS_DONE)))
+		return;
+	c->webos_paused = pause;
+	html_webos_paused_n += pause ? 1 : -1;
+	if (c->jsthread != NULL)
+		js_pausethread(c->jsthread, pause);
+	if (pause) {
+		c->webos_paused_layout = c->webos_rebox_pending ||
+				c->object_reformat_pending;
+		c->webos_paused_scripts = false;
+		guit->misc->schedule(-1, html_webos_rebox, c);
+		c->webos_rebox_pending = false;
+		guit->misc->schedule(-1, html_object_reformat_cb, c);
+		c->object_reformat_pending = false;
+		return;
+	}
+	if (c->webos_closed)
+		return;
+	if (c->webos_paused_layout)
+		html_webos_tree_changed(c);
+	if (c->webos_paused_scripts && c->jsthread != NULL) {
+		html_script_exec(c, false);
+		html_webos_run_deferred(c);
+	}
+}
+
 bool html_webos_defer_scripts(html_content *htmlc)
 {
 	uint64_t now = 0;
 	if (htmlc != NULL && (htmlc->webos_closed ||
+			      htmlc->webos_paused ||
 			      html_webos_navigating_away(htmlc)))
 		return true;
 	if (htmlc == NULL || htmlc->box_conversion_context == NULL ||
@@ -1042,7 +1497,7 @@ bool html_webos_rebox_sync(html_content *c)
 	if (c->base.locked || c->reflowing ||
 	    c->box_conversion_context != NULL || c->layout == NULL ||
 	    c->had_initial_layout == false || c->select_ctx == NULL ||
-	    c->aborted || c->webos_closed ||
+	    c->aborted || c->webos_closed || c->webos_paused ||
 	    (c->base.status != CONTENT_STATUS_READY &&
 	     c->base.status != CONTENT_STATUS_DONE))
 		return false;
@@ -1117,10 +1572,21 @@ budget:
 
 void html_webos_document_changed(html_content *htmlc)
 {
+	htmlc->webos_restyle_all = true;
+	html_webos_tree_changed(htmlc);
+}
+
+/* exported function documented in html/private.h */
+void html_webos_tree_changed(html_content *htmlc)
+{
 	unsigned int delay;
 
 	htmlc->dom_generation++;
 
+	if (htmlc->webos_paused) {
+		htmlc->webos_paused_layout = true;
+		return;
+	}
 	if (htmlc->webos_rebox_pending || htmlc->had_initial_layout == false ||
 	    htmlc->box_conversion_context != NULL || htmlc->layout == NULL ||
 	    htmlc->aborted)
@@ -1957,10 +2423,16 @@ void html_webos_scrolled(struct hlcache_handle *h, int x, int y, int w, int ht)
 		c->webos_fixed_x = x;
 	if (c->webos_fixed_y > y)
 		c->webos_fixed_y = y;
+	html_webos_caret_dx = c->webos_fixed_x - c->webos_fixed_ax;
+	html_webos_caret_dy = c->webos_fixed_y - c->webos_fixed_ay;
+	if (!html_webos_caret_fixed || c->focus_type != HTML_FOCUS_TEXTAREA)
+		html_webos_caret_dx = html_webos_caret_dy = 0;
 	html_webos_fixed_apply(c, c->webos_fixed_x, c->webos_fixed_y, true);
 
+	/* (no scripts while boxes are made: the next redraw tells them) */
 	if ((x != c->webos_scrolled_x || y != c->webos_scrolled_y) &&
-	    c->jsthread != NULL) {
+	    html_webos_rebuilding == NULL && c->jsthread != NULL &&
+	    !c->webos_paused) {
 		c->webos_scrolled_x = x;
 		c->webos_scrolled_y = y;
 		js_fire_event(c->jsthread, "scroll", c->document, NULL);
@@ -2043,7 +2515,7 @@ static void html_reformat(struct content *c, int width, int height)
 	if (htmlc->had_initial_layout == false &&
 	    htmlc->dom_generation != htmlc->box_generation) {
 		htmlc->had_initial_layout = true;
-		html_webos_document_changed(htmlc);
+		html_webos_tree_changed(htmlc);
 	}
 #endif
 	if (!htmlc->had_initial_layout) {
@@ -2061,6 +2533,7 @@ static void html_reformat(struct content *c, int width, int height)
 		 * A big page that is still loading will change again soon:
 		 * wait, so that one rebuild does for all */
 		htmlc->dom_generation++;
+		htmlc->webos_restyle_cq = true;
 		if (!htmlc->webos_rebox_pending) {
 			unsigned int delay = 10;
 			if (ms_after - ms_before > 60)
@@ -2206,6 +2679,7 @@ static void html_destroy(struct content *c)
 	guit->misc->schedule(-1, html_load_event_check, html);
 	html_frame_load_free(html);
 	html_css_sync_select_ctx_free(html);
+	html_css_sync_big_free(html);
 	guit->misc->schedule(-1, html_webos_rebox, html);
 	guit->misc->schedule(-1, html_webos_old_trees_free, html);
 	guit->misc->schedule(-1, html_webos_scroll_redraw, html);
@@ -2214,10 +2688,13 @@ static void html_destroy(struct content *c)
 		dom_node_unref(html->hover_node);
 		html->hover_node = NULL;
 	}
+	html_webos_typed_free(html);
+	html_webos_assist_forget(html);
 	html_webos_focus_free(html);
 	html_login_forget(html);
 	guit->misc->schedule(-1, html_webos_scroll_expire, html);
 	html_webos_scroll_clear(html);
+	html_webos_scrolled_free(html);
 #endif
 	/* If we're still converting a layout, cancel it */
 	if (html->box_conversion_context != NULL) {
@@ -2292,6 +2769,9 @@ static void html_destroy(struct content *c)
 	}
 
 	html_cq_destroy(html);
+	nscss_webos_has_forget(html);
+	free(html->webos_restyle_sheets);
+	html->webos_restyle_sheets = NULL;
 
 	/* Destroy selection context */
 	if (html->select_ctx != NULL) {
@@ -2382,7 +2862,10 @@ static nserror html_close(struct content *c)
 	/* clear the html content reference to the browser window */
 	htmlc->bw = NULL;
 #ifdef __webos__
+	html_webos_pause(c, false);
 	htmlc->webos_closed = true;
+	html_webos_typed_free(htmlc);
+	html_webos_assist_forget(htmlc);
 	html_login_forget(htmlc);
 #endif
 
@@ -2556,6 +3039,11 @@ static bool
 html_scroll_at_point(struct content *c, int x, int y, int scrx, int scry)
 {
 	html_content *html = (html_content *) c;
+#ifdef __webos__
+	/* a box's own scrolling would call scripts, and is saved already */
+	if (html_webos_rebuilding != NULL)
+		return false;
+#endif
 
 	struct box *box = html->layout;
 	struct box *next;
@@ -2584,7 +3072,7 @@ html_scroll_at_point(struct content *c, int x, int y, int scrx, int scry)
 		}
 
 		/* Pass into textarea widget */
-		if (box->gadget && (box->gadget->type == GADGET_TEXTAREA ||
+		if (!html_webos_scroll_probe && box->gadget && (box->gadget->type == GADGET_TEXTAREA ||
 				box->gadget->type == GADGET_PASSWORD ||
 				box->gadget->type == GADGET_TEXTBOX) &&
 				textarea_scroll(box->gadget->data.text.ta,
@@ -2597,6 +3085,19 @@ html_scroll_at_point(struct content *c, int x, int y, int scrx, int scry)
 				scrx, scry) == true)
 			return true;
 
+#ifdef __webos__
+		/* rebuilt and not drawn yet: its scrollbars are to be made */
+		if (box->scroll_x == NULL && box->scroll_y == NULL) {
+			int px, py;
+			html_webos_box_scroll(html, box, NULL, NULL, &px, &py);
+		}
+		if (html_webos_scroll_probe &&
+		    ((scry != 0 && scrollbar_get_range(box->scroll_y) > 0) ||
+		     (scrx != 0 && scrollbar_get_range(box->scroll_x) > 0)))
+			return true;
+		if (html_webos_scroll_probe)
+			continue;
+#endif
 		/* Handle box scrollbars */
 		if (box->scroll_y && scrollbar_scroll(box->scroll_y, scry))
 			handled_scroll = true;

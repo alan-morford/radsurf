@@ -25,6 +25,8 @@ typedef struct hash_entry {
 	struct hash_entry *next;
 	lwc_string *need_attr;	/* rightmost compound needs this attribute */
 	bool need_root;		/* ... or :root */
+	bool nested;		/* what is around the node may matter to an
+				 * :is() or :not() in it */
 	struct hash_entry *skip;	/* universal chain: first later entry
 					 * with other needs */
 	struct hash_entry *tail;	/* chain heads: last entry */
@@ -92,8 +94,60 @@ static bool _entry_possible(const hash_entry *e,
 	return has;
 }
 
+uint32_t css__nested_names[16];
+
+/* whether s looks around the node in ways its chain bloom doesn't tell;
+ * notes the names it does that with */
+static bool _nested_names(const css_selector *s, bool inside)
+{
+	bool first = true, found = false;
+
+	for (; s != NULL; s = s->combinator, first = false) {
+		const css_selector_detail *d = &s->data;
+		for (;; d++) {
+			const struct css_has *h;
+			switch (d->type) {
+			case CSS_SELECTOR_CLASS:
+			case CSS_SELECTOR_ID:
+			case CSS_SELECTOR_ELEMENT:
+				if (inside || (!first && d->negate != 0)) {
+					lwc_hash v = 0;
+					lwc_string_caseless_hash_value(
+							d->qname.name, &v);
+					css__nested_names[(v >> 5) & 15] |=
+							1u << (v & 31);
+					found = true;
+				}
+				break;
+			case CSS_SELECTOR_IS:
+			case CSS_SELECTOR_HOST:
+			case CSS_SELECTOR_SLOTTED:
+				for (h = d->value.has; h != NULL; h = h->next)
+					found |= _nested_names(h->sel, true);
+				break;
+			default:	/* (:has() answers are watched) */
+				break;
+			}
+			if (d->next == 0)
+				break;
+		}
+	}
+	return found;
+}
+
+/* the node's style depends on the names this entry wants around it */
+static inline void _note_asked(const hash_entry *e,
+		const struct css_hash_selection_requirments *req)
+{
+	if (req->asked == NULL)
+		return;
+	css_bloom_merge(e->sel_chain_bloom, req->asked);
+	if (e->nested)
+		*req->asked_nested = true;
+}
+
 typedef struct hash_t {
-#define DEFAULT_SLOTS (1<<6)
+#define DEFAULT_SLOTS (1<<2)	/* (_hash_grow makes them more) */
 	size_t n_slots;
 	size_t n_used;		/* selectors in the table: it grows */
 
@@ -101,13 +155,16 @@ typedef struct hash_t {
 } hash_t;
 
 struct css_selector_hash {
+	/* (first, side by side: all that is read for most sheets) */
+	struct css_hash_names names;	/* ever inserted in the tables */
+	hash_entry universal;
+
 	hash_t elements;
 
 	hash_t classes;
 
 	hash_t ids;
 
-	hash_entry universal;
 	bool universal_skips;	/* universal chain's skip pointers valid */
 
 	size_t hash_size;
@@ -357,9 +414,39 @@ static css_error _table_insert(css_selector_hash *ctx, hash_t *t, int kind,
 	error = _insert_into_chain(ctx,
 			&t->slots[_hash_name(name) & (t->n_slots - 1)],
 			selector);
-	if (error == CSS_OK)
+	if (error == CSS_OK) {
 		t->n_used++;
+		css__hash_names_add(&ctx->names, kind, _hash_name(name));
+	}
 	return error;
+}
+
+/* exported function documented in hash.h */
+void css__hash_names_add(struct css_hash_names *names, int kind,
+		lwc_hash hash)
+{
+	uint32_t bit = 1u << (hash & 31);
+
+	if (kind == 1)
+		names->classes[(hash >> 5) & 3] |= bit;
+	else if (kind == 2)
+		names->id |= bit;
+	else
+		names->element |= bit;
+}
+
+/* exported function documented in hash.h */
+bool css__selector_hash_possible(const css_selector_hash *hash,
+		const struct css_hash_names *node)
+{
+	const struct css_hash_names *n = &hash->names;
+
+	return hash->universal.sel != NULL ||
+		((n->element & node->element) | (n->id & node->id) |
+		 (n->classes[0] & node->classes[0]) |
+		 (n->classes[1] & node->classes[1]) |
+		 (n->classes[2] & node->classes[2]) |
+		 (n->classes[3] & node->classes[3])) != 0;
 }
 
 /**
@@ -506,6 +593,7 @@ css_error css__selector_hash_find(css_selector_hash *hash,
 				return css_error_from_lwc_error(lerror);
 
 			if (match && RULE_HAS_BYTECODE(head)) {
+				_note_asked(head, req);
 				if (css_bloom_in_bloom(
 						head->sel_chain_bloom,
 						req->node_bloom) &&
@@ -582,6 +670,7 @@ css_error css__selector_hash_find_by_class(css_selector_hash *hash,
 					return css_error_from_lwc_error(lerror);
 
 				if (match && RULE_HAS_BYTECODE(head)) {
+					_note_asked(head, req);
 					if (css_bloom_in_bloom(
 							head->sel_chain_bloom,
 							req->node_bloom) &&
@@ -665,6 +754,7 @@ css_error css__selector_hash_find_by_id(css_selector_hash *hash,
 					return css_error_from_lwc_error(lerror);
 
 				if (match && RULE_HAS_BYTECODE(head)) {
+					_note_asked(head, req);
 					if (css_bloom_in_bloom(
 							head->sel_chain_bloom,
 							req->node_bloom) &&
@@ -737,6 +827,7 @@ static const hash_entry *_universal_from(const hash_entry *head,
 			head = head->skip;
 			continue;
 		}
+		_note_asked(head, req);
 		if (css_bloom_in_bloom(head->sel_chain_bloom,
 				req->node_bloom) &&
 		    RULE_HAS_BYTECODE(head) &&
@@ -974,6 +1065,7 @@ css_error _insert_into_chain(css_selector_hash *ctx, hash_entry *head,
 		head->unsorted = false;
 		_chain_bloom_generate(selector, head->sel_chain_bloom);
 		_entry_needs(head);
+		head->nested = _nested_names(selector, false);
 	} else {
 		/* append; the chain is sorted (ascending specificity, then
 		 * rule index) when it is first searched.  Sorted insertion
@@ -999,6 +1091,7 @@ css_error _insert_into_chain(css_selector_hash *ctx, hash_entry *head,
 		entry->sel = selector;
 		_chain_bloom_generate(selector, entry->sel_chain_bloom);
 		_entry_needs(entry);
+		entry->nested = _nested_names(selector, false);
 
 		ctx->hash_size += sizeof(hash_entry);
 	}
@@ -1087,8 +1180,15 @@ css_error _remove_from_chain(css_selector_hash *ctx, hash_entry *head,
 
 	if (prev == NULL) {
 		if (search->next != NULL) {
-			head->sel = search->next->sel;
-			head->next = search->next->next;
+			/* all of it: its bloom and needs, too (upstream
+			 * kept those of the removed selector) */
+			hash_entry *second = head->next;
+			bool unsorted = head->unsorted;
+
+			*head = *second;
+			head->unsorted = unsorted;
+			free(second);
+			ctx->hash_size -= sizeof(hash_entry);
 		} else {
 			head->sel = NULL;
 			head->next = NULL;
@@ -1145,6 +1245,7 @@ css_error _iterate_elements(
 				return css_error_from_lwc_error(lerror);
 
 			if (match && RULE_HAS_BYTECODE(head)) {
+				_note_asked(head, req);
 				if (css_bloom_in_bloom(
 						head->sel_chain_bloom,
 						req->node_bloom) &&
@@ -1201,6 +1302,7 @@ css_error _iterate_classes(
 					return css_error_from_lwc_error(lerror);
 
 				if (match && RULE_HAS_BYTECODE(head)) {
+					_note_asked(head, req);
 					if (css_bloom_in_bloom(
 							head->sel_chain_bloom,
 							req->node_bloom) &&
@@ -1264,6 +1366,7 @@ css_error _iterate_ids(
 					return css_error_from_lwc_error(lerror);
 
 				if (match && RULE_HAS_BYTECODE(head)) {
+					_note_asked(head, req);
 					if (css_bloom_in_bloom(
 							head->sel_chain_bloom,
 							req->node_bloom) &&

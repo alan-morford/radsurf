@@ -120,6 +120,7 @@ void duk_destroy_heap(duk_context *ctx);
 void duk_get_memory_functions(duk_context *ctx, duk_memory_functions *out);
 void duk_gc(duk_context *ctx, duk_uint_t flags);
 duk_idx_t duk_qjs_push_thread(duk_context *ctx);
+duk_idx_t duk_qjs_push_collection(duk_context *ctx, int named);
 #define duk_push_thread(ctx) duk_qjs_push_thread(ctx)
 duk_context *duk_require_context(duk_context *ctx, duk_idx_t idx);
 void duk_set_global_object(duk_context *ctx);

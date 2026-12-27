@@ -111,6 +111,11 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv, jsthread **th
 nserror js_closethread(jsthread *thread);
 
 /**
+ * Hold the promise jobs of a page the user stopped, or let them go on
+ */
+void js_pausethread(jsthread *thread, bool pause);
+
+/**
  * Destroy a javascript thread
  *
  * This should be called when the browsing context is done with the thread.
@@ -139,6 +144,11 @@ void js_set_current_script(jsthread *thread, struct dom_node *node);
  * runs asynchronously.  name is its URL (a made-up one for inline modules).
  */
 bool js_exec_module(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name);
+
+/**
+ * An element has been scrolled: fire its scroll events.
+ */
+void js_element_scrolled(jsthread *thread, struct dom_node *node);
 
 /**
  * A label was clicked: focus its control and click it, as the user would.

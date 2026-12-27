@@ -929,6 +929,8 @@ JS_EXTERN JSValue JS_EvalThis2(JSContext *ctx, JSValueConst this_obj,
 JS_EXTERN JSValue JS_GetGlobalObject(JSContext *ctx);
 JS_EXTERN void JS_NetSurfSetGlobals(JSContext *ctx, JSValueConst global, JSValueConst var);
 JS_EXTERN JSValue JS_NetSurfGetGlobalVar(JSContext *ctx);
+/* 0: an index, put in *idx, 1: another name, 2: a symbol */
+JS_EXTERN int JS_NetSurfAtomKind(JSContext *ctx, JSAtom atom, uint32_t *idx);
 JS_EXTERN void JS_NetSurfSetNamedGlobal(JSValue (*f)(JSContext *ctx, JSAtom name));
 JS_EXTERN void JS_NetSurfSetDynImport(bool (*f)(JSContext *, const char *,
                                                 const char *, JSValueConst *));

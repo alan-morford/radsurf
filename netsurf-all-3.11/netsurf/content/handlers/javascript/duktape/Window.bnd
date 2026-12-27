@@ -160,7 +160,9 @@ window_schedule_callback(void *p)
 	}
 	/* the page is not laid out yet: let that finish first */
 	if (html_webos_defer_scripts(priv->owner->htmlc)) {
-		guit->misc->schedule(25, window_schedule_callback, priv);
+		guit->misc->schedule(priv->owner->htmlc->webos_paused ?
+				HTML_PAUSED_MS : 25,
+				window_schedule_callback, priv);
 		return;
 	}
 	/* "no answer in 15 seconds" means 15 seconds in which there could

@@ -79,6 +79,7 @@ typedef struct plot_style_s {
 	colour stroke_colour; /**< Colour of stroke */
 	plot_operation_type_t fill_type; /**< Fill plot type */
 	colour fill_colour; /**< Colour of fill */
+	bool fill_evenodd; /**< Paths: even-odd rule, not non-zero */
 } plot_style_t;
 
 

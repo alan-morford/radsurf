@@ -44,6 +44,8 @@ typedef struct css_language {
 
 	bool in_has;			/**< Parsing what is in :has() */
 	bool in_slotted;		/**< At a ::slotted() */
+	bool in_rule;			/**< Parsing a style rule's selectors */
+	uint16_t bars;			/**< ::-webkit-scrollbar seen in them */
 #define CSS_HAS_TABLE 32
 	struct css_has *has_table[CSS_HAS_TABLE]; /**< The :has() lists seen,
 					 * a reference to each */

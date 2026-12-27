@@ -1,0 +1,17 @@
+<!DOCTYPE html><style>body{margin:0;font:14px sans-serif}.r{display:flex;margin:4px}.b{width:150px;height:32px;margin:2px;border:none;color:#fff}
+.b1{background:linear-gradient(90deg,#47bfff 5%,#1a44c2 60%);background-position:25%;background-size:330% 100%}
+.b2{background:linear-gradient(90deg,#47bfff 5%,#1a44c2 60%)}
+.b3{background:linear-gradient(90deg,#47bfff 5%,#1a44c2 60%) 25% / 330% 100%}
+.b4{background:linear-gradient(red,blue) 0 0 / 100% 200%}
+.b5{background:linear-gradient(red,blue) 0 0 / 20px 10px}
+.k{width:34px;height:34px;padding:0;border:none;background:#1a9fff;color:#fff;display:flex;align-items:center;justify-content:center}
+.k svg{width:18px;transition:transform .2s}</style>
+<div class=r><button class="b b1">one</button><button class="b b2">two</button><button class="b b3">three</button><div class="b b1">four</div><div class="b b4">five</div><div class="b b5">six</div></div>
+<div class=r><button class=k><svg style="display:flex" viewBox="0 0 18 18"><path fill="currentColor" d="M2 2h14v14h-14z"/></svg></button>
+<button class=k><svg viewBox="0 0 18 18"><path fill="currentColor" d="M2 2h14v14h-14z"/></svg></button>
+<button class=k><svg style="display:block" viewBox="0 0 18 18"><path fill="currentColor" d="M2 2h14v14h-14z"/></svg></button>
+<button class=k style="display:block"><svg style="display:flex" viewBox="0 0 18 18"><path fill="currentColor" d="M2 2h14v14h-14z"/></svg></button>
+<div class=k><svg style="display:flex" viewBox="0 0 18 9"><path fill="currentColor" d="M2 2h14v5h-14z"/></svg></div>
+<div class=k><svg style="display:grid" viewBox="0 0 18 18"><path fill="currentColor" d="M2 2h14v14h-14z"/></svg></div>
+<div class=k><img style="display:flex;width:18px" src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs="></div></div>
+<script>onload=function(){setTimeout(function(){console.log('SFG '+[].map.call(document.querySelectorAll('svg,img'),function(e){var r=e.getBoundingClientRect(),p=e.parentNode.getBoundingClientRect();return [r.left-p.left,r.top-p.top,r.width,r.height].map(Math.round)}).join(' | '))},300)}</script>

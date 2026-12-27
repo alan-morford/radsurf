@@ -15,6 +15,10 @@
 /** set by the front end; must not touch the page being worked on */
 extern void (*webos_busy_hook)(void);
 
+/** the same for jobs that leave the page shown alone, as scripts do: it can be
+ * scrolled and drawn meanwhile */
+extern void (*webos_page_hook)(void);
+
 /** to be put where a long job passes often; costs a counter mostly */
 #define WEBOS_BUSY() do {						\
 		static unsigned int webos_busy_n;			\

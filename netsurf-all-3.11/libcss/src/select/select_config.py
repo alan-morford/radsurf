@@ -65,6 +65,7 @@ style = {
     ('container_type', 2),
     ('line_clamp', 4),
     ('pointer_events', 2),
+    ('scrollbar_width', 2),
     ('text_overflow', 2),
     ('overflow_wrap', 2),
     ('word_break', 3),

@@ -361,6 +361,12 @@ found:
 	return DOM_NO_ERR;
 }
 
+/** The node whose descendants or children a list is about */
+dom_node_internal *_dom_nodelist_root(const dom_nodelist *list)
+{
+	return list->root;
+}
+
 /**
  * Match a nodelist instance against a set of nodelist creation parameters
  *

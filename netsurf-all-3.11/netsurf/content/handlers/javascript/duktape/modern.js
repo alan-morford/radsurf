@@ -75,14 +75,15 @@
     var n = 0, next = 256;
     def(win, '__nsEvRel', function (m, k) {
       var v = m[k];
-      if (!v || typeof v !== 'object' || v.__w) return;
-      if (typeof WeakRef !== 'function') { delete m[k]; return; }
+      if (!v || typeof v !== 'object' || v.__w) return false;
+      if (typeof WeakRef !== 'function') { delete m[k]; return true; }
       m[k] = { __w: new WeakRef(v) };
       if (++n >= next) {
         var live = 0;
         for (var key in m) { var e = m[key]; if (e && e.__w && e.__w.deref() === undefined) delete m[key]; else live++; }
         n = live; next = live * 2 < 256 ? 256 : live * 2;
       }
+      return true;
     });
   })();
   def(win, '__nsDOMErr', function (name) { return new win.DOMException('Failed to execute DOM operation: ' + name, name); });
@@ -108,6 +109,25 @@
   });
   def(win, 'cancelIdleCallback', function (h) { clearTimeout(h); });
   def(win, 'queueMicrotask', function (f) { Promise.resolve().then(f); });
+
+  /* console's functions work on their own too: var log = console.log */
+  (function () {
+    var c = win.console;
+    if (!c) return;
+    ['log', 'info', 'debug', 'error', 'warn', 'dir', 'group', 'groupCollapsed', 'groupEnd', 'time', 'timeEnd', 'trace'].forEach(function (k) {
+      var f = c[k], b = typeof f === 'function' ? f.bind(c) : function () {};
+      Object.defineProperty(b, 'name', { value: k, configurable: true });
+      Object.defineProperty(c, k, { configurable: true, enumerable: true, writable: true, value: b });
+    });
+    var n = {};
+    function add(k, f) { if (typeof c[k] !== 'function') Object.defineProperty(c, k, { configurable: true, enumerable: true, writable: true, value: f }); }
+    add('assert', function (ok) { if (!ok) c.error.apply(c, ['Assertion failed:'].concat([].slice.call(arguments, 1))); });
+    add('count', function (l) { l = l === undefined ? 'default' : String(l); n[l] = (n[l] || 0) + 1; c.log(l + ': ' + n[l]); });
+    add('countReset', function (l) { n[l === undefined ? 'default' : String(l)] = 0; });
+    add('table', function (v) { c.log(v); });
+    add('dirxml', function (v) { c.log(v); });
+    ['clear', 'timeLog', 'timeStamp', 'profile', 'profileEnd'].forEach(function (k) { add(k, function () {}); });
+  })();
 
   /* ---------------- selectors ---------------- */
   var EP = doc && doc.documentElement ? protoWith(doc.documentElement, 'getAttribute') : null;
@@ -196,7 +216,9 @@
             arg = sel.slice(s2, i - 1).trim();
           }
           if (pn === 'not') compile(arg || '');
-          c.pseudos.push({ name: pel ? '::' : pn, arg: arg, rel: pn === 'has' ? parseSelector(arg || '', true) : null });
+          var nth = !pel && pn.indexOf('nth-') === 0 ? parseNth(pn, arg || '') : null;
+          if (nth === false) throw badSelector(sel);
+          c.pseudos.push({ name: pel ? '::' : pn, arg: arg, nth: nth, rel: pn === 'has' ? parseSelector(arg || '', true) : null });
           any = true;
         } else if (/[\w\-]/.test(ch || '')) { c.tag = ident().toLowerCase(); any = true; }
         else break;
@@ -241,9 +263,9 @@
   function nextEl(el) { var p = el.nextSibling; while (p && p.nodeType !== 1) p = p.nextSibling; return p; }
   /* per-query caches: parents, class strings and partial chain matches
    * (DOM access goes through native bindings, so it is the cost) */
-  var Q_PARENT = null, Q_CLASS = null, Q_MATCH = null, Q_SCOPE = null, chainIds = 0;
-  function qBegin() { Q_PARENT = new Map(); Q_CLASS = new Map(); Q_MATCH = new Map(); }
-  function qEnd() { Q_PARENT = Q_CLASS = Q_MATCH = null; }
+  var Q_PARENT = null, Q_CLASS = null, Q_MATCH = null, Q_SCOPE = null, Q_NTH = null, chainIds = 0;
+  function qBegin() { Q_PARENT = new Map(); Q_CLASS = new Map(); Q_MATCH = new Map(); Q_NTH = new Map(); }
+  function qEnd() { Q_PARENT = Q_CLASS = Q_MATCH = Q_NTH = null; }
   function parentEl(el) {
     if (Q_PARENT) {
       var c = Q_PARENT.get(el);
@@ -269,18 +291,46 @@
     return v !== '' && v.indexOf(' ' + c + ' ') >= 0;
   }
   function decodeHash(h) { h = h.slice(1); try { return decodeURIComponent(h); } catch (e) { return h; } }
-  function nthMatch(el, kind, arg) {
-    var last = kind.indexOf('last') > 0, type = kind.indexOf('type') > 0 ? el.nodeName : null, of = null, m = /^(.*?)\s+of\s+(.*)$/i.exec(arg);
-    if (m) { arg = m[1]; of = m[2]; if (!matches(el, of)) return false; }
-    var idx = 1, q = el;
-    while ((q = last ? nextEl(q) : prevEl(q))) if ((!type || q.nodeName === type) && (!of || matches(q, of))) idx++;
-    arg = arg.replace(/\s/g, '').toLowerCase();
+  /* An+B [of S], or false: not valid (n+-1), which scripts count on being
+   * an error (CNN's menu ends its loop with it) */
+  function parseNth(kind, arg) {
+    var of = null, m = /^([\s\S]*?)\s+of\s+([\s\S]+)$/i.exec(arg), last = kind.indexOf('last') > 0, type = kind.indexOf('type') > 0;
+    if (m) { if (type) return false; arg = m[1]; of = m[2]; compile(of); }
+    arg = arg.trim().toLowerCase();
     if (arg === 'odd') arg = '2n+1'; else if (arg === 'even') arg = '2n';
-    if (/^[+-]?\d+$/.test(arg)) return idx === +arg;
-    m = /^([+-]?\d*)n([+-]\d+)?$/.exec(arg);
+    if (/^[+-]?\d+$/.test(arg)) return { a: 0, b: +arg, of: of, last: last, type: type };
+    m = /^([+-]?\d*)n(?:\s*([+-])\s*(\d+))?$/.exec(arg);
     if (!m) return false;
-    var A = m[1] === '' || m[1] === '+' ? 1 : m[1] === '-' ? -1 : +m[1], B = +(m[2] || 0);
-    return A === 0 ? idx === B : (idx - B) / A >= 0 && (idx - B) % A === 0;
+    return { a: m[1] === '' || m[1] === '+' ? 1 : m[1] === '-' ? -1 : +m[1], b: m[3] ? +(m[2] + m[3]) : 0, of: of, last: last, type: type };
+  }
+  var NTH_FIRST = parseNth('nth-of-type', '1'), NTH_LAST = parseNth('nth-last-of-type', '1');
+  /* the places of an element's siblings, counted once in a query */
+  function nthPlace(el, t) {
+    var par = Q_NTH && !t.of ? el.parentNode : null, key = (t.last ? 'l' : 'f') + (t.type ? 't' : ''), e, map, q, n, idx = 1;
+    if (par) {
+      e = Q_NTH.get(par);
+      if (!e) Q_NTH.set(par, e = {});
+      map = e[key];
+      if (!map) {
+        map = e[key] = new Map(); n = {};
+        for (q = t.last ? par.lastChild : par.firstChild; q; q = t.last ? q.previousSibling : q.nextSibling)
+          if (q.nodeType === 1) { var k = t.type ? '$' + q.nodeName : '$'; map.set(q, n[k] = (n[k] || 0) + 1); }
+      }
+      idx = map.get(el);
+      if (idx !== undefined) return idx;
+      idx = 1;
+    }
+    var nm = t.type ? el.nodeName : null;
+    for (q = el; (q = t.last ? nextEl(q) : prevEl(q));) if ((!nm || q.nodeName === nm) && (!t.of || matches(q, t.of))) idx++;
+    return idx;
+  }
+  function nthMatch(el, t) {
+    if (t.of && !matches(el, t.of)) return false;
+    /* (the first and last are seen without counting) */
+    if (t.a === 0 && t.b === 1 && !t.type && !t.of) return !(t.last ? nextEl(el) : prevEl(el));
+    if (t.a === 0 && t.b < 1) return false;
+    var d = nthPlace(el, t) - t.b;
+    return t.a === 0 ? d === 0 : d / t.a >= 0 && d % t.a === 0;
   }
   /* :has(): groups relative to the element */
   function relMatch(x, g, k, top) {
@@ -335,10 +385,10 @@
         case 'disabled': if (!el.disabled) return false; break;
         case 'enabled': if (el.disabled || !/^(input|button|select|textarea|option|optgroup|fieldset)$/i.test(el.nodeName)) return false; break;
         case 'nth-child': case 'nth-last-child': case 'nth-of-type': case 'nth-last-of-type':
-          if (!nthMatch(el, p.name, p.arg || '')) return false; break;
-        case 'first-of-type': if (!nthMatch(el, 'nth-of-type', '1')) return false; break;
-        case 'last-of-type': if (!nthMatch(el, 'nth-last-of-type', '1')) return false; break;
-        case 'only-of-type': if (!nthMatch(el, 'nth-of-type', '1') || !nthMatch(el, 'nth-last-of-type', '1')) return false; break;
+          if (!nthMatch(el, p.nth)) return false; break;
+        case 'first-of-type': if (!nthMatch(el, NTH_FIRST)) return false; break;
+        case 'last-of-type': if (!nthMatch(el, NTH_LAST)) return false; break;
+        case 'only-of-type': if (!nthMatch(el, NTH_FIRST) || !nthMatch(el, NTH_LAST)) return false; break;
         case 'has': if (!hasMatch(el, p.rel)) return false; break;
         case 'link': case 'any-link': case '-webkit-any-link': if (!/^(a|area)$/i.test(el.nodeName) || !el.hasAttribute('href')) return false; break;
         case 'required': if (!el.required) return false; break;
@@ -660,24 +710,75 @@
     arr.item = function (i) { return this[i] || null; };
     return arr;
   }
+  function byClass(root, want) {
+    if (!want.length) return [];
+    if (typeof win.__nsclasslive === 'function')
+      for (var w = 0; w < want.length; w++) if (win.__nsclasslive(want[w]) === 0) return [];
+    var cand = candidates(root, { tag: null, id: null, cls: [want[0]], attrs: [], pseudos: [] });
+    if (want.length === 1) return cand;
+    return cand.filter(function (el) { for (var i = 1; i < want.length; i++) if (!hasClass(el, want[i])) return false; return true; });
+  }
+  /* getElementsByClassName and children: live collections, as the DOM has it.  Scripts
+   * empty one with "while (l.length) l[0].remove()" (the focus trap of
+   * GitHub's menus), which never ended on a list that stayed as it was.
+   * Looked up again only when the page has changed since. */
+  var LIVE = {
+    _a: function (t) {
+      var g = typeof win.__nsmut === 'function' ? win.__nsmut(t._root) : undefined;
+      if (t._l === null || g === undefined || g !== t._g) { t._l = t._f(t._root, t._want); t._g = g; }
+      return t._l;
+    },
+    get: function (t, k) {
+      if (k === 'length') return LIVE._a(t).length;
+      if (typeof k === 'string') {
+        var c = k.charCodeAt(0);
+        if (c >= 48 && c <= 57 && /^\d+$/.test(k)) return LIVE._a(t)[k];
+        if (k === 'item') return function (i) { return LIVE._a(t)[i >>> 0] || null; };
+        if (k === 'namedItem') return function (n) { return LIVE._n(t, String(n)); };
+        if (k in t.__proto__) return t.__proto__[k];
+        return k === 'then' || k === 'toJSON' || k === '' ? undefined : LIVE._n(t, k) || undefined;
+      }
+      if (k === Symbol.iterator) return function () { var i = 0; return { next: function () { var a = LIVE._a(t); return i < a.length ? { value: a[i++], done: false } : { value: undefined, done: true }; } }; };
+      return t.__proto__[k];
+    },
+    _n: function (t, n) {
+      var a = LIVE._a(t);
+      if (n !== '') for (var i = 0; i < a.length; i++) if (a[i].id === n || a[i].getAttribute('name') === n) return a[i];
+      return null;
+    },
+    has: function (t, k) {
+      if (typeof k === 'string' && /^\d+$/.test(k)) return +k < LIVE._a(t).length;
+      return k === 'length' || k === 'item' || k === 'namedItem' || k in t.__proto__;
+    },
+    set: function () { return true; },
+    ownKeys: function (t) { return LIVE._a(t).map(function (e, i) { return String(i); }); },
+    getOwnPropertyDescriptor: function (t, k) {
+      var e = typeof k === 'string' && /^\d+$/.test(k) ? LIVE._a(t)[k] : undefined;
+      return e ? { value: e, enumerable: true, configurable: true, writable: false } : undefined;
+    },
+    getPrototypeOf: function (t) { return t.__proto__; }
+  };
+  function liveClass(root, want) { return liveList(root, byClass, want); }
+  function liveList(root, f, want) {
+    var t = Object.create(null);
+    t._root = root; t._f = f; t._want = want; t._l = null; t._g = undefined;
+    t.__proto__ = win.HTMLCollection ? win.HTMLCollection.prototype : Object.prototype;
+    return new Proxy(t, LIVE);
+  }
   [EP, DP].forEach(function (P) {
     if (!P) return;
     force(P, 'querySelector', function (s) { return qs(this, s); });
     force(P, 'querySelectorAll', function (s) { return nodeList(qsa(this, s)); });
-    force(P, 'getElementsByClassName', function (c) {
-      var want = String(c).trim().split(/\s+/).filter(Boolean);
-      if (!want.length) return nodeList([]);
-      if (typeof win.__nsclasslive === 'function')
-        for (var w = 0; w < want.length; w++) if (win.__nsclasslive(want[w]) === 0) return nodeList([]);
-      var cand = candidates(this, { tag: null, id: null, cls: [want[0]], attrs: [], pseudos: [] });
-      if (want.length === 1) return nodeList(cand);
-      return nodeList(cand.filter(function (el) { for (var i = 1; i < want.length; i++) if (!hasClass(el, want[i])) return false; return true; }));
-    });
+    force(P, 'getElementsByClassName', function (c) { return liveClass(this, String(c).trim().split(/\s+/).filter(Boolean)); });
   });
   if (EP) {
     force(EP, 'matches', function (s) { return matches(this, s); });
     def(EP, 'webkitMatchesSelector', function (s) { return matches(this, s); });
-    force(EP, 'closest', function (s) { for (var e = this; e && e.nodeType === 1; e = e.parentNode) if (matches(e, s)) return e; return null; });
+    force(EP, 'closest', function (s) {
+      var sp = specOf(compile(s));
+      if (sp !== null && !sp.p) { var r = win.__nsclosest(this, sp.s); if (r !== undefined) return r; }
+      for (var e = this; e && e.nodeType === 1; e = e.parentNode) if (matches(e, s)) return e; return null;
+    });
     forceGetter(protoWith(doc.documentElement, 'dataset') || EP, 'dataset', function () {
       var el = this;
       function attr(k) { return 'data-' + String(k).replace(/[A-Z]/g, function (m) { return '-' + m.toLowerCase(); }); }
@@ -815,6 +916,25 @@
     force(EP, 'scrollIntoView', function (arg) {
       var a = rect(this), v = view();
       if (!a || !win.__nsscrollto) return;
+      /* what scrolls around it first, from the inside out */
+      var how = arg === false ? 'end' : (arg && arg.block) || 'start', side = (arg && arg.inline) || 'nearest';
+      var need = function (p0, p1, e0, e1, h) {
+        if (h === 'start') return e0 - p0;
+        if (h === 'end') return e1 - p1;
+        if (h === 'center') return (e0 + e1 - p0 - p1) / 2;
+        return e0 < p0 && e1 > p1 ? 0 : e0 < p0 || e1 - e0 > p1 - p0 ? e0 - p0 : e1 > p1 ? e1 - p1 : 0;
+      };
+      for (var up = this.parentElement; up && !winScrolls(up); up = up.parentElement) {
+        var at = elScroll(up), b;
+        if (!at || !(b = rect(up))) continue;
+        var dy = need(b[1] + b[5], b[1] + b[3] - b[7], a[1], a[1] + a[3], how), dx = need(b[0] + b[4], b[0] + b[2] - b[6], a[0], a[0] + a[2], side);
+        if (dx || dy) { elScroll(up, at[0] + dx, at[1] + dy); a = rect(this) || a; }
+      }
+      if (how === 'nearest') {
+        var ny = need(0, v[1], a[1], a[1] + a[3], how);
+        if (ny) win.__nsscrollto(doc, v[2], Math.max(0, v[3] + ny));
+        return;
+      }
       var top = arg === false || (arg && arg.block === 'end') ? a[1] + a[3] - v[1] : arg && arg.block === 'center' ? a[1] + a[3] / 2 - v[1] / 2 : a[1];
       win.__nsscrollto(doc, v[2], Math.max(0, v[3] + top));
     });
@@ -843,13 +963,26 @@
       if (isRoot(this)) { var v = view(true); return Math.max(v[1], v[5]); }
       var a = contentRect(this); return a ? a[9] : 0;
     });
-    forceGet(EP, 'scrollTop', function () { return isRoot(this) || this === doc.body ? view()[3] : (this.__nsST || 0); },
-      function (y) { if (isRoot(this) || this === doc.body) win.scrollTo(win.scrollX, +y || 0); else this.__nsST = +y || 0; });
-    forceGet(EP, 'scrollLeft', function () { return isRoot(this) || this === doc.body ? view()[2] : (this.__nsSL || 0); },
-      function (x) { if (isRoot(this) || this === doc.body) win.scrollTo(+x || 0, win.scrollY); else this.__nsSL = +x || 0; });
-    force(EP, 'scrollTo', function (x, y) { if (x && typeof x === 'object') { y = x.top; x = x.left; } if (isRoot(this) || this === doc.body) win.scrollTo(x === undefined ? win.scrollX : x, y === undefined ? win.scrollY : y); });
+    /* an element that scrolls does so for real; for others (and before the
+     * first layout) what was set is remembered */
+    function elScroll(el, x, y) { return typeof win.__nselscroll === 'function' && el.isConnected ? win.__nselscroll(el, x, y) : null; }
+    function winScrolls(el) { return isRoot(el) || el === doc.body; }
+    forceGet(EP, 'scrollTop', function () { if (winScrolls(this)) return view()[3]; var p = elScroll(this); return p ? p[1] : (this.__nsST || 0); },
+      function (y) { y = +y || 0; if (winScrolls(this)) win.scrollTo(win.scrollX, y); else if (!elScroll(this, undefined, y)) this.__nsST = y; });
+    forceGet(EP, 'scrollLeft', function () { if (winScrolls(this)) return view()[2]; var p = elScroll(this); return p ? p[0] : (this.__nsSL || 0); },
+      function (x) { x = +x || 0; if (winScrolls(this)) win.scrollTo(x, win.scrollY); else if (!elScroll(this, x, undefined)) this.__nsSL = x; });
+    force(EP, 'scrollTo', function (x, y) {
+      if (x && typeof x === 'object') { y = x.top; x = x.left; }
+      if (winScrolls(this)) win.scrollTo(x === undefined ? win.scrollX : x, y === undefined ? win.scrollY : y);
+      else if (x !== undefined || y !== undefined) elScroll(this, x === undefined ? x : +x || 0, y === undefined ? y : +y || 0);
+    });
     force(EP, 'scroll', EP.scrollTo);
-    force(EP, 'scrollBy', function (x, y) { if (x && typeof x === 'object') { y = x.top; x = x.left; } if (isRoot(this) || this === doc.body) win.scrollBy(x, y); });
+    force(EP, 'scrollBy', function (x, y) {
+      if (x && typeof x === 'object') { y = x.top; x = x.left; }
+      if (winScrolls(this)) { win.scrollBy(x, y); return; }
+      var p = elScroll(this);
+      if (p) elScroll(this, p[0] + (+x || 0), p[1] + (+y || 0));
+    });
     /* the window */
     forceGet(win, 'innerWidth', function () { return view()[0]; });
     forceGet(win, 'innerHeight', function () { return view()[1]; });
@@ -896,36 +1029,9 @@
       if (typeof win.__nsfocus === 'function') win.__nsfocus(this, false);
     });
     getter(EP, 'isConnected', function () { return connected(this); });
-    /* innerText: the text as rendered, approximated without layout or
-     * computed style (cheap): no script/style/template/hidden subtrees,
-     * line breaks at blocks and <br>, whitespace collapsed outside <pre> */
+    /* innerText: the text as rendered, more or less (ns_web.c) */
     if (!('innerText' in EP)) {
-      var ITSKIP = { SCRIPT: 1, STYLE: 1, TEMPLATE: 1, NOSCRIPT: 1, HEAD: 1, TITLE: 1, META: 1, LINK: 1 };
-      var ITBLOCK = /^(ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|CAPTION|DD|DETAILS|DIALOG|DIV|DL|DT|FIELDSET|FIGCAPTION|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HGROUP|HR|LEGEND|LI|MAIN|MENU|NAV|OL|P|PRE|SECTION|SUMMARY|TABLE|TBODY|THEAD|TFOOT|TR|UL)$/;
-      var innerTextOf = function (el) {
-        var out = [], last = '\n';
-        function put(t) { if (t) { out.push(t); last = t.charAt(t.length - 1); } }
-        (function walk(n, pre) {
-          var host = NSFLAT(6, n);	/* its children show in slots only */
-          for (var c = n.firstChild; c; c = c.nextSibling) {
-            if (c.nodeType === 3) {
-              if (pre) put(c.data);
-              else { var t = c.data.replace(/[ \t\r\n\f]+/g, ' '); if (last === ' ' || last === '\n') t = t.replace(/^ /, ''); put(t); }
-            }
-            else if (c.nodeType === 1) {
-              var nm = String(c.nodeName).toUpperCase();
-              if (ITSKIP[nm] || c.hasAttribute('hidden') || (host && !NSFLAT(0, c))) continue;
-              if (nm === 'BR') { put('\n'); continue; }
-              var blk = ITBLOCK.test(nm), br = nm === 'P' ? '\n\n' : '\n';
-              if (blk) put(br);
-              else if (nm === 'TD' || nm === 'TH') put('\t');
-              walk(c, pre || nm === 'PRE' || nm === 'TEXTAREA');
-              if (blk) put(br);
-            }
-          }
-        })(el, String(el.nodeName).toUpperCase() === 'PRE');
-        return out.join('').replace(/ +\n/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+|[\n ]+$/g, '');
-      };
+      var innerTextOf = function (el) { return !connected(el) ? el.textContent : win.__nsinnertext(el, String(el.nodeName).toUpperCase() === 'PRE'); };
       var setInnerText = function (v) {
         v = v == null ? '' : String(v);
         while (this.firstChild) this.removeChild(this.firstChild);
@@ -998,7 +1104,7 @@
       if (id) walk(this, function (el) { if (el.getAttribute('id') === id) { r = el; return true; } return false; });
       return r;
     });
-    forceGetter(FP, 'children', function () { return elementsOf(this); });
+    forceGetter(FP, 'children', function () { return liveList(this, elementsOf); });
     forceGetter(FP, 'firstElementChild', function () { for (var c = this.firstChild; c; c = c.nextSibling) if (c.nodeType === 1) return c; return null; });
     forceGetter(FP, 'lastElementChild', function () { for (var c = this.lastChild; c; c = c.previousSibling) if (c.nodeType === 1) return c; return null; });
     forceGetter(FP, 'childElementCount', function () { return elementChildren(this).length; });
@@ -1039,7 +1145,7 @@
     return f;
   }
   if (EP) {
-    forceGetter(EP, 'children', function () { return elementsOf(this); });
+    forceGetter(EP, 'children', function () { return liveList(this, elementsOf); });
     /* <template>.content: the parser leaves template children in place;
      * move them into a fragment on first use, as browsers keep them */
     (function () {
@@ -1122,7 +1228,7 @@
   if (DP) {
     var readyState = 'loading';
     forceGetter(DP, 'readyState', function () { return readyState; });
-    forceGetter(DP, 'children', function () { return elementsOf(this); });
+    forceGetter(DP, 'children', function () { return liveList(this, elementsOf); });
     forceGetter(DP, 'firstElementChild', function () { return this.documentElement; });
     forceGetter(DP, 'lastElementChild', function () { return this.documentElement; });
     forceGetter(DP, 'childElementCount', function () { return 1; });
@@ -1839,10 +1945,19 @@
       }
       return !e.defaultPrevented;
     }
+    function dirtyScroll() { if (win.__nsIOMoved) win.__nsIOMoved(); }
     force(win, 'dispatchEvent', function (e) { return runWin(e, e.type !== 'load'); });
     var fired = false, readyDone = false, loadQueued = false;
     /* the page has been scrolled, and come to rest */
-    Object.defineProperty(win, '__nsFireScroll', { configurable: true, value: function () {
+    Object.defineProperty(win, '__nsFireScroll', { configurable: true, value: function (el) {
+      if (el) {
+        /* a scrolling element's own events do not bubble */
+        dirtyScroll();
+        ['scroll', 'scrollend'].forEach(function (t) {
+          try { el.dispatchEvent(new win.Event(t, { bubbles: false })); } catch (ex) { /* ignore */ }
+        });
+        return;
+      }
       ['scroll', 'scrollend'].forEach(function (t) {
         try { doc.dispatchEvent(new win.Event(t, { bubbles: true })); } catch (ex) { /* ignore */ }
         try { runWin(new win.Event(t, { bubbles: true }), true); } catch (ex) { /* ignore */ }
@@ -1982,13 +2097,6 @@
     Object.defineProperty(P, name, { configurable: true, enumerable: d.enumerable,
       get: function () { return wrapColl(d.get.call(this)); }, set: d.set });
   }
-  function wrapMethod(P, name) {
-    P = owner(P, name);
-    var d = P && Object.getOwnPropertyDescriptor(P, name);
-    if (!d || typeof d.value !== 'function') return;
-    var f = d.value;
-    force(P, name, function () { return wrapColl(f.apply(this, arguments)); });
-  }
   ['NodeList', 'HTMLCollection', 'NamedNodeMap', 'DOMTokenList', 'HTMLOptionsCollection', 'HTMLFormControlsCollection'].forEach(function (n) {
     var P = ifaceProto(n);
     if (!P) return;
@@ -1998,6 +2106,8 @@
     def(P, 'keys', function () { var a = []; for (var i = 0; i < this.length; i++) a.push(i); return a[Symbol.iterator](); });
     def(P, 'values', function () { return ITER.call(this); });
   });
+  /* (the interface had this name for a while, and the bindings still do) */
+  if (ifaceProto('DOMSettableTokenList')) Object.defineProperty(ifaceProto('DOMSettableTokenList'), Symbol.toStringTag, { value: 'DOMTokenList', configurable: true });
   /* attribute-backed token lists other than classList: iframe.sandbox,
    * a/area/link/form.relList, output.htmlFor */
   (function () {
@@ -2049,13 +2159,7 @@
     tl('HTMLFormElement', 'form', 'relList', 'rel');
     tl('HTMLOutputElement', 'output', 'htmlFor', 'for');
   })();
-  wrapGetter(NP, 'childNodes');
-  wrapGetter(EP, 'attributes');
-  wrapGetter(EP, 'classList');
-  wrapMethod(EP, 'getElementsByTagName');
-  wrapMethod(EP, 'getElementsByTagNameNS');
-  wrapMethod(DP, 'getElementsByTagName');
-  wrapMethod(DP, 'getElementsByTagNameNS');
+  /* (the lists made in C have [i] themselves: duk_qjs_push_collection) */
   [['HTMLSelectElement', 'options'], ['HTMLSelectElement', 'selectedOptions'], ['HTMLFormElement', 'elements'],
    ['HTMLTableElement', 'rows'], ['HTMLTableElement', 'tBodies'], ['HTMLTableSectionElement', 'rows'],
    ['HTMLTableRowElement', 'cells'], ['HTMLMapElement', 'areas'], ['HTMLDataListElement', 'options']].forEach(function (p) {
@@ -3138,11 +3242,14 @@
         if (!isBlank(el)) { blanks.delete(el); return null; }
         var d = blanks.get(el);
         if (d) return d;
-        d = doc.implementation.createHTMLDocument('');
+        var html = el.getAttribute('srcdoc');
+        d = html === null ? doc.implementation.createHTMLDocument('') : new win.DOMParser().parseFromString(html, 'text/html');
         blanks.set(el, d);
         var w = el.contentWindow, seen = new WeakSet();
+        var sb = el.getAttribute('sandbox'), quiet = sb !== null && !/(^|\s)allow-scripts(\s|$)/i.test(sb);
         function run(sc) {
           var t = sc.getAttribute('type'), src = sc.getAttribute('src');
+          if (quiet) return;
           if (t && !/^\s*((text|application)\/(x-)?(java|ecma)script)?\s*$/i.test(t)) return;
           if (src === null) { runIn(w, d, sc.textContent); return; }
           function done(ok) { sc.dispatchEvent(new win.Event(ok ? 'load' : 'error')); }
@@ -3167,8 +3274,23 @@
         d.close = function () { close.call(d); scan(); };
         Object.defineProperty(d, 'defaultView', { configurable: true, get: function () { return el.isConnected ? w : null; } });
         new win.MutationObserver(scan).observe(d, { childList: true, subtree: true });
+        if (html !== null) scan();
         return d;
       }
+      /* srcdoc: the document a frame without an address starts with (its
+       * load event comes from html_frame_inserted) */
+      if (win.HTMLIFrameElement) Object.defineProperty(win.HTMLIFrameElement.prototype, 'srcdoc', { configurable: true, enumerable: true,
+        get: function () { return this.getAttribute('srcdoc') || ''; },
+        set: function (v) {
+          var el = this;
+          el.setAttribute('srcdoc', String(v));
+          blanks.delete(el);
+          if (isBlank(el)) win.setTimeout(function () { if (isBlank(el)) el.dispatchEvent(new win.Event('load')); }, 0);
+        } });
+      if (doc) doc.addEventListener('load', function (e) {
+        var el = e.target;
+        if (el && el.localName === 'iframe' && el.hasAttribute('srcdoc')) blankDoc(el);
+      }, true);
       win.__nsblankdoc = blankDoc;
       Object.defineProperty(win, '__nsblankdoc', { enumerable: false });
       /* events on such a window stay with it */
@@ -4316,7 +4438,12 @@
   var CS_RGBA = /#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})\b/gi;
   var CS_LEN = /(^|[\s(,])(-?\d+(?:\.\d+)?)(px|pt|pc|in|cm|mm|q|em|rem|ex|ch|vw|vh)\b/g;
   var CS_FIX = /(^|[\s(,])(-?\d+)\.(\d{3})\b(?![\w%])/g;
-  var CS_PX = { px: 1, pt: 96 / 72, pc: 16, 'in': 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, rem: 16 };
+  var CS_PX = { px: 1, pt: 96 / 72, pc: 16, 'in': 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6 };
+  /* 1rem in px */
+  function csRootSize() {
+    var m = /^([\d.]+)px$/.exec(doc.documentElement ? win.getComputedStyle(doc.documentElement).fontSize : '');
+    return m ? parseFloat(m[1]) : 16;
+  }
   /* a computed style's dump text, read one property at a time */
   function CsDump(txt) {
     /* custom properties follow the dump: \x01--name\x02value ... */
@@ -4355,6 +4482,7 @@
         if (f === undefined) {
           if (u === 'vw') f = (win.innerWidth || 1024) / 100;
           else if (u === 'vh') f = (win.innerHeight || 768) / 100;
+          else if (u === 'rem') f = csRootSize();
           else {
             if (!self.fs) { var fsv = /^(-?[\d.]+)px$/.exec(self.raw('font-size') || ''); self.fs = fsv ? parseFloat(fsv[1]) : 16; }
             f = u === 'em' ? self.fs : self.fs / 2;
@@ -4364,6 +4492,9 @@
       });
       v = v.replace(CS_FIX, function (all, pre, i, f) { return pre + csNum(parseFloat(i + '.' + f)); });
     }
+    /* visible in one direction only computes to auto */
+    if (v === 'visible' && (k === 'overflow-x' || k === 'overflow-y') &&
+        this.raw(k === 'overflow-x' ? 'overflow-y' : 'overflow-x') !== 'visible') v = 'auto';
     this.c[k] = v;
     return v;
   };
@@ -4391,7 +4522,7 @@
     if (v === '50%') v += ' ' + w.shift();
     w.forEach(function (n) { CS_INIT[n.replace(/=.*/, '')] = v; });
   });
-  var CS_MORE = /^(transform|align-(content|items|self)|justify-(content|items|self)|flex-(direction|wrap|grow|shrink|basis)|object-fit|writing-mode|container-type|cursor|box-sizing|pointer-events|row-gap|column-gap|order|column-count|aspect-ratio|-webkit-line-clamp|grid-template-(columns|rows))$/;
+  var CS_MORE = /^(transform|align-(content|items|self)|justify-(content|items|self)|flex-(direction|wrap|grow|shrink|basis)|object-fit|writing-mode|container-type|cursor|box-sizing|pointer-events|scrollbar-width|row-gap|column-gap|order|column-count|aspect-ratio|-webkit-line-clamp|grid-template-(columns|rows))$/;
   var CS_ALIAS = { 'grid-gap': 'gap', 'grid-row-gap': 'row-gap', 'grid-column-gap': 'column-gap', 'word-wrap': 'overflow-wrap',
     '-webkit-transform': 'transform', '-webkit-box-sizing': 'box-sizing', '-webkit-filter': 'filter', 'inset-block-start': 'top', 'inset-block-end': 'bottom', 'inset-inline-start': 'left', 'inset-inline-end': 'right',
     'inline-size': 'width', 'block-size': 'height', 'line-clamp': '-webkit-line-clamp', 'text-decoration-color': 'color', 'caret-color': 'color', '-webkit-text-fill-color': 'color',
@@ -4783,6 +4914,24 @@
     var cs = win.getComputedStyle(f), w = /^([\d.]+)px$/.exec(cs.width), h = /^([\d.]+)px$/.exec(cs.height);
     return w && h ? [parseFloat(w[1]), parseFloat(h[1])] : null;
   }
+  /* is there such a CSS property here?  What "'x' in element.style" says,
+   * and pages choose by it (GitHub leaves placing its menus to CSS anchor
+   * positioning where anchorName is one).  Yes for what libcss takes, and
+   * for the long established properties that only refine looks */
+  var CSP_OLD = /^(transition|transform|mask|text|font|border|background|scroll-(behavior|margin|padding|snap)|overscroll|column|break|page|counter|animation-(name|duration|delay|direction|fill-mode|iteration-count|play-state|timing-function)$|overflow|outline|image|shape|fill|stroke|line|list|unicode-bidi|perspective|backface-visibility|(backdrop-)?filter|object|will-change|resize|contain$|content-visibility|touch-action|user-select|appearance|(accent|caret)-color|color-scheme|(mix-blend|background-blend)-mode|isolation|hyphens|tab-size|zoom|all|box|flex|pointer-events|ruby|hanging|marker|paint-order|(dominant|alignment|baseline)-(baseline|shift))(?![a-z])/;
+  var CSP = Object.create(null);
+  win.__nsCssProp = function (k) {
+    k = k === 'cssFloat' ? 'float' : csKebab(k);
+    var r = CSP[k];
+    if (r !== undefined) return r;
+    if (!/^[a-z-]+$/.test(k)) return CSP[k] = false;
+    if (k.slice(0, 2) === '--') return false;
+    var n = k.replace(/^-webkit-/, '');
+    r = CSP_OLD.test(n) || CS_INIT[n] !== undefined || !!CS_ALIAS[n];
+    if (/^text-(box|wrap-)|^-(moz|ms|o)-/.test(n)) r = false;
+    if (!r && typeof win.__nscss_supports === 'function') r = !!win.__nscss_supports(k + ':inherit') || !!win.__nscss_supports(n + ':inherit');
+    return CSP[k] = r;
+  };
   force(win, 'getComputedStyle', function (el, pseudo) {
     var txt = '';
     if (!pseudo && el) READ(el);
@@ -4864,8 +5013,9 @@
       if (k === 'parentRule') return null;
       if (typeof k !== 'string') return undefined;
       if (/^\d+$/.test(k)) return d ? d.names()[+k] : undefined;
-      return val(k);
-    }, has: function (t, k) { return typeof k === 'string'; },
+      var v = val(k);
+      return v === '' && !win.__nsCssProp(k) ? undefined : v;
+    }, has: function (t, k) { return typeof k === 'string' && (/^(getPropertyValue|getPropertyPriority|item|length|cssText|parentRule|setProperty|removeProperty)$/.test(k) || win.__nsCssProp(k)); },
       getPrototypeOf: function () { return win.CSSStyleDeclaration ? win.CSSStyleDeclaration.prototype : Object.prototype; } });
   });
   /* history.pushState/replaceState change the document's URL (what
@@ -5166,6 +5316,7 @@
    * other layout shifts, and only while something is observed. */
   (function () {
     var later = win.setTimeout, all = [], timer = null, lastView = '', lastFull = 0, dirty = false;
+    Object.defineProperty(win, '__nsIOMoved', { configurable: true, value: function () { dirty = true; } });
     var POLL = 250, FULL = 5000;	/* the view key includes the document size, so most layout changes are seen at once */
     function view() { var v = typeof win.__nsview === 'function' ? win.__nsview(doc) : null; return v || [1024, 680, 0, 0, 1024, 680]; }
     function margins(m) {
@@ -7902,7 +8053,8 @@
           if (typeof k === 'symbol') return t[k];
           if (k in DP0 || k === '_el') { var v = t[k]; return typeof v === 'function' ? v.bind(t) : v; }
           if (/^\d+$/.test(k)) return t.item(Number(k)) || undefined;
-          return t.getPropertyValue(k);
+          var pv = t.getPropertyValue(k);
+          return pv === '' && !win.__nsCssProp(k) ? undefined : pv;
         },
         set: function (t, k, v) {
           if (typeof k === 'symbol') { t[k] = v; return true; }
@@ -7912,7 +8064,7 @@
           t.setProperty(k, v);
           return true;
         },
-        has: function (t, k) { return typeof k === 'string' && (k in DP0 || /^[a-zA-Z-]+$/.test(k)); },
+        has: function (t, k) { return typeof k === 'string' && (k in DP0 || win.__nsCssProp(k)); },
         ownKeys: function (t) { return t._get().map(function (d, i) { return String(i); }); },
         getOwnPropertyDescriptor: function (t, k) { var n = t.item(Number(k)); return /^\d+$/.test(k) && n ? { value: n, enumerable: true, configurable: true } : undefined; },
         getPrototypeOf: function () { return DP0; }

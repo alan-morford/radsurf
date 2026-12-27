@@ -313,6 +313,7 @@ css_error css__parse_background_size(css_language *c,
 
 /* box-shadow: the first outer shadow, stored as text
  * "x y blur spread aarrggbb" in px (em/rem count as 16px) */
+#define SHADOW_LAYERS 4
 css_error css__parse_box_shadow(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		css_style *result)
@@ -322,9 +323,12 @@ css_error css__parse_box_shadow(css_language *c,
 	enum flag_value flag_value;
 	float v[4];
 	int n = 0;
-	bool inset = false, have_col = false, found = false;
-	uint32_t col = 0x40000000;	/* default: currentColor-ish */
-	char buf[96];
+	bool inset = false, have_col = false;
+	uint32_t col;
+	/* the outer layers, first one on top; each "x y blur spread colour" */
+	char buf[SHADOW_LAYERS * 64];
+	size_t used = 0;
+	int layers = 0;
 	lwc_string *s;
 	uint32_t sn;
 	css_error error;
@@ -344,8 +348,7 @@ css_error css__parse_box_shadow(css_language *c,
 				CSS_PROP_NS_SHADOW, 0, GRID_RAW_NONE);
 	}
 
-	/* layers until the first outer one */
-	while (!found) {
+	while (1) {
 		n = 0;
 		inset = false;
 		have_col = false;
@@ -401,31 +404,29 @@ css_error css__parse_box_shadow(css_language *c,
 		}
 		if (n < 2)
 			goto invalid;
-		if (!inset)
-			found = true;
-		t = parserutils_vector_peek(vector, *ctx);
-		if (t != NULL && tokenIsChar(t, ',')) {
-			parserutils_vector_iterate(vector, ctx);
-			if (found) {
-				/* skip the other layers */
-				while ((t = parserutils_vector_peek(vector,
-						*ctx)) != NULL &&
-						!tokenIsChar(t, '!'))
-					parserutils_vector_iterate(vector,
-							ctx);
-			}
-		} else {
-			break;
+		if (n < 3) v[2] = 0;
+		if (n < 4) v[3] = 0;
+		/* (inset ones are not drawn, nor those that show nothing:
+		 * frameworks fill their lists with "0 0 #0000") */
+		if (!inset && (col >> 24) != 0 && layers < SHADOW_LAYERS) {
+			int w = snprintf(buf + used, sizeof(buf) - used,
+					"%s%g %g %g %g %08x",
+					layers > 0 ? " " : "",
+					v[0], v[1], v[2], v[3], col);
+			if (w < 0 || (size_t) w >= sizeof(buf) - used)
+				goto invalid;
+			used += w;
+			layers++;
 		}
+		t = parserutils_vector_peek(vector, *ctx);
+		if (t == NULL || !tokenIsChar(t, ','))
+			break;
+		parserutils_vector_iterate(vector, ctx);
 	}
-	if (!found)
+	if (layers == 0)
 		return css__stylesheet_style_appendOPV(result,
 				CSS_PROP_NS_SHADOW, 0, GRID_RAW_NONE);
-	if (n < 3) v[2] = 0;
-	if (n < 4) v[3] = 0;
-	snprintf(buf, sizeof(buf), "%g %g %g %g %08x", v[0], v[1], v[2],
-			v[3], col);
-	if (lwc_intern_string(buf, strlen(buf), &s) != lwc_error_ok)
+	if (lwc_intern_string(buf, used, &s) != lwc_error_ok)
 		return CSS_NOMEM;
 	error = css__stylesheet_string_add(c->sheet, s, &sn);
 	if (error == CSS_OK)

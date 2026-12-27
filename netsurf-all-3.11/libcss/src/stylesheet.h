@@ -134,7 +134,7 @@ typedef enum css_rule_parent_type {
 } css_rule_parent_type;
 
 /** Highest cascade layer number */
-#define CSS_LAYER_MAX 2047
+#define CSS_LAYER_MAX 1023
 
 struct css_rule {
 	void *parent;				/**< containing rule or owning
@@ -147,7 +147,9 @@ struct css_rule {
 	uint16_t items; /**< number of items (selectors) in rule */
 	uint16_t type : 3;   /**< css_rule_type */
 	uint16_t ptype : 2;  /**< css_rule_parent_type */
-	uint16_t layer : 11; /**< cascade layer number, 0 if none */
+	uint16_t layer : 10; /**< cascade layer number, 0 if none */
+	uint16_t bars : 1;   /**< all of its selectors end in
+			      * ::-webkit-scrollbar */
 } _ALIGNED;
 
 typedef struct css_rule_selector {

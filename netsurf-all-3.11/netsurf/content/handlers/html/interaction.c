@@ -957,7 +957,9 @@ get_mouse_action_node(html_content *html,
 			    (y < padding_bottom)) {
 				/* mouse inside padding box */
 
-				if ((box->scroll_y != NULL) &&
+				if (!box_shows_scrollbars(box)) {
+					/* nothing there to hold */
+				} else if ((box->scroll_y != NULL) &&
 				    (x > (padding_right - SCROLLBAR_WIDTH))) {
 					/* mouse above vertical box scroll */
 
@@ -1051,7 +1053,7 @@ gadget_mouse_action(html_content *html,
 			html__redraw_a_box(html, mas->gadget.box);
 #ifdef __webos__
 			/* :checked rules (CSS-only menus and toggles) */
-			html_webos_document_changed(html);
+			html_webos_tree_changed(html);
 #endif
 		}
 		break;
@@ -1394,7 +1396,7 @@ static void html_check_restore(html_content *html, dom_node *node, bool on)
 			html__redraw_a_box(html, g->box);
 	}
 #ifdef __webos__
-	html_webos_document_changed(html);
+	html_webos_tree_changed(html);
 #endif
 }
 
@@ -1487,7 +1489,7 @@ static bool html_label_activate(html_content *html, dom_node *node)
 		if (g->box != NULL)
 			html__redraw_a_box(html, g->box);
 #ifdef __webos__
-		html_webos_document_changed(html);
+		html_webos_tree_changed(html);
 #endif
 	} else if (g != NULL && g->type == GADGET_RADIO && g->box != NULL) {
 		form_radio_set(g);
@@ -2195,6 +2197,8 @@ int html_webos_touch(struct content *c, struct browser_window *bw, int phase,
 	dom_node *node;
 	int r;
 
+	if (html->webos_paused)
+		return 0;	/* just scroll */
 	if (phase > 0)
 		return js_touch(html->jsthread, NULL, phase, x, y, x, y);
 	if (html->layout == NULL || html->reflowing ||
@@ -2245,6 +2249,11 @@ static bool touch_hover_link_leaves(html_content *html, nsurl *url)
 			NSURL_COMPLETE & ~NSURL_FRAGMENT);
 }
 
+/* (desktop/browser_window.c) */
+extern struct browser_window *browser_window_get_root(
+		struct browser_window *bw);
+extern void browser_window_webos_pause(struct browser_window *bw, bool pause);
+
 static enum touch_hover_result
 touch_hover(html_content *html, struct mouse_action_state *mas)
 {
@@ -2283,7 +2292,7 @@ touch_hover(html_content *html, struct mouse_action_state *mas)
 			if (html_webos_rebox_sync(html))
 				r = TOUCH_HOVER_REBOXED;
 			else
-				html_webos_document_changed(html);
+				html_webos_tree_changed(html);
 		}
 		touch_hover_chain_free(oldc, no);
 		touch_hover_chain_free(newc, nn);
@@ -2343,7 +2352,7 @@ touch_hover(html_content *html, struct mouse_action_state *mas)
 			touch_hover_box(near), link);
 	if (!html_webos_rebox_sync(html)) {
 		/* busy: restyle soon instead */
-		html_webos_document_changed(html);
+		html_webos_tree_changed(html);
 		dom_node_unref(near);
 		return TOUCH_HOVER_NONE;
 	}
@@ -2391,6 +2400,23 @@ mouse_action_drag_none(html_content *html,
 #ifdef __webos__
 	if (mouse & (BROWSER_MOUSE_CLICK_1 | BROWSER_MOUSE_PRESS_1))
 		nsu_getmonotonic_ms(&html->webos_tap_ms);
+	/* a page the user stopped goes on when something in it is used.  A
+	 * link that leaves it needs none of its scripts */
+	if ((mouse & BROWSER_MOUSE_CLICK_1) && html->webos_paused &&
+	    mas.iframe == NULL && mas.scroll.bar == NULL) {
+		bool use = mas.gadget.control != NULL;
+		if (!use && mas.link.url != NULL) {
+			use = !touch_hover_link_leaves(html, mas.link.url);
+		} else if (!use && mas.node != NULL) {
+			dom_node *chain[HOVER_CHAIN_MAX];
+			unsigned int n = touch_hover_chain(mas.node, chain);
+			use = tap_target(chain, n) != NULL;
+			touch_hover_chain_free(chain, n);
+		}
+		if (use)
+			browser_window_webos_pause(browser_window_get_root(bw),
+					false);
+	}
 	/* a form control does its own thing when tapped (a checkbox laid
 	 * over a menu button opens the menu by :checked): hovering it first
 	 * would only rebuild the page once more */
@@ -2599,9 +2625,14 @@ mouse_action_drag_none(html_content *html,
 #endif
 		if (!form_submit_event(mas.gadget.control->form))
 			break;
+		/* as the page has it now: the event may have changed it */
+		res = html_forms_refresh(html, mas.gadget.control->form,
+				mas.gadget.control);
+		if (res != NSERROR_OK)
+			break;
 		res = form_submit(content_get_url(c),
 				  browser_window_find_target(bw,
-							     mas.gadget.target,
+					mas.gadget.control->form->target,
 							     mouse),
 				  mas.gadget.control->form,
 				  mas.gadget.control);
@@ -2721,6 +2752,105 @@ html_mouse_action(struct content *c,
 }
 
 
+#ifdef __webos__
+static bool html_webos_letter_waits(void);
+/* frontends/framebuffer/gui.c */
+extern void webos_show_typed(void);
+
+static void html_webos_typed_cb(void *p)
+{
+	/* more of them wait: they go in together */
+	if (html_webos_letter_waits())
+		guit->misc->schedule(20, html_webos_typed_cb, p);
+	else
+		html_webos_typed_flush(p);
+}
+
+/* exported interface documented in html/private.h */
+void html_webos_typed_free(html_content *c)
+{
+	guit->misc->schedule(-1, html_webos_typed_cb, c);
+	memset(c->webos_typed, 0, sizeof c->webos_typed);
+	c->webos_typed_n = 0;
+	if (c->webos_typed_node != NULL)
+		dom_node_unref(c->webos_typed_node);
+	c->webos_typed_node = NULL;
+}
+
+/* exported interface documented in html/private.h */
+void html_webos_typed_flush(html_content *c)
+{
+	uint32_t key[HTML_TYPED_MAX];
+	int i, n = c->webos_typed_n;
+	dom_node *target, *gn = NULL;
+	struct form_control *g;
+	char *before = NULL;
+
+	if (n == 0)
+		return;
+	memcpy(key, c->webos_typed, sizeof key);
+	target = c->webos_typed_node;
+	c->webos_typed_node = NULL;
+	html_webos_typed_free(c);
+	textarea_preview_clear();
+
+	/* into what has the focus now, as each would have gone */
+	if (c->focus_type == HTML_FOCUS_TEXTAREA &&
+	    (g = c->focus_owner.textarea->gadget) != NULL) {
+		if (g->node != NULL)
+			gn = dom_node_ref((dom_node *) g->node);
+		before = strdup(g->value != NULL ? g->value : "");
+		for (i = 0; i < n; i++) {
+			box_textarea_keypress(c, c->focus_owner.textarea,
+					key[i]);
+			html_webos_assist_typed(c, key[i]);
+		}
+		if (gn != NULL && before != NULL &&
+		    strcmp(before, g->value != NULL ? g->value : "") != 0)
+			fire_generic_dom_event(corestring_dom_input, gn,
+					true, false);
+		if (before != NULL)
+			memset(before, 0, strlen(before));
+		free(before);
+		if (gn != NULL)
+			dom_node_unref(gn);
+	}
+	if (target != NULL) {
+		for (i = 0; i < n; i++)
+			fire_dom_keyboard_event(corestring_dom_keyup, target,
+					true, true, key[i]);
+		dom_node_unref(target);
+	}
+	memset(key, 0, sizeof key);
+}
+
+/** is the next key waiting another letter? */
+static bool html_webos_letter_waits(void)
+{
+	extern int webos_waiting_keys(char *buf, int max);
+	char k = 0;
+
+	return webos_waiting_keys(&k, 1) > 0 && k >= 0x20;
+}
+
+/**
+ * May this letter wait for the next one, to go in with it?
+ *
+ * Only where the page is slow to handle a key, and never in the one letter
+ * boxes of a code (their script moves on after each).
+ */
+static bool html_webos_may_hold(html_content *c, struct form_control *g,
+		uint32_t key)
+{
+	size_t len = g->value != NULL ? strlen(g->value) : 0;
+
+	return key >= 0x20 && key < 0x7F && c->webos_key_cost >= 60 &&
+			c->webos_typed_n < HTML_TYPED_MAX - 1 && len >= 2 &&
+			len + c->webos_typed_n + 2 <= g->maxlength &&
+			html_webos_letter_waits();
+}
+#endif
+
 /**
  * Handle keypresses.
  *
@@ -2728,7 +2858,32 @@ html_mouse_action(struct content *c,
  * \param  key	The UCS4 character codepoint
  * \return true if key handled, false otherwise
  */
+#ifdef __webos__
+static bool html_webos_keypress(struct content *c, uint32_t key);
+
+/* the page is being told of a key: see webos_script_input() */
+bool html_webos_key_busy;
+
 bool html_keypress(struct content *c, uint32_t key)
+{
+	html_content *html = (html_content *) c;
+	uint64_t t0, t1;
+	bool ok, was = html_webos_key_busy;
+
+	nsu_getmonotonic_ms(&t0);
+	html_webos_key_busy = true;
+	ok = html_webos_keypress(c, key);
+	html_webos_key_busy = was;
+	nsu_getmonotonic_ms(&t1);
+	html->webos_key_now = 0;
+	html->webos_key_took = t1 - t0 + 1;
+	return ok;
+}
+
+static bool html_webos_keypress(struct content *c, uint32_t key)
+#else
+bool html_keypress(struct content *c, uint32_t key)
+#endif
 {
 	html_content *html = (html_content *) c;
 	struct selection *sel = html->sel;
@@ -2773,7 +2928,17 @@ bool html_keypress(struct content *c, uint32_t key)
 			key == NS_KEY_CR || key == NS_KEY_NL;
 	bool go = true;
 
-	nsu_getmonotonic_ms(&html->webos_key_ms);
+	{
+		uint64_t now;
+		nsu_getmonotonic_ms(&now);
+		if (html->webos_key_behind)
+			html->webos_key_cost = now - html->webos_key_ms;
+		html->webos_key_behind = false;
+		html->webos_key_ms = now;
+	}
+	/* Enter, an arrow, ...: what was typed before it is in by then */
+	if (key < 0x20 || key >= 0x7F)
+		html_webos_typed_flush(html);
 	html_webos_focus_flush(html);
 	if (html->webos_focus_node != NULL) {
 		ktarget = dom_node_ref(html->webos_focus_node);
@@ -2788,6 +2953,22 @@ bool html_keypress(struct content *c, uint32_t key)
 			}
 		}
 	}
+	if (ktarget != html->webos_typed_node)
+		html_webos_typed_flush(html);
+	if (key >= 'a') {
+		char held[HTML_TYPED_MAX];
+		int i;
+		for (i = 0; i < html->webos_typed_n; i++)
+			held[i] = (char) html->webos_typed[i];
+		key = html_webos_autocap(html, held, i, key, true);
+	}
+	/* a page can take long over a key: what it types shows before that */
+	if (((key >= 0x20 && key < 0x7F) || key == NS_KEY_DELETE_LEFT) &&
+	    html->focus_type == HTML_FOCUS_TEXTAREA) {
+		html->webos_key_now = key;
+		if (html->webos_key_took == 0 || html->webos_key_took >= 25)
+			webos_show_typed();
+	}
 	if (ktarget != NULL) {
 		go = fire_dom_keyboard_event(corestring_dom_keydown,
 				ktarget, true, true, key);
@@ -2795,7 +2976,10 @@ bool html_keypress(struct content *c, uint32_t key)
 			go = fire_dom_keyboard_event(corestring_dom_keypress,
 					ktarget, true, true, key);
 	}
+	html->webos_key_now = 0;
 	if (!go) {
+		if (!html_webos_letter_waits())
+			html_webos_typed_flush(html);
 		fire_dom_keyboard_event(corestring_dom_keyup, ktarget,
 				true, true, key);
 		dom_node_unref(ktarget);
@@ -2816,11 +3000,34 @@ bool html_keypress(struct content *c, uint32_t key)
 				dom_node_unref(ktarget);
 			return false;
 		}
+		if (html->webos_typed_n > 0 ||
+		    html_webos_may_hold(html, g, key)) {
+			bool more = html_webos_may_hold(html, g, key);
+
+			if (html->webos_typed_n == 0) {
+				html->webos_typed_node = ktarget;
+				ktarget = NULL;
+			}
+			html->webos_typed[html->webos_typed_n++] = key;
+			if (ktarget != NULL)
+				dom_node_unref(ktarget);
+			if (more) {
+				/* should the next one not come here */
+				guit->misc->schedule(50, html_webos_typed_cb,
+						html);
+			} else {
+				html_webos_typed_flush(html);
+			}
+			return true;
+		}
 		dom_node *gn = (g->node != NULL) ?
 				dom_node_ref((dom_node *) g->node) : NULL;
 		char *before = strdup(g->value != NULL ? g->value : "");
-		bool ok = box_textarea_keypress(html,
+		bool ok = (key == NS_KEY_DELETE_LEFT &&
+				html_webos_assist_delete(html)) ||
+			box_textarea_keypress(html,
 				html->focus_owner.textarea, key) == NSERROR_OK;
+		html_webos_assist_typed(html, key);
 		if (gn != NULL && before != NULL &&
 		    strcmp(before, g->value != NULL ? g->value : "") != 0)
 			fire_generic_dom_event(corestring_dom_input, gn,
@@ -2833,6 +3040,7 @@ bool html_keypress(struct content *c, uint32_t key)
 					ktarget, true, true, key);
 			dom_node_unref(ktarget);
 		}
+		html->webos_key_behind = html_webos_letter_waits();
 		return ok;
 	}
 
@@ -2912,6 +3120,9 @@ void html_overflow_scroll_callback(void *client_data,
 		}
 
 		html__redraw_a_box(html, box);
+#ifdef __webos__
+		html_webos_scrolled_box(html, box);
+#endif
 		break;
 	case SCROLLBAR_MSG_SCROLL_START:
 	{

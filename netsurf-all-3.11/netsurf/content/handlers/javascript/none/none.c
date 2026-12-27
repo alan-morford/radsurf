@@ -52,6 +52,10 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv, jsthread **th
 	return NSERROR_NOT_IMPLEMENTED;
 }
 
+void js_pausethread(jsthread *thread, bool pause)
+{
+}
+
 nserror js_closethread(jsthread *thread)
 {
 	return NSERROR_OK;
@@ -86,6 +90,10 @@ void js_event_cleanup(jsthread *thread, struct dom_event *evt)
 bool js_exec_module(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name)
 {
 	return false;
+}
+
+void js_element_scrolled(jsthread *thread, struct dom_node *node)
+{
 }
 
 int js_touch(jsthread *thread, struct dom_node *node, int phase, int x, int y, int fx, int fy)

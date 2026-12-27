@@ -34,6 +34,7 @@ dom_exception _dom_nodelist_create(struct dom_document *doc, nodelist_type type,
 		struct dom_nodelist **list);
 
 /* Match a nodelist instance against a set of nodelist creation parameters */
+dom_node_internal *_dom_nodelist_root(const dom_nodelist *list);
 bool _dom_nodelist_match(struct dom_nodelist *list, nodelist_type type,
 		struct dom_node_internal *root, dom_string *tagname, 
 		dom_string *namespace, dom_string *localname);

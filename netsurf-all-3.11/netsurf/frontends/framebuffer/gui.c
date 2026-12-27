@@ -99,6 +99,7 @@ struct gui_window *window_list = NULL;
 struct browser_widget_s {
 	struct browser_window *bw; /**< The browser window connected to this gui window */
 	int scrollx, scrolly; /**< scroll offsets. */
+	int lift; /**< how far the view is moved up, clear of the keyboard */
 
 	/* Pending window redraw state. */
 	bool redraw_required; /**< flag indicating the foreground loop
@@ -178,6 +179,8 @@ fb_queue_redraw(struct fbtk_widget_s *widget, int x0, int y0, int x1, int y1)
 extern void html_webos_scrolled(struct hlcache_handle *h, int x, int y, int w,
 		int ht);
 
+static void gui_window_remove_caret_cb(fbtk_widget_t *widget);
+
 /* the page has not moved for a moment: its fixed parts follow and it is told */
 static void webos_scroll_rest(void *p)
 {
@@ -189,11 +192,31 @@ static void webos_scroll_rest(void *p)
 		framebuffer_schedule(SCROLL_REST_MS, webos_scroll_rest, gw);
 		return;
 	}
-	if (browser_window_get_content(gw->bw) != NULL && sc > 0)
+	if (browser_window_get_content(gw->bw) != NULL && sc > 0) {
+		extern int html_webos_caret_dx, html_webos_caret_dy;
+		int cx, cy, ch;
+
+		/* (only it sets them, and not on every way through) */
+		html_webos_caret_dx = html_webos_caret_dy = 0;
 		html_webos_scrolled(browser_window_get_content(gw->bw),
 				bwidget->scrollx / sc, bwidget->scrolly / sc,
 				fbtk_get_width(gw->browser) / sc,
 				fbtk_get_height(gw->browser) / sc);
+		if ((html_webos_caret_dx != 0 || html_webos_caret_dy != 0) &&
+		    fbtk_get_caret(gw->browser, &cx, &cy, &ch)) {
+			/* the field moved with its fixed box: its caret too */
+			cx += html_webos_caret_dx * sc;
+			cy += html_webos_caret_dy * sc;
+			html_webos_caret_dx = html_webos_caret_dy = 0;
+			fbtk_set_caret(gw->browser, true, cx, cy, ch,
+					gui_window_remove_caret_cb);
+			fb_queue_redraw(gw->browser,
+				cx - bwidget->scrollx,
+				cy - bwidget->scrolly - bwidget->lift,
+				cx + 1 - bwidget->scrollx,
+				cy + ch - bwidget->scrolly - bwidget->lift);
+		}
+	}
 }
 #endif
 
@@ -446,7 +469,7 @@ fb_redraw(fbtk_widget_t *widget,
 #endif
 	browser_window_redraw(bw,
 			x - bwidget->scrollx,
-			y - bwidget->scrolly,
+			y - bwidget->scrolly - bwidget->lift,
 			&clip, &ctx);
 
 	if (fbtk_get_caret(widget, &caret_x, &caret_y, &caret_h)) {
@@ -455,13 +478,19 @@ fb_redraw(fbtk_widget_t *widget,
 		nsfb_plot_pen_t pen;
 
 		line.x0 = x - bwidget->scrollx + caret_x;
-		line.y0 = y - bwidget->scrolly + caret_y;
+		line.y0 = y - bwidget->scrolly - bwidget->lift + caret_y;
 		line.x1 = x - bwidget->scrollx + caret_x;
-		line.y1 = y - bwidget->scrolly + caret_y + caret_h;
+		line.y1 = line.y0 + caret_h;
 
 		pen.stroke_type = NFSB_PLOT_OPTYPE_SOLID;
 		pen.stroke_width = 1;
-		pen.stroke_colour = 0xFF0000FF;
+		pen.stroke_colour = 0xFF000000;
+#ifdef __webos__
+		{
+			extern colour html_webos_caret_colour;
+			pen.stroke_colour |= html_webos_caret_colour;
+		}
+#endif
 
 		nsfb_plot_line(nsfb, &line, &pen);
 	}
@@ -760,9 +789,9 @@ static void taphl_draw(void)
 	vw = fbtk_get_width(gw->browser);
 	vh = fbtk_get_height(gw->browser);
 	r.x0 = ax + max(0, taphl.page.x0 - bw->scrollx);
-	r.y0 = ay + max(0, taphl.page.y0 - bw->scrolly);
+	r.y0 = ay + max(0, taphl.page.y0 - bw->scrolly - bw->lift);
 	r.x1 = ax + min(vw, taphl.page.x1 - bw->scrollx);
-	r.y1 = ay + min(vh, taphl.page.y1 - bw->scrolly);
+	r.y1 = ay + min(vh, taphl.page.y1 - bw->scrolly - bw->lift);
 	w = r.x1 - r.x0;
 	h = r.y1 - r.y0;
 	/* (most of the page is no button) */
@@ -908,10 +937,10 @@ static bool selh_ends(struct gui_window *gw)
 		return false;
 	sc = browser_window_get_scale(gw->bw);
 	selh.px[0] = (int)(sx * sc) - bw->scrollx;
-	selh.py[0] = (int)(sy * sc) - bw->scrolly;
+	selh.py[0] = (int)(sy * sc) - bw->scrolly - bw->lift;
 	selh.ph[0] = (int)(sh * sc);
 	selh.px[1] = (int)(ex * sc) - bw->scrollx;
-	selh.py[1] = (int)(ey * sc) - bw->scrolly;
+	selh.py[1] = (int)(ey * sc) - bw->scrolly - bw->lift;
 	selh.ph[1] = (int)(eh * sc);
 	return true;
 }
@@ -1086,7 +1115,7 @@ static void selh_move(struct gui_window *gw, int x, int y)
 	if (c == NULL || bw == NULL || selh.drag < 0)
 		return;
 	dx = (int)((x - selh.gdx + bw->scrollx) / sc);
-	dy = (int)((y - selh.gdy + bw->scrolly) / sc);
+	dy = (int)((y - selh.gdy + bw->scrolly + bw->lift) / sc);
 	selh.drag = html_webos_selection_move(c, selh.drag, dx, dy);
 }
 
@@ -1364,7 +1393,31 @@ static void webos_touch2_event(void);
 static bool in_schedule_run = false;
 
 /* how many typed keys show in a text control ahead of being handled */
-static int type_ahead = 0;
+static bool type_ahead = false;	/* letters show that are not in yet */
+
+/**
+ * Letters typed show at once, though the page may be busy and get them
+ * later.  They stay until they are in, so none disappears meanwhile.
+ */
+static void webos_type_ahead_show(void)
+{
+	extern bool browser_window_webos_type_ahead(struct browser_window *bw,
+			const char *keys, int len);
+	extern bool textarea_preview_clear(void);
+	char keys[64];
+
+	if (window_list == NULL)
+		return;
+	if (webos_gui_url_focused()) {
+		if (type_ahead)
+			textarea_preview_clear();
+		type_ahead = false;
+		return;
+	}
+	type_ahead = browser_window_webos_type_ahead(window_list->bw, keys,
+			webos_waiting_keys(keys, sizeof keys));
+	memset(keys, 0, sizeof keys);
+}
 #endif
 
 static void framebuffer_run(void)
@@ -1386,16 +1439,6 @@ static void framebuffer_run(void)
 		timeout = schedule_run();
 #ifdef __webos__
 		in_schedule_run = false;
-		/* the keys shown early are handled now */
-		if (type_ahead > 0) {
-			extern bool browser_window_webos_type_ahead(
-					struct browser_window *bw,
-					const char *keys, int len);
-			type_ahead = 0;
-			if (window_list != NULL)
-				browser_window_webos_type_ahead(
-						window_list->bw, NULL, 0);
-		}
 #endif
 #ifdef __webos__
 		nsfb_webos_stage = "fbtk_event";
@@ -1442,6 +1485,9 @@ static void framebuffer_run(void)
 		}
 
 #ifdef __webos__
+		/* a key may have gone in: what shows is that and the rest */
+		if (type_ahead || nevents > 0)
+			webos_type_ahead_show();
 		nsfb_webos_stage = "fbtk_redraw";
 #endif
 		fbtk_redraw(fbtk);
@@ -1636,7 +1682,7 @@ void webos_gui_report(void)
 		if (u != NULL)
 			url = nsurl_access(u);
 	}
-	webos_js_call("report", url);
+	webos_report(url);
 }
 
 void webos_gui_reload(void)
@@ -1985,8 +2031,17 @@ static bool script_input_safe(bool page)
 		return false;
 	switch (k) {
 	case WEBOS_INPUT_MOVE:
-		return touch.state == TOUCH_PAN ||
-			(touch.state == TOUCH_DOWN && !touch.page_may);
+		if (touch.state == TOUCH_DOWN && touch.page_may) {
+			/* the page's scripts would like to be asked first,
+			 * but they are busy: a page that loads must scroll
+			 * all the same */
+			uint64_t now;
+			nsu_getmonotonic_ms(&now);
+			if (now - touch.lt < 150)
+				return false;
+			touch.page_may = false;
+		}
+		return touch.state == TOUCH_PAN || touch.state == TOUCH_DOWN;
 	case WEBOS_INPUT_DOWN:
 		return touch.state == TOUCH_NONE && !card_menu_open &&
 			window_list != NULL &&
@@ -1997,6 +2052,11 @@ static bool script_input_safe(bool page)
 		return false;
 	}
 }
+
+static void webos_serve_page(void);
+void webos_show_typed(void);
+extern bool html_webos_can_show_old(void);
+extern void html_webos_show_old(bool begin);
 
 /**
  * Called now and then while a script runs (QuickJS interrupt check).
@@ -2011,20 +2071,40 @@ static bool script_input_safe(bool page)
  */
 static void webos_script_input(void)
 {
-	static bool busy = false;
-	static uint64_t last;
-	nsfb_event_t event;
+	extern bool html_webos_key_busy;
+	static uint64_t last, last_typed;
 	uint64_t now;
-	int n = 0;
 
-	if (busy || !in_schedule_run || webos_pinching || window_list == NULL)
+	if (in_script_input || webos_pinching || window_list == NULL ||
+	    !(in_schedule_run || html_webos_key_busy))
 		return;
 	nsu_getmonotonic_ms(&now);
 	if (now - last < 15)
 		return;
 	last = now;
+	if (html_webos_key_busy) {
+		/* the page is at a key: nothing else is for it now, but what
+		 * is typed meanwhile shows */
+		if (now - last_typed >= 40) {
+			last_typed = now;
+			webos_show_typed();
+		}
+		return;
+	}
+	webos_serve_page();
+}
 
-	busy = true;
+/** Handle what of the input may be meanwhile, and draw */
+static void webos_serve_page(void)
+{
+	nsfb_event_t event;
+	int n = 0;
+#ifdef NS_STALL
+	uint64_t now;
+	nsu_getmonotonic_ms(&now);
+	webos_stall_seen(now);
+#endif
+
 	in_script_input = true;
 	/* one event at a time: fbtk_event would read on past a move into
 	 * whatever comes next */
@@ -2049,25 +2129,29 @@ static void webos_script_input(void)
 	}
 	schedule_run_script_safe();
 	/* keys wait for the script, but what they type shows at once */
-	{
-		extern bool browser_window_webos_type_ahead(
-				struct browser_window *bw,
-				const char *keys, int len);
-		char keys[64];
-
-		n = webos_waiting_keys(keys, sizeof keys);
-		if (n > 0 && n != type_ahead &&
-		    browser_window_webos_type_ahead(window_list->bw, keys, n))
-			type_ahead = n;
-		memset(keys, 0, sizeof keys);
-	}
+	webos_type_ahead_show();
 	if (fbtk_get_redraw_pending(fbtk)) {
 		extern void nsfb_webos_flush(nsfb_t *nsfb);
 		fbtk_redraw(fbtk);
 		nsfb_webos_flush(fbtk_get_nsfb(fbtk));
 	}
 	in_script_input = false;
-	busy = false;
+}
+
+/* the letters typed that are not in the text yet show now (called while a
+ * page handles a key: nothing here may run its scripts) */
+void webos_show_typed(void)
+{
+	extern void nsfb_webos_flush(nsfb_t *nsfb);
+	bool was = in_script_input;
+
+	in_script_input = true;
+	webos_type_ahead_show();
+	if (fbtk_get_redraw_pending(fbtk)) {
+		fbtk_redraw(fbtk);
+		nsfb_webos_flush(fbtk_get_nsfb(fbtk));
+	}
+	in_script_input = was;
 }
 
 static void uh_update(void *p);
@@ -2101,6 +2185,16 @@ static void webos_layout_input(void)
 	if (now - last < 30)
 		return;
 	last = now;
+	if (html_webos_can_show_old()) {
+		/* the page as it was is whole: it can be scrolled */
+		if (script_input_safe(true) || touch.kinetic ||
+		    webos_gui_url_focused()) {
+			html_webos_show_old(true);
+			webos_serve_page();
+			html_webos_show_old(false);
+		}
+		return;
+	}
 	if (!script_input_safe(false) && !webos_gui_url_focused())
 		return;
 
@@ -2153,6 +2247,7 @@ static void touch_hold_init(void)
 	schedule_script_safe_callback(uh_update);
 	schedule_script_safe_callback(webos_keyboard_apply);
 	webos_busy_hook = webos_layout_input;
+	webos_page_hook = webos_script_input;
 	{
 		extern void (*duk_qjs_interrupt_hook)(void);
 		duk_qjs_interrupt_hook = webos_script_input;
@@ -2547,11 +2642,15 @@ static void url_longpress(void *p)
 		     WEBOS_TOOLBAR_HEIGHT + 4 - by);
 }
 
+static void webos_lift_update(void *p);
+
 static int webos_url_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
 	struct gui_window *gw = cbi->context;
 
 	if (cbi->event->type == NSFB_EVENT_KEY_DOWN) {
+		/* the page need not stay moved up for its own field */
+		framebuffer_schedule(200, webos_lift_update, NULL);
 		selmenu_hide();
 		if (selh.on)
 			/* the page's selection goes */
@@ -2757,7 +2856,7 @@ static void touch_longpress(void *p)
 	taphl_off(NULL);
 	bwidget = fbtk_get_userpw(touch.widget);
 	x = touch.sx + bwidget->scrollx;
-	y = touch.sy + bwidget->scrolly;
+	y = touch.sy + bwidget->scrolly + bwidget->lift;
 	if (touch.page_may) {
 		/* something to drag, held before it is moved */
 		webos_note_activation();
@@ -3012,14 +3111,15 @@ static void pinch_end(bool finger2_up)
 
 	/* document point under the starting midpoint */
 	docx = (bwidget->scrollx + bwidget->panx + pinch.c0x) / pinch.s0;
-	docy = (bwidget->scrolly + bwidget->pany + pinch.c0y) / pinch.s0;
+	docy = (bwidget->scrolly + bwidget->pany + bwidget->lift +
+			pinch.c0y) / pinch.s0;
 
 	if (fabsf(s1 - pinch.s0) > 0.001f)
 		browser_window_set_scale(gw->bw, s1, true);
 	s1 = browser_window_get_scale(gw->bw);
 
 	pinch.want_x = (int)(docx * s1 - pinch.cx);
-	pinch.want_y = (int)(docy * s1 - pinch.cy);
+	pinch.want_y = (int)(docy * s1 - pinch.cy) - bwidget->lift;
 	pinch.scroll_pending = true;
 	webos_set_scroll(gw, pinch.want_x, pinch.want_y);
 
@@ -3065,7 +3165,7 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	struct browser_widget_s *bwidget = fbtk_get_userpw(widget);
 	browser_mouse_state mouse;
 	int x = cbi->x + bwidget->scrollx;
-	int y = cbi->y + bwidget->scrolly;
+	int y = cbi->y + bwidget->scrolly + bwidget->lift;
 	uint64_t time_now;
 	static struct {
 		enum { CLICK_SINGLE, CLICK_DOUBLE, CLICK_TRIPLE } type;
@@ -3370,7 +3470,7 @@ fb_browser_window_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	struct gui_window *gw = cbi->context;
 	struct browser_widget_s *bwidget = fbtk_get_userpw(widget);
 	int x = cbi->x + bwidget->scrollx;
-	int y = cbi->y + bwidget->scrolly;
+	int y = cbi->y + bwidget->scrolly + bwidget->lift;
 
 #ifdef __webos__
 	if (touch.state == TOUCH_HANDLE) {
@@ -3393,7 +3493,7 @@ fb_browser_window_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		touch.state = TOUCH_PAN;
 		if (touch.page_may && !in_script_input) {
 			int fx = touch.sx + bwidget->scrollx;
-			int fy = touch.sy + bwidget->scrolly;
+			int fy = touch.sy + bwidget->scrolly + bwidget->lift;
 			if (browser_window_webos_touch(gw->bw, 0, x, y,
 					fx, fy) == 1)
 				touch.state = TOUCH_PAGE;
@@ -3469,6 +3569,9 @@ fb_browser_window_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 #ifdef __webos__
 static void webos_url_take_char(struct gui_window *gw, int ucs4);
+extern bool html_has_password_field(struct hlcache_handle *h);
+/* something was typed into a field of this page */
+static bool webos_page_typed;
 #endif
 
 static int
@@ -3643,13 +3746,23 @@ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 						    modifier);
 #endif
 			if (ucs4 != -1 &&
-			    !browser_window_key_press(gw->bw, ucs4)) {
+			    browser_window_key_press(gw->bw, ucs4)) {
+#ifdef __webos__
+				webos_page_typed = true;
+#endif
+			} else if (ucs4 != -1) {
 #ifdef __webos__
 				/* typing (a hardware keyboard) with no text
 				 * field in use: it goes to the address bar,
 				 * first letter included.  Space still
-				 * scrolls; Ctrl keys are shortcuts. */
+				 * scrolls; Ctrl keys are shortcuts.
+				 * Not where it may be a password whose field
+				 * was missed or has lost the focus: that
+				 * would go to the search engine. */
 				if (ucs4 > 32 && ucs4 != 127 &&
+				    !webos_page_typed &&
+				    !html_has_password_field(
+					browser_window_get_content(gw->bw)) &&
 				    !(modifier & (FBTK_MOD_LCTRL |
 						  FBTK_MOD_RCTRL)))
 					webos_url_take_char(gw, ucs4);
@@ -3794,6 +3907,16 @@ fb_stop_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	if (cbi->event->type != NSFB_EVENT_KEY_UP)
 		return 0;
 
+#ifdef __webos__
+	{
+		/* what is on the screen does nothing more by itself, be it
+		 * the page that was loading or the one before it */
+		extern void browser_window_webos_pause(
+				struct browser_window *bw, bool pause);
+		browser_window_webos_pause(bw, true);
+		fprintf(stderr, "stopped by the user\n");
+	}
+#endif
 	browser_window_stop(bw);
 #ifdef __webos__
 	if (window_list != NULL && window_list->bw == bw)
@@ -3857,9 +3980,9 @@ fb_scroll_callback(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 /*
  * Address bar history: as the address is typed, the rest of a site visited
  * before is filled in, selected (typing goes on over it, Enter takes it),
- * and the card lists the pages from history that match.  A word that is no
- * address ("wi") goes, on Enter, to the site from history it begins a name
- * of (en.wikipedia.org), else it is searched for.
+ * and the card lists the pages from history and the bookmarks that match, to
+ * be tapped.  Enter goes by what the bar shows: once the filled in part is
+ * erased, a word ("wi") is searched for and an address is gone to.
  */
 #define UH_MAX 6
 
@@ -3880,13 +4003,13 @@ static struct {
 	/* the best site the typed text is the start of (inline) */
 	char host[256];
 	unsigned host_visits;
-	/* the best site a word begins a name part of (Enter) */
-	char label_site[300];
-	unsigned label_visits;
+	/* the site being counted (its pages come one after another) */
+	char cur[256];
+	unsigned cur_visits;
 } uh;
 
 static struct gui_window *uh_gw;
-static bool uh_no_inline;	/* the last key deleted: no completion */
+static bool uh_no_inline;	/* the last key typed nothing: no completion */
 
 static const char *uh_strip(const char *s)
 {
@@ -3911,7 +4034,11 @@ static bool uh_better(const struct uh_cand *a, int kind, unsigned visits,
 	return last > a->last;
 }
 
-static bool uh_entry(nsurl *url, const struct url_data *d)
+/** a bookmark counts as this many visits more */
+#define UH_BOOKMARK 5
+
+static bool uh_add(nsurl *url, const char *title, unsigned visits,
+		time_t last)
 {
 	const char *full, *disp, *p;
 	lwc_string *hs;
@@ -3919,8 +4046,6 @@ static bool uh_entry(nsurl *url, const struct url_data *d)
 	size_t dl, hl;
 	int kind = 0, i, at;
 
-	if (d->visits == 0)
-		return true;
 	full = nsurl_access(url);
 	if (strncmp(full, "http://", 7) != 0 &&
 	    strncmp(full, "https://", 8) != 0)
@@ -3943,12 +4068,14 @@ static bool uh_entry(nsurl *url, const struct url_data *d)
 		/* the site, when what is typed is still within its name */
 		if (uh.tl <= strlen(p) &&
 		    strncasecmp(p, uh.typed, uh.tl) == 0) {
-			unsigned v = d->visits;
-			if (strcasecmp(uh.host, p) == 0) {
-				uh.host_visits += v;
-			} else if (v > uh.host_visits) {
+			if (strcasecmp(uh.cur, p) != 0) {
+				snprintf(uh.cur, sizeof uh.cur, "%s", p);
+				uh.cur_visits = 0;
+			}
+			uh.cur_visits += visits;
+			if (uh.cur_visits > uh.host_visits) {
 				snprintf(uh.host, sizeof uh.host, "%s", p);
-				uh.host_visits = v;
+				uh.host_visits = uh.cur_visits;
 			}
 		}
 	} else if (strchr(uh.typed, '.') == NULL &&
@@ -3961,17 +4088,11 @@ static bool uh_entry(nsurl *url, const struct url_data *d)
 		}
 		if (host[i] != '\0') {
 			kind = 2;
-			if (d->visits > uh.label_visits) {
-				snprintf(uh.label_site, sizeof uh.label_site,
-					 "%.*s%s/", (int)(strstr(full, "://") -
-					 full + 3), full, host);
-				uh.label_visits = d->visits;
-			}
-		} else if (uh.tl >= 3 && d->title != NULL) {
+		} else if (uh.tl >= 3 && title != NULL) {
 			/* a word of the page's title */
-			const char *t = d->title;
+			const char *t = title;
 			while (*t) {
-				if ((t == d->title || !isalnum((unsigned char)t[-1])) &&
+				if ((t == title || !isalnum((unsigned char)t[-1])) &&
 				    strncasecmp(t, uh.typed, uh.tl) == 0) {
 					kind = 1;
 					break;
@@ -3995,7 +4116,7 @@ static bool uh_entry(nsurl *url, const struct url_data *d)
 			if (uh_better(&uh.c[w], uh.c[i].kind, uh.c[i].visits,
 				      uh.c[i].last, strlen(uh.c[i].disp)))
 				w = i;
-		if (!uh_better(&uh.c[w], kind, d->visits, d->last_visit, dl))
+		if (!uh_better(&uh.c[w], kind, visits, last, dl))
 			return true;
 		free(uh.c[w].disp);
 		free(uh.c[w].url);
@@ -4006,10 +4127,10 @@ static bool uh_entry(nsurl *url, const struct url_data *d)
 	}
 	uh.c[at].disp = strdup(disp);
 	uh.c[at].url = strdup(full);
-	uh.c[at].title = strdup(d->title != NULL ? d->title : "");
+	uh.c[at].title = strdup(title != NULL ? title : "");
 	uh.c[at].kind = kind;
-	uh.c[at].visits = d->visits;
-	uh.c[at].last = d->last_visit;
+	uh.c[at].visits = visits;
+	uh.c[at].last = last;
 	if (uh.c[at].disp == NULL || uh.c[at].url == NULL ||
 	    uh.c[at].title == NULL) {
 		free(uh.c[at].disp);
@@ -4018,6 +4139,27 @@ static bool uh_entry(nsurl *url, const struct url_data *d)
 		uh.c[at] = uh.c[--uh.n];
 	}
 	return true;
+}
+
+static bool uh_entry(nsurl *url, const struct url_data *d)
+{
+	if (d->visits == 0)
+		return true;
+	return uh_add(url, d->title, d->visits, d->last_visit);
+}
+
+static void uh_bookmark(const char *address, const char *title)
+{
+	const struct url_data *d;
+	nsurl *url;
+
+	if (nsurl_create(address, &url) != NSERROR_OK)
+		return;
+	d = urldb_get_url_data(url);
+	uh_add(url, title[0] != '\0' || d == NULL ? title : d->title,
+	       UH_BOOKMARK + (d != NULL ? d->visits : 0),
+	       d != NULL ? d->last_visit : 0);
+	nsurl_unref(url);
 }
 
 static void uh_reset(void)
@@ -4031,7 +4173,7 @@ static void uh_reset(void)
 	memset(&uh, 0, sizeof uh);
 }
 
-/* look text up in history; false if there is nothing to look up */
+/* look text up in the bookmarks and history; false if there is nothing to look up */
 static bool uh_match(const char *text)
 {
 	const char *t;
@@ -4046,6 +4188,8 @@ static bool uh_match(const char *text)
 		return false;
 	for (i = 0; i <= uh.tl; i++)
 		uh.typed[i] = tolower((unsigned char)t[i]);
+	/* (first: an address is only taken once) */
+	webos_bookmarks_each(uh_bookmark);
 	urldb_iterate_entries(uh_entry);
 	return true;
 }
@@ -4086,6 +4230,7 @@ static void uh_update(void *p)
 		uh_close_list();
 		return;
 	}
+	/* (not after erasing: Enter then takes what is left) */
 	if (!uh_no_inline && uh.host[0] != '\0' &&
 	    strlen(uh.host) > uh.tl) {
 		/* what was typed, then the rest of the site's name */
@@ -4134,7 +4279,10 @@ static int webos_url_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	    k == NSFB_KEY_LCTRL || k == NSFB_KEY_RCTRL)
 		return r;
 	uh_gw = cbi->context;
-	uh_no_inline = (k == NSFB_KEY_BACKSPACE || k == NSFB_KEY_DELETE);
+	uh_no_inline = (k == NSFB_KEY_BACKSPACE || k == NSFB_KEY_DELETE ||
+			k == NSFB_KEY_LEFT || k == NSFB_KEY_RIGHT ||
+			k == NSFB_KEY_HOME || k == NSFB_KEY_END ||
+			k == NSFB_KEY_UP || k == NSFB_KEY_DOWN);
 	framebuffer_schedule(120, uh_update, NULL);
 	return r;
 }
@@ -4164,19 +4312,6 @@ static void webos_url_take_char(struct gui_window *gw, int ucs4)
 	uh_no_inline = false;
 	framebuffer_schedule(120, uh_update, NULL);
 }
-
-/* Enter on a word that is no address: the site from history it starts a
- * name part of, or NULL */
-static char *uh_resolve_word(const char *text)
-{
-	char *r = NULL;
-	if (!uh_match(text))
-		return NULL;
-	if (uh.label_site[0] != '\0')
-		r = strdup(uh.label_site);
-	uh_reset();
-	return r;
-}
 #endif
 
 static int
@@ -4193,22 +4328,15 @@ fb_url_enter(void *pw, char *text)
 		const char *t = text;
 		while (*t == ' ')
 			t++;
-		char *site = NULL;
 		uh_close_list();
 		if (strchr(t, ' ') != NULL ||
 		    (strchr(t, '.') == NULL && strchr(t, ':') == NULL &&
 		     strncmp(t, "localhost", 9) != 0)) {
-			/* words, not an address: a site visited before whose
-			 * name it begins, else a search */
+			/* words, not an address: always a search (a site
+			 * filled in from history is an address by now) */
 			flags = SEARCH_WEB_OMNI_SEARCHONLY;
-			site = uh_resolve_word(t);
 		}
-		if (site != NULL) {
-			error = nsurl_create(site, &url);
-			free(site);
-		} else {
-			error = search_web_omni(t, flags, &url);
-		}
+		error = search_web_omni(t, flags, &url);
 	}
 #else
 	error = nsurl_create(text, &url);
@@ -5262,9 +5390,9 @@ fb_window_invalidate_area(struct gui_window *g, const struct rect *rect)
 	if (rect != NULL) {
 		fb_queue_redraw(g->browser,
 				rect->x0 - bwidget->scrollx,
-				rect->y0 - bwidget->scrolly,
+				rect->y0 - bwidget->scrolly - bwidget->lift,
 				rect->x1 - bwidget->scrollx,
-				rect->y1 - bwidget->scrolly);
+				rect->y1 - bwidget->scrolly - bwidget->lift);
 	} else {
 		fb_queue_redraw(g->browser,
 				0,
@@ -5826,6 +5954,17 @@ gui_window_start_throbber(struct gui_window *g)
 			return;
 		}
 	}
+	{
+		/* (one that ends RadSurf never gets to "BENCH done") */
+		nsurl *u = browser_window_loading_url(g->bw);
+		char *at = NULL;
+		size_t l;
+		if (u != NULL && nsurl_get(u, NSURL_SCHEME | NSURL_HOST |
+				NSURL_PORT | NSURL_PATH, &at, &l) ==
+				NSERROR_OK)
+			fprintf(stderr, "LOAD url=%.200s\n", at);
+		free(at);
+	}
 	g->progress_capped = false;
 	g->page_loading = true;
 	webos_stop_button(g);
@@ -5880,11 +6019,84 @@ gui_window_remove_caret_cb(fbtk_widget_t *widget)
 		 * redraw its area to remove it first */
 		fb_queue_redraw(widget,
 				c_x - bwidget->scrollx,
-				c_y - bwidget->scrolly,
+				c_y - bwidget->scrolly - bwidget->lift,
 				c_x + 1 - bwidget->scrollx,
-				c_y + c_h - bwidget->scrolly);
+				c_y + c_h - bwidget->scrolly - bwidget->lift);
 	}
 }
+
+#ifdef __webos__
+static void webos_lift_set(struct gui_window *g, int lift)
+{
+	struct browser_widget_s *bwidget = fbtk_get_userpw(g->browser);
+
+	if (lift == bwidget->lift)
+		return;
+	bwidget->lift = lift;
+	taphl_off(NULL);
+	fb_queue_redraw(g->browser, 0, 0, fbtk_get_width(g->browser),
+			fbtk_get_height(g->browser));
+}
+
+/**
+ * Keep the caret above the on screen keyboard, which covers the bottom of
+ * the screen without resizing us.
+ *
+ * The page scrolls for it as far as it can.  Where that does not do (the end
+ * of the page, one laid out to fill the screen, a bar fixed to the bottom)
+ * the view as a whole moves up over the keyboard's height, as long as that is
+ * there.  The page is not told: for it nothing moved.
+ */
+static void webos_caret_in_view(struct gui_window *g, int y, int height,
+		bool scroll)
+{
+	extern bool html_webos_caret_fixed;
+	struct browser_widget_s *bwidget = fbtk_get_userpw(g->browser);
+	int visible = WEBOS_KEYBOARD_TOP - fbtk_get_absy(g->browser);
+	int most = fbtk_get_height(g->browser) - visible;
+	int lift = bwidget->lift, sy = bwidget->scrolly + bwidget->pany;
+
+	if (scroll && !html_webos_caret_fixed && (y - sy - lift < 0 ||
+			y + height - sy - lift > visible - 20)) {
+		widget_scroll_y(g, y - visible / 3, true);
+		sy = bwidget->scrolly + bwidget->pany;
+		lift = 0;
+	}
+	if (!webos_keyboard_over()) {
+		webos_lift_set(g, 0);
+		return;
+	}
+	/* (some room under it: what belongs to the field, a send button) */
+	if (y + height - sy - lift > visible - 20)
+		lift = y + height - sy - visible + 80;
+	if (lift > y - sy)
+		lift = y - sy;
+	webos_lift_set(g, max(0, min(lift, most)));
+}
+
+/* the keyboard came or went, or the caret did */
+static void webos_lift_update(void *p)
+{
+	struct gui_window *g;
+	int x, y, h;
+
+	(void) p;
+	for (g = window_list; g != NULL; g = g->next) {
+		if (g == window_list && webos_keyboard_over() &&
+		    !webos_gui_url_focused() &&
+		    fbtk_get_caret(g->browser, &x, &y, &h))
+			webos_caret_in_view(g, y, h, false);
+		else
+			webos_lift_set(g, 0);
+	}
+}
+
+/* exported interface documented in webos.h */
+void webos_gui_keyboard_over(void)
+{
+	webos_lift_update(NULL);
+}
+#endif
 
 static void
 gui_window_place_caret(struct gui_window *g, int x, int y, int height,
@@ -5901,25 +6113,15 @@ gui_window_place_caret(struct gui_window *g, int x, int y, int height,
 			gui_window_remove_caret_cb);
 
 #ifdef __webos__
-	{
-		/* keep the caret above the on screen keyboard, which covers
-		 * the bottom of the screen without resizing us.
-		 */
-		int sy = bwidget->scrolly + bwidget->pany;
-		int visible = WEBOS_KEYBOARD_TOP - fbtk_get_absy(g->browser);
-		if (!webos_caret_restoring && ((y - sy) < 0 ||
-				(y + height - sy) > (visible - 20))) {
-			widget_scroll_y(g, y - visible / 3, true);
-		}
-	}
+	webos_caret_in_view(g, y, height, !webos_caret_restoring);
 #endif
 
 	/* redraw new caret pos */
 	fb_queue_redraw(g->browser,
 			x - bwidget->scrollx,
-			y - bwidget->scrolly,
+			y - bwidget->scrolly - bwidget->lift,
 			x + 1 - bwidget->scrollx,
-			y + height - bwidget->scrolly);
+			y + height - bwidget->scrolly - bwidget->lift);
 }
 
 static void
@@ -5930,6 +6132,10 @@ gui_window_remove_caret(struct gui_window *g)
 	if (fbtk_get_caret(g->browser, &c_x, &c_y, &c_h)) {
 		/* browser window owns the caret, so can remove it */
 		fbtk_set_caret(g->browser, false, 0, 0, 0, NULL);
+#ifdef __webos__
+		/* (it may just be on its way to another field) */
+		framebuffer_schedule(200, webos_lift_update, NULL);
+#endif
 	}
 }
 
@@ -5965,6 +6171,7 @@ gui_window_event(struct gui_window *gw, enum gui_window_event event)
 		if (gw != window_list && window_list != NULL)
 			break;
 		user_scroll_ms = 0;
+		webos_page_typed = false;
 		if (webos_find_open) {
 			/* the matches went with the page */
 			webos_find_open = false;

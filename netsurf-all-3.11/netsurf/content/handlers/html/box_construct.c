@@ -295,6 +295,8 @@ box_get_style(html_content *c,
 	ctx.root_style = root_style;
 	ctx.parent_style = parent_style;
 	ctx.html = c;
+	ctx.again = c->webos_restyle_part;
+	ctx.record = true;
 
 	/* Select style for element */
 	html_cq_begin(c, n);
@@ -353,6 +355,8 @@ box_generated_text(dom_node *n, html_content *content,
 						it->data.attr),
 					lwc_string_length(it->data.attr),
 					&name) == DOM_NO_ERR) {
+				/* its changes matter */
+				*dom_node_style_bits(n) |= DOM_STYLE_DEP_ATTR;
 				dom_element_get_attribute(n, name, &v);
 				dom_string_unref(name);
 			}
@@ -999,6 +1003,24 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 				     convert_children) == false) {
 		return false;
 	}
+
+	/* a replaced element's contents are not laid out: display: flex or
+	 * grid only says it is a block (or not) */
+	if ((box->type == BOX_FLEX || box->type == BOX_INLINE_FLEX) &&
+	    box->gadget == NULL &&
+	    ((box->flags & IS_REPLACED) || box->object != NULL))
+		box->type = box->type == BOX_FLEX ? BOX_BLOCK :
+				BOX_INLINE_BLOCK;
+
+	/* form controls come back inline-block: one that is display: block
+	 * is on its own line (as wide as its contents, see
+	 * layout_block_find_dimensions) */
+	if (box->type == BOX_INLINE_BLOCK && box->gadget != NULL &&
+	    css_display == CSS_DISPLAY_BLOCK &&
+	    css_computed_float(box->style) == CSS_FLOAT_NONE &&
+	    css_computed_position(box->style) != CSS_POSITION_ABSOLUTE &&
+	    css_computed_position(box->style) != CSS_POSITION_FIXED)
+		box->type = BOX_BLOCK;
 
 	/* form controls come back inline-block; as flex items they are
 	 * blockified too, so each is its own item (with its own order,
@@ -1689,6 +1711,7 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
 static bool box_construct_sync = false;
 
 void (*webos_busy_hook)(void);
+void (*webos_page_hook)(void);
 #endif
 
 static void convert_xml_to_box(struct box_construct_ctx *ctx)

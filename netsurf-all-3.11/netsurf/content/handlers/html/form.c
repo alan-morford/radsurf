@@ -2053,7 +2053,7 @@ void form_radio_set(struct form_control *radio)
 	html__redraw_a_box(radio->html, radio->box);
 #ifdef __webos__
 	/* :checked rules (CSS-only tabs and toggles) */
-	html_webos_document_changed(radio->html);
+	html_webos_tree_changed(radio->html);
 #endif
 }
 
@@ -2321,7 +2321,7 @@ out:
 	 * :placeholder-shown, :invalid... apply differently */
 	if (track && control->html != NULL &&
 	    ((state ^ nscss_form_state(control->node)) & NSCSS_STATE_TYPED))
-		html_webos_document_changed(control->html);
+		html_webos_tree_changed(control->html);
 #endif
 }
 

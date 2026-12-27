@@ -80,6 +80,7 @@ struct dq_obj {			/* opaque of objects made by duk_push_object */
 	void *priv;
 	bool have_priv;
 	duk_context *thr;	/* thread objects */
+	int named;		/* collections: enum dukky_named */
 };
 
 #include <signal.h>
@@ -124,6 +125,10 @@ struct dq_heap {
 	JSRuntime *rt;
 	JSContext *q;
 	JSClassID cls;
+	JSClassID cls_coll;	/* the same, with indexed properties */
+	JSAtom a_item, a_named[3];
+	JSAtom a_handlers[2];	/* maps made when first asked for */
+	uint16_t kcache[64];	/* hid + 1 by address of the key */
 	duk_memory_functions mf;
 	duk_context *root;
 	duk_context *active;	/* whose globals are installed */
@@ -403,8 +408,19 @@ static inline bool dq_is_hidden(const char *s)
 static JSAtom dq_katom(duk_context *ctx, const char *key, bool *own)
 {
 	if (dq_is_hidden(key)) {
+		/* (they are literals, nearly always the same few) */
+		struct dq_heap *h = ctx->h;
+		uint16_t *c = &h->kcache[((uintptr_t) key >> 2 ^
+				(uintptr_t) key >> 8) & 63];
+		struct dq_hidden *e;
+
 		*own = false;
-		return dq_hidden(ctx->h, key, strlen(key))->atom;
+		if (*c != 0 && strcmp(h->hid[*c - 1].name, key) == 0)
+			return h->hid[*c - 1].atom;
+		e = dq_hidden(h, key, strlen(key));
+		if (e - h->hid < 0xffff)
+			*c = e - h->hid + 1;
+		return e->atom;
 	}
 	*own = true;
 	return JS_NewAtom(Q(ctx), key);
@@ -441,7 +457,7 @@ static void *dq_val_ptr(JSValue v)
 static void dq_obj_finalizer(JSRuntime *rt, JSValue val)
 {
 	struct dq_heap *h = JS_GetRuntimeOpaque(rt);
-	struct dq_obj *o = JS_GetOpaque(val, h->cls);
+	struct dq_obj *o = JS_GetOpaque(val, JS_GetClassID(val));
 	if (o == NULL)
 		return;
 	if (!h->dying && ((o->fin != NULL && o->have_priv) || o->thr)) {
@@ -466,9 +482,14 @@ static void dq_obj_finalizer(JSRuntime *rt, JSValue val)
 static struct dq_obj *dq_obj_of(struct dq_heap *h, JSValue v, bool create)
 {
 	struct dq_obj *o;
-	if (!JS_IsObject(v) || JS_GetClassID(v) != h->cls)
+	JSClassID cls;
+
+	if (!JS_IsObject(v))
 		return NULL;
-	o = JS_GetOpaque(v, h->cls);
+	cls = JS_GetClassID(v);
+	if (cls != h->cls && cls != h->cls_coll)
+		return NULL;
+	o = JS_GetOpaque(v, cls);
 	if (o == NULL && create) {
 		o = calloc(1, sizeof(*o));
 		if (o != NULL)
@@ -476,6 +497,84 @@ static struct dq_obj *dq_obj_of(struct dq_heap *h, JSValue v, bool create)
 	}
 	return o;
 }
+
+/*
+ * Collections (NodeList, NamedNodeMap...): ordinary objects of their
+ * interface with [0], [1]... on top, which are what item() gives, and for
+ * some the names that nothing else has.  (These were Proxy objects around
+ * the list, two of them: ten times the time for each access.)
+ */
+static int dq_coll_own(JSContext *q, JSPropertyDescriptor *desc,
+		JSValueConst obj, JSAtom prop)
+{
+	struct dq_heap *h = JS_GetRuntimeOpaque(JS_GetRuntime(q));
+	JSValue v, arg;
+	uint32_t i = 0;
+	int kind = JS_NetSurfAtomKind(q, prop, &i);
+
+	if (kind == 0) {
+		arg = JS_NewUint32(q, i);
+		v = JS_Invoke(q, obj, h->a_item, 1, (JSValueConst *) &arg);
+	} else {
+		struct dq_obj *o = JS_GetOpaque(obj, h->cls_coll);
+		JSValue proto;
+		int has;
+
+		if (kind != 1 || o == NULL || o->named == 0)
+			return 0;
+		proto = JS_GetPrototype(q, obj);
+		has = JS_HasProperty(q, proto, prop);
+		JS_FreeValue(q, proto);
+		if (has != 0)
+			return has < 0 ? -1 : 0;
+		arg = JS_AtomToString(q, prop);
+		v = JS_Invoke(q, obj, h->a_named[o->named], 1,
+				(JSValueConst *) &arg);
+		JS_FreeValue(q, arg);
+	}
+	if (JS_IsException(v))
+		return -1;
+	if (JS_IsNull(v) || JS_IsUndefined(v))
+		return 0;
+	if (desc != NULL) {
+		desc->flags = JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE;
+		desc->value = v;
+		desc->getter = JS_UNDEFINED;
+		desc->setter = JS_UNDEFINED;
+	} else {
+		JS_FreeValue(q, v);
+	}
+	return 1;
+}
+
+static int dq_coll_names(JSContext *q, JSPropertyEnum **tab, uint32_t *n,
+		JSValueConst obj)
+{
+	JSValue v = JS_GetPropertyStr(q, obj, "length");
+	uint32_t i, len = 0;
+
+	*tab = NULL;
+	*n = 0;
+	if (JS_IsException(v))
+		return -1;
+	if (JS_IsNumber(v))
+		JS_ToUint32(q, &len, v);
+	JS_FreeValue(q, v);
+	if (len == 0)
+		return 0;
+	*tab = js_mallocz(q, len * sizeof(**tab));
+	if (*tab == NULL)
+		return -1;
+	for (i = 0; i < len; i++)
+		(*tab)[i].atom = JS_NewAtomUInt32(q, i);
+	*n = len;
+	return 0;
+}
+
+static JSClassExoticMethods dq_coll_exotic = {
+	.get_own_property = dq_coll_own,
+	.get_own_property_names = dq_coll_names,
+};
 
 /* look up the (inherited) Duktape finalizer of obj */
 static duk_c_function dq_find_fin(struct dq_heap *h, JSValue obj)
@@ -1519,12 +1618,17 @@ duk_context *duk_qjs_create_heap(duk_alloc_function a, duk_realloc_function r,
 	JS_SetContextOpaque(h->q, h);
 	JS_NewClassID(h->rt, &h->cls);
 	JS_NewClass(h->rt, h->cls, &def);
+	def.class_name = "NetSurfCollection";
+	def.exotic = &dq_coll_exotic;
+	JS_NewClassID(h->rt, &h->cls_coll);
+	JS_NewClass(h->rt, h->cls_coll, &def);
 	/* objects made by duk_push_object inherit Object.prototype */
 	{
 		JSValue o = JS_NewObject(h->q);
 		proto = JS_GetPrototype(h->q, o);
 		JS_FreeValue(h->q, o);
-		JS_SetClassProto(h->q, h->cls, proto);
+		JS_SetClassProto(h->q, h->cls, JS_DupValue(h->q, proto));
+		JS_SetClassProto(h->q, h->cls_coll, proto);
 	}
 	h->root = dq_new_thread(h);
 	h->root->global = JS_GetGlobalObject(h->q);
@@ -1534,7 +1638,17 @@ duk_context *duk_qjs_create_heap(duk_alloc_function a, duk_realloc_function r,
 	h->a_fin = dq_hidden(h, "\xFF\xFF" "dq_finalizer", 14)->atom;
 	h->a_private = dq_hidden(h, "\xFF\xFFNETSURF_DUKTAPE_PRIVATE",
 			strlen("\xFF\xFFNETSURF_DUKTAPE_PRIVATE"))->atom;
+	h->a_handlers[0] = dq_hidden(h, "\xFF\xFFNETSURF_DUKTAPE_HANDLER_MAP",
+			strlen("\xFF\xFFNETSURF_DUKTAPE_HANDLER_MAP"))->atom;
+	h->a_handlers[1] = dq_hidden(h,
+			"\xFF\xFFNETSURF_DUKTAPE_HANDLER_LISTENER_MAP",
+			strlen("\xFF\xFFNETSURF_DUKTAPE_HANDLER_LISTENER_MAP")
+			)->atom;
 	h->a_stack = JS_NewAtom(h->q, "stack");
+	h->a_item = JS_NewAtom(h->q, "item");
+	h->a_named[0] = JS_ATOM_NULL;
+	h->a_named[1] = JS_NewAtom(h->q, "getNamedItem");
+	h->a_named[2] = JS_NewAtom(h->q, "namedItem");
 	return h->root;
 }
 
@@ -1567,6 +1681,9 @@ void duk_destroy_heap(duk_context *ctx)
 	free(h->hid_by_name);
 	free(h->hid_by_atom);
 	JS_FreeAtom(h->q, h->a_stack);
+	JS_FreeAtom(h->q, h->a_item);
+	JS_FreeAtom(h->q, h->a_named[1]);
+	JS_FreeAtom(h->q, h->a_named[2]);
 	JS_FreeContext(h->q);
 	JS_FreeRuntime(h->rt);
 	free(h->rej);
@@ -1615,7 +1732,8 @@ duk_idx_t duk_qjs_push_thread(duk_context *ctx)
 		JSValue po = JS_NewObject(tq), proto = JS_GetPrototype(tq, po);
 		JS_FreeValue(tq, po);
 		JS_SetContextOpaque(tq, h);
-		JS_SetClassProto(tq, h->cls, proto);
+		JS_SetClassProto(tq, h->cls, JS_DupValue(tq, proto));
+		JS_SetClassProto(tq, h->cls_coll, proto);
 		t->q = tq;
 		t->realm_global = JS_GetGlobalObject(tq);
 		t->global = JS_DupValue(tq, t->realm_global);
@@ -2188,6 +2306,19 @@ duk_idx_t duk_push_object(duk_context *ctx)
 	return ctx->top - 1 - ctx->bottom;
 }
 
+/* an object with item(i) as its [i]; named: 1 also getNamedItem(name) as its
+ * [name], 2 namedItem(name) */
+duk_idx_t duk_qjs_push_collection(duk_context *ctx, int named)
+{
+	JSValue o = JS_NewObjectClass(Q(ctx), ctx->h->cls_coll);
+	struct dq_obj *d = named != 0 ? dq_obj_of(ctx->h, o, true) : NULL;
+
+	if (d != NULL)
+		d->named = named;
+	dq_push(ctx, o);
+	return ctx->top - 1 - ctx->bottom;
+}
+
 duk_idx_t duk_push_array(duk_context *ctx)
 {
 	dq_push(ctx, JS_NewArray(Q(ctx)));
@@ -2671,9 +2802,30 @@ duk_bool_t duk_get_prop(duk_context *ctx, duk_idx_t obj_idx)
 duk_bool_t duk_get_prop_string(duk_context *ctx, duk_idx_t obj_idx,
 		const char *key)
 {
+	struct dq_heap *h = ctx->h;
 	bool own;
 	JSAtom a = dq_katom(ctx, key, &own);
-	duk_bool_t r = dq_get_atom(ctx, obj_idx, a);
+	duk_bool_t r;
+
+	if (a == h->a_private) {
+		/* kept beside the object: nothing to look up */
+		struct dq_obj *o = dq_obj_of(h, dq_get(ctx, obj_idx), false);
+		if (o != NULL && o->have_priv) {
+			dq_push(ctx, dq_ptr(o->priv));
+			return 1;
+		}
+	}
+	if (a == h->a_handlers[0] || a == h->a_handlers[1])
+		obj_idx = dq_abs(ctx, obj_idx) - ctx->bottom;
+	r = dq_get_atom(ctx, obj_idx, a);
+	if (!r && (a == h->a_handlers[0] || a == h->a_handlers[1]) &&
+	    dq_obj_of(h, dq_get(ctx, obj_idx), false) != NULL) {
+		/* its map of event handlers: few nodes ever need one */
+		duk_pop(ctx);
+		duk_push_object(ctx);
+		duk_dup(ctx, -1);
+		duk_put_prop_string(ctx, obj_idx, key);
+	}
 	if (own)
 		JS_FreeAtom(Q(ctx), a);
 	return r;

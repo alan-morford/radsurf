@@ -79,6 +79,12 @@ static void script_evt_fire(void *p)
 	uintptr_t *e = c->script_evts;
 	unsigned int i, n = c->script_evt_count;
 
+#ifdef __webos__
+	if (c->webos_paused) {
+		guit->misc->schedule(HTML_PAUSED_MS, script_evt_fire, c);
+		return;
+	}
+#endif
 	c->script_evts = NULL;
 	c->script_evt_count = 0;
 	for (i = 0; i < n; i++) {
@@ -154,6 +160,10 @@ void html_webos_run_deferred(html_content *c)
 {
 	if (!c->webos_dcl_pending || !c->webos_post_paint_started)
 		return;
+	if (c->webos_paused) {
+		c->webos_paused_scripts = true;
+		return;
+	}
 	if (c->jsthread != NULL)
 		html_script_exec(c, true);
 	if (c->jsthread != NULL && script_defer_pending(c))
@@ -195,6 +205,10 @@ nserror html_script_exec(html_content *c, bool allow_defer)
 #ifdef __webos__
 	if (c->webos_closed)
 		return NSERROR_OK;	/* the page is gone */
+	if (c->webos_paused) {
+		c->webos_paused_scripts = true;
+		return NSERROR_OK;
+	}
 #endif
 
 	for (i = 0, s = c->scripts; i != c->scripts_count; i++, s++) {

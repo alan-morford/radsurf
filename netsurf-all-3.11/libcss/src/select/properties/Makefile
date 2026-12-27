@@ -120,6 +120,7 @@ row_gap.c \
 object_fit.c \
 line_clamp.c \
 pointer_events.c \
+scrollbar_width.c \
 container_type.c \
 text_overflow.c \
 overflow_wrap.c \

@@ -150,6 +150,7 @@ dom_exception _dom_characterdata_set_data(struct dom_characterdata *cdata,
 	success = true;
 	if (c->parent == NULL)
 		return DOM_NO_ERR; /* detached: no subtree to tell */
+	_dom_style_child_changed(c->parent, c);
 	return _dom_dispatch_subtree_modified_event(doc, c->parent, &success);
 }
 
@@ -219,6 +220,11 @@ dom_exception _dom_characterdata_substring_data(
 	return dom_string_substr(c->value, offset, end, data);
 }
 
+extern bool _dom_string_grow(dom_string *s, dom_string *more);
+
+/** set by the parser while it appends */
+bool _dom_characterdata_parsing;
+
 /**
  * Append data to the end of a character data node's content
  *
@@ -240,9 +246,15 @@ dom_exception _dom_characterdata_append_data(struct dom_characterdata *cdata,
 		return DOM_NO_MODIFICATION_ALLOWED_ERR;
 	}
 
-	err = dom_string_concat(c->value, data, &temp);
-	if (err != DOM_NO_ERR) {
-		return err;
+	/* long texts come from the parser in many parts: don't copy all there is
+	 * each time.  (Then nobody is told the text from before.) */
+	if (_dom_characterdata_parsing && _dom_string_grow(c->value, data)) {
+		temp = dom_string_ref(c->value);
+	} else {
+		err = dom_string_concat(c->value, data, &temp);
+		if (err != DOM_NO_ERR) {
+			return err;
+		}
 	}
 
 	/* Dispatch a DOMCharacterDataModified event */
@@ -263,6 +275,7 @@ dom_exception _dom_characterdata_append_data(struct dom_characterdata *cdata,
 	success = true;
 	if (c->parent == NULL)
 		return DOM_NO_ERR; /* detached: no subtree to tell */
+	_dom_style_child_changed(c->parent, c);
 	return _dom_dispatch_subtree_modified_event(doc, c->parent, &success);
 }
 
@@ -327,6 +340,7 @@ dom_exception _dom_characterdata_insert_data(struct dom_characterdata *cdata,
 	success = true;
 	if (c->parent == NULL)
 		return DOM_NO_ERR; /* detached: no subtree to tell */
+	_dom_style_child_changed(c->parent, c);
 	return _dom_dispatch_subtree_modified_event(doc, c->parent, &success);
 }
 
@@ -397,6 +411,7 @@ dom_exception _dom_characterdata_delete_data(struct dom_characterdata *cdata,
 	success = true;
 	if (c->parent == NULL)
 		return DOM_NO_ERR; /* detached: no subtree to tell */
+	_dom_style_child_changed(c->parent, c);
 	return _dom_dispatch_subtree_modified_event(doc, c->parent, &success);
 }
 
@@ -465,6 +480,7 @@ dom_exception _dom_characterdata_replace_data(struct dom_characterdata *cdata,
 	success = true;
 	if (c->parent == NULL)
 		return DOM_NO_ERR; /* detached: no subtree to tell */
+	_dom_style_child_changed(c->parent, c);
 	return _dom_dispatch_subtree_modified_event(doc, c->parent, &success);
 }
 

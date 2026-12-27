@@ -260,6 +260,45 @@ void schedule_run_only(void (*const fn[])(void *p))
 extern unsigned int schedule_blocked_ms;
 unsigned int schedule_blocked_ms;
 
+#ifdef NS_STALL
+/* Diagnostic: how long a finger waits, and in which callback (addr2line) */
+#include <stdint.h>
+#include <stdio.h>
+static uint64_t stall_last, stall_max;
+static uint64_t stall_now(void)
+{
+	struct timeval t;
+	gettimeofday(&t, NULL);
+	return (uint64_t) t.tv_sec * 1000 + t.tv_usec / 1000;
+}
+void webos_stall_seen(uint64_t unused);
+void webos_stall_seen(uint64_t unused)
+{
+	uint64_t n = stall_now();
+	(void) unused;
+	if (n - stall_last > stall_max)
+		stall_max = n - stall_last;
+	stall_last = n;
+}
+extern int webos_cprof_at(void);
+extern void webos_cprof_dump(int from);
+static int stall_prof;
+static void webos_stall_begin(void)
+{
+	stall_prof = webos_cprof_at();
+	stall_last = stall_now();
+	stall_max = 0;
+}
+static void webos_stall_end(void *cb)
+{
+	webos_stall_seen(0);
+	if (stall_max > 200)
+		fprintf(stderr, "STALL %d ms %p\n", (int) stall_max, cb);
+	if (stall_max > 1200)
+		webos_cprof_dump(stall_prof);
+}
+#endif
+
 int schedule_run(void)
 {
 	struct timeval tv;
@@ -285,7 +324,13 @@ int schedule_run(void)
 		       timercmp(&tv, &schedule_list->tv, >)) {
 			cur_nscb = schedule_list;
 			schedule_list = cur_nscb->next;
+#ifdef NS_STALL
+			webos_stall_begin();
+#endif
 			cur_nscb->callback(cur_nscb->p);
+#ifdef NS_STALL
+			webos_stall_end((void *) cur_nscb->callback);
+#endif
 			free(cur_nscb);
 			gettimeofday(&now, NULL);
 			timersub(&now, &last, &spent);

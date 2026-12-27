@@ -36,6 +36,9 @@ struct css_hash_selection_requirments {
 	void *node;
 	const struct css_select_handler *handler;
 	void *pw;
+	uint32_t *asked;		/* collects the names that rules for
+					 * the node want around it */
+	bool *asked_nested;		/* some are in :is() or :not() */
 	bool is_root;
 	uint8_t nacache;
 	struct {
@@ -43,6 +46,9 @@ struct css_hash_selection_requirments {
 		bool has;
 	} acache[16];
 };
+
+/* the names in :is() and :not(), of all sheets (hashes, blurred) */
+extern uint32_t css__nested_names[16];
 
 typedef css_error (*css_selector_hash_iterator)(
 		const struct css_hash_selection_requirments *req,
@@ -56,6 +62,21 @@ css_error css__selector_hash_insert(css_selector_hash *hash,
 		const struct css_selector *selector);
 css_error css__selector_hash_remove(css_selector_hash *hash,
 		const struct css_selector *selector);
+
+/* The names of a node, as bits.  Pages made of components have hundreds of
+ * sheets of a rule or two (lg.com: 1200): one look at the names its rules
+ * end in tells that a sheet has nothing for the node. */
+struct css_hash_names {
+	uint32_t element;
+	uint32_t id;
+	uint32_t classes[4];
+};
+/** add a name to such a set (kind: 0 element, 1 class, 2 id) */
+void css__hash_names_add(struct css_hash_names *names, int kind,
+		lwc_hash hash);
+/** may a rule of the sheet match a node with these names? */
+bool css__selector_hash_possible(const css_selector_hash *hash,
+		const struct css_hash_names *node);
 
 css_error css__selector_hash_find(css_selector_hash *hash,
 		const struct css_hash_selection_requirments *req,

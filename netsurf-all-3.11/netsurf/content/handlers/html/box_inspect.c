@@ -231,6 +231,11 @@ box_move_xy(struct box *b, enum box_walk_dir dir, int *x, int *y)
 		*x -= b->x;
 		*y -= b->y;
 		rb = b->parent;
+		/* from what is in it, which it may have scrolled, to itself */
+		if (rb != NULL) {
+			*x += scrollbar_get_offset(rb->scroll_x);
+			*y += scrollbar_get_offset(rb->scroll_y);
+		}
 		break;
 
 	case BOX_WALK_FLOAT_CHILDREN:
@@ -275,6 +280,9 @@ box_move_xy(struct box *b, enum box_walk_dir dir, int *x, int *y)
  * \param y	box's global y-coord, updated to position of next box
  * \param skip_children	whether to skip box's children
  *
+ * x and y are the box's position less what it is scrolled by, unless its
+ * children are skipped: then its position.
+ *
  * This walks to a boxes float children before its children.  When walking
  * children, floating boxes are skipped.
  */
@@ -309,6 +317,10 @@ box_next_xy(struct box *b, int *x, int *y, bool skip_children)
 		*y = ty;
 		return n;
 	}
+
+	/* x, y are where its children start: back to the box itself */
+	*x += scrollbar_get_offset(b->scroll_x);
+	*y += scrollbar_get_offset(b->scroll_y);
 
  skip_children:
 	tx = *x; ty = *y;
@@ -827,7 +839,8 @@ void box_dump(FILE *stream, struct box *box, unsigned int depth, bool style)
 /* exported interface documented in html/box.h */
 bool box_vscrollbar_present(const struct box * const box)
 {
-	return box->padding[TOP] +
+	return (box->flags & NO_VSCROLL) == 0 &&
+		box->padding[TOP] +
 		box->height +
 		box->padding[BOTTOM] +
 		box->border[BOTTOM].width < box->descendant_y1;
@@ -837,7 +850,8 @@ bool box_vscrollbar_present(const struct box * const box)
 /* exported interface documented in html/box.h */
 bool box_hscrollbar_present(const struct box * const box)
 {
-	return box->padding[LEFT] +
+	return (box->flags & NO_HSCROLL) == 0 &&
+		box->padding[LEFT] +
 		box->width +
 		box->padding[RIGHT] +
 		box->border[RIGHT].width < box->descendant_x1;
@@ -894,4 +908,11 @@ box_pick_text_box(struct html_content *html,
 	*dy = y - ty;
 
 	return text_box;
+}
+
+/* Exported function documented in html/box_inspect.h */
+bool box_shows_scrollbars(const struct box *box)
+{
+	return box->style == NULL || css_computed_scrollbar_width(box->style)
+			!= CSS_SCROLLBAR_WIDTH_NONE;
 }

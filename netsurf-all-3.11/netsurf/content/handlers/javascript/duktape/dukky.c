@@ -77,6 +77,7 @@ struct jsheap {
 	duk_context *ctx; /**< duktape base context */
 	duk_uarridx_t next_thread; /**< monotonic thread counter */
 	bool pending_destroy; /**< Whether this heap is pending destruction */
+	unsigned int paused; /**< threads of a page the user stopped */
 	unsigned int live_threads; /**< number of live threads */
 	uint64_t exec_start_time;
 	unsigned int exec_budget; /**< ms this run may take (0: default) */
@@ -148,16 +149,32 @@ duk_ret_t dukky_create_object(duk_context *ctx, const char *name, int args)
 {
 	duk_ret_t ret;
 	NSLOG(dukky, DEEPDEBUG, "name=%s nargs=%d", name + 2, args);
+	bool target = false;
+
 	/* ... args */
-	duk_push_object(ctx);
+	if (strcmp(name, PROTO_NAME(NODELIST)) == 0 ||
+	    strcmp(name, PROTO_NAME(DOMTOKENLIST)) == 0 ||
+	    strcmp(name, PROTO_NAME(DOMSETTABLETOKENLIST)) == 0)
+		duk_qjs_push_collection(ctx, 0);
+	else if (strcmp(name, PROTO_NAME(NAMEDNODEMAP)) == 0)
+		duk_qjs_push_collection(ctx, 1);
+	else if (strcmp(name, PROTO_NAME(HTMLCOLLECTION)) == 0)
+		duk_qjs_push_collection(ctx, 2);
+	else {
+		duk_push_object(ctx);
+		target = true;
+	}
 	/* ... args obj */
-	duk_push_object(ctx);
-	/* ... args obj handlers */
-	duk_put_prop_string(ctx, -2, HANDLER_LISTENER_MAGIC);
-	/* ... args obj */
-	duk_push_object(ctx);
-	/* ... args obj handlers */
-	duk_put_prop_string(ctx, -2, HANDLER_MAGIC);
+	if (target) {
+		/* handler maps, for what may be an event target */
+		duk_push_object(ctx);
+		/* ... args obj handlers */
+		duk_put_prop_string(ctx, -2, HANDLER_LISTENER_MAGIC);
+		/* ... args obj */
+		duk_push_object(ctx);
+		/* ... args obj handlers */
+		duk_put_prop_string(ctx, -2, HANDLER_MAGIC);
+	}
 	/* ... args obj */
 	duk_insert(ctx, -(args+1));
 	/* ... obj args */
@@ -227,14 +244,8 @@ dukky_push_node_stacked(duk_context *ctx)
 		duk_pop(ctx);
 		/* ... nodeptr klass nodes */
 		duk_push_object(ctx);
-		/* ... nodeptr klass nodes obj */
-		duk_push_object(ctx);
-		/* ... nodeptr klass nodes obj handlers */
-		duk_put_prop_string(ctx, -2, HANDLER_LISTENER_MAGIC);
-		/* ... nodeptr klass nodes obj */
-		duk_push_object(ctx);
-		/* ... nodeptr klass nodes obj handlers */
-		duk_put_prop_string(ctx, -2, HANDLER_MAGIC);
+		/* (duk_get_prop_string makes its handler maps when they are
+		 * asked for: two more objects for each node otherwise) */
 		/* ... nodeptr klass nodes obj */
 		duk_dup(ctx, -4);
 		/* ... nodeptr klass nodes obj nodeptr */
@@ -791,6 +802,8 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv, jsthread **th
 	duk_get_global_string(heap->ctx, THREAD_MAP); /* ... threads */
 	duk_push_thread(heap->ctx); /* ... threads thread */
 	ret->heap = heap;
+	/* (a page that was stopped is on its way out) */
+	heap->paused = 0;
 	dukky_live_threads++;
 	ret->ctx = duk_require_context(heap->ctx, -1);
 	ret->thread_idx = heap->next_thread++;
@@ -1052,6 +1065,15 @@ static void dukky_leave_thread(jsthread *thread)
 		dukky_deferred_threads--;
 		dukky_destroythread(thread);
 	}
+}
+
+/* exported interface documented in js.h */
+void js_pausethread(jsthread *thread, bool pause)
+{
+	if (pause)
+		thread->heap->paused++;
+	else if (thread->heap->paused > 0)
+		thread->heap->paused--;
 }
 
 /* a thread's context for a call from outside script (cross-frame
@@ -1646,6 +1668,13 @@ out:
 
 /*** New style event handling ***/
 
+/** wrappers of events held by the pages' event maps since a dispatch, by the
+ * event's address (no more than this: 0 is certain).  Most events are about a
+ * change of the document that no script listens to, and have none. */
+static uint16_t dukky_events_held[256];
+#define EVENT_HELD(E) dukky_events_held[((uintptr_t) (E) >> 4 ^ \
+		(uintptr_t) (E) >> 12) & 255]
+
 void dukky_push_event(duk_context *ctx, dom_event *evt)
 {
 	/* ... */
@@ -1675,6 +1704,7 @@ void dukky_push_event(duk_context *ctx, dom_event *evt)
 				duk_push_pointer(ctx, evt);
 				duk_dup(ctx, -2);
 				duk_put_prop(ctx, -4);
+				EVENT_HELD(evt)++;
 			}
 		} else {
 			duk_pop(ctx);
@@ -1708,6 +1738,7 @@ void dukky_push_event(duk_context *ctx, dom_event *evt)
 		duk_dup(ctx, -2);
 		/* ... events eobj eventptr eobj */
 		duk_put_prop(ctx, -4);
+		EVENT_HELD(evt)++;
 		/* ... events eobj */
 	}
 	/* ... events event */
@@ -1833,6 +1864,13 @@ static void dukky_generic_event_handler1(dom_event *evt, void *pw);
 /* deferred microtask checkpoint after parser-driven mutation events */
 static void dukky_drain_jobs(void *p)
 {
+	duk_memory_functions funcs;
+
+	duk_get_memory_functions((duk_context *)p, &funcs);
+	if (((jsheap *)funcs.udata)->paused > 0) {
+		guit->misc->schedule(500, dukky_drain_jobs, p);
+		return;
+	}
 	/* a new task: its own time budget (left alone, the start time was
 	 * that of the last script run, maybe minutes ago, and every promise
 	 * job drained here was stopped at once as over the time limit) */
@@ -1845,6 +1883,9 @@ static void dukky_generic_event_handler(dom_event *evt, void *pw)
 	duk_context *ctx = (duk_context *)pw;
 	dom_string *name = NULL;
 	bool mut = false;
+
+	if (nsweb_ctx_paused(ctx))
+		return;		/* the user stopped the page */
 	/* Mutation events fired while no script is running come from the
 	 * parser (or other native DOM changes).  Draining promise jobs after
 	 * each one ran MutationObserver callbacks once per parsed node, which
@@ -2306,7 +2347,11 @@ out:
 
 void js_event_cleanup(jsthread *thread, struct dom_event *evt)
 {
+	bool released = true;
+
 	assert(thread);
+	if (EVENT_HELD(evt) == 0)
+		return;
 	dukky_enter_thread(thread);
 	/* (the call below is not the page's: it must not run the promise jobs
 	 * that dukky_generic_event_handler has put off to the end of the
@@ -2328,6 +2373,7 @@ void js_event_cleanup(jsthread *thread, struct dom_event *evt)
 			duk_push_pointer(CTX, evt);
 			duk_del_prop(CTX, -2);
 		} else {
+			released = duk_get_boolean(CTX, -1);
 			duk_pop(CTX);
 		}
 	} else {
@@ -2339,6 +2385,8 @@ void js_event_cleanup(jsthread *thread, struct dom_event *evt)
 	/* ... EVENT_MAP */
 	duk_pop(CTX);
 	/* ... */
+	if (released && EVENT_HELD(evt) > 0)
+		EVENT_HELD(evt)--;
 	duk_qjs_defer_jobs(CTX, -1);
 	dukky_leave_thread(thread);
 }
@@ -2370,6 +2418,21 @@ int js_touch(jsthread *thread, struct dom_node *node, int phase, int x, int y, i
 	duk_pop(CTX);
 	dukky_leave_thread(thread);
 	return r;
+}
+
+/* exported interface documented in js.h */
+void js_element_scrolled(jsthread *thread, struct dom_node *node)
+{
+	if (thread == NULL || thread->pending_destroy)
+		return;
+	dukky_enter_thread(thread);
+	duk_get_global_string(CTX, "__nsFireScroll");
+	if (duk_is_function(CTX, -1) && dukky_push_node(CTX, node)) {
+		dukky_reset_start_time(CTX);
+		(void) dukky_pcall(CTX, 1, true);
+	}
+	duk_pop(CTX);
+	dukky_leave_thread(thread);
 }
 
 /* exported interface documented in js.h */

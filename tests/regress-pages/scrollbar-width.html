@@ -1,0 +1,8 @@
+<!DOCTYPE html><title>scrollbar-width</title><style>div{width:200px;height:60px;overflow:auto;margin:10px;background:#def}p{width:400px;height:100px;margin:0}</style>
+<div><p>a</div><div style="scrollbar-width:none" id=b><p>b</div><div style="scrollbar-width:thin" id=c><p>c</div>
+<script>b.scrollLeft=30;console.log('SBW '+[getComputedStyle(b).scrollbarWidth,getComputedStyle(b).getPropertyValue('scrollbar-width'),getComputedStyle(document.body).scrollbarWidth,b.scrollLeft,CSS.supports('scrollbar-width','none')].join())</script>
+<style>#d::-webkit-scrollbar{display:none!important}#e::-webkit-scrollbar{width:0;height:0;background:red}#e{color:green}#f::-webkit-scrollbar,#f{display:none}#g::-webkit-scrollbar-thumb{display:none}
+.s{overflow:visible;width:100px;height:50px;background:#fff;border-radius:12px;display:inline-block;margin:20px}</style>
+<div id=d><p>d</div><div id=e><p>e</div><div id=f><p>f</div><div id=g><p>g</div>
+<div class=s style="box-shadow:0 10px 20px rgba(0,0,0,.02),0 2px 6px rgba(0,0,0,.06),0 0 0 1px rgba(0,0,0,.3)"></div><div class=s style="box-shadow:0 0 #0000,0 0 #0000,0 4px 6px -1px rgb(0 0 0/.5)"></div><div class=s style="box-shadow:0 0 0 4px red,0 0 0 8px blue"></div><div class=s style="box-shadow:inset 0 0 4px red"></div>
+<script>console.log('SBW2 '+['d','e','f','g'].map(function(i){var c=getComputedStyle(document.getElementById(i));return i+' '+c.scrollbarWidth+' '+c.display+' '+c.backgroundColor}).join('; '));[].forEach.call(document.querySelectorAll('.s'),function(e){console.log('SBW3 '+getComputedStyle(e).boxShadow)})</script>

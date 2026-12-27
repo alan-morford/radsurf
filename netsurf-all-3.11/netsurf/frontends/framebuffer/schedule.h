@@ -64,4 +64,9 @@ void schedule_run_script_safe(void);
 
 void list_schedule(void);
 
+#ifdef NS_STALL
+#include <stdint.h>
+void webos_stall_seen(uint64_t now);
+#endif
+
 #endif

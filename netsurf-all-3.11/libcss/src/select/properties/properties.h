@@ -136,6 +136,7 @@ PROPERTY_FUNCS(object_fit);
 PROPERTY_FUNCS(container_type);
 PROPERTY_FUNCS(line_clamp);
 PROPERTY_FUNCS(pointer_events);
+PROPERTY_FUNCS(scrollbar_width);
 PROPERTY_FUNCS(container_name);
 PROPERTY_FUNCS(text_overflow);
 PROPERTY_FUNCS(overflow_wrap);

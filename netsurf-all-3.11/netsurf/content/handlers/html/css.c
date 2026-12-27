@@ -123,6 +123,7 @@ html_convert_css_callback(hlcache_handle *css,
 			html_shadow_flush(parent);
 			hlcache_handle_release(s->old_sheet);
 			s->old_sheet = NULL;
+			parent->webos_restyle_all = true;
 		}
 		parent->base.active--;
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
@@ -130,7 +131,7 @@ html_convert_css_callback(hlcache_handle *css,
 		/* a sheet that arrives after layout (added by a script) is
 		 * applied by rebuilding the boxes */
 		if (parent->had_initial_layout)
-			html_webos_document_changed(parent);
+			html_webos_tree_changed(parent);
 #endif
 		/* <link onload> (pages wait for it to show their content) */
 		html_node_evt_queue(parent, s->node, false);
@@ -769,6 +770,96 @@ static bool html_css_node_in_document(html_content *c, dom_node *node)
 	return false;
 }
 
+/** the i-th stylesheet, if it applies to the document as it is now */
+static css_stylesheet *html_css_sheet_in_use(html_content *c, uint32_t i,
+		css_origin *origin)
+{
+	const struct html_stylesheet *hsheet = &c->stylesheets[i];
+
+	*origin = CSS_ORIGIN_AUTHOR;
+
+	/* Filter out stylesheets for non-screen media. */
+	/* TODO: We should probably pass the sheet in anyway, and let
+	 *       libcss handle the filtering.
+	 */
+	if (hsheet->unused || !html_css_node_in_document(c, hsheet->node))
+		return NULL;
+
+	if (i < STYLESHEET_USER && i != STYLESHEET_ADBLOCK)
+		*origin = CSS_ORIGIN_UA;
+	else if (i < STYLESHEET_START)
+		*origin = CSS_ORIGIN_USER;
+
+	/* a sheet still loading (added by a script) has no content
+	 * yet: it is used when it arrives */
+	if (hsheet->old_sheet != NULL && (hsheet->sheet == NULL ||
+	    content_get_status(hsheet->sheet) != CONTENT_STATUS_DONE))
+		return nscss_get_stylesheet(hsheet->old_sheet);
+	if (hsheet->sheet != NULL &&
+	    hlcache_handle_get_content(hsheet->sheet) != NULL)
+		return nscss_get_stylesheet(hsheet->sheet);
+	return NULL;
+}
+
+/* exported function documented in html/css.h */
+bool html_css_restyle_check(html_content *c, css_stylesheet **added,
+		unsigned int *n_added)
+{
+	uint32_t h = 2166136261u, i;
+	unsigned int max = *n_added, n = 0, was = 0;
+	css_stylesheet **sheets;
+	css_origin origin;
+	bool part = true, new_layers = false;
+
+	*n_added = 0;
+	sheets = malloc((c->stylesheet_count + 1) * sizeof(*sheets));
+	for (i = STYLESHEET_BASE; i < c->stylesheet_count && sheets != NULL;
+	     i++) {
+		css_stylesheet *sheet = html_css_sheet_in_use(c, i, &origin);
+		if (sheet == NULL)
+			continue;
+		sheets[n++] = sheet;
+		/* those from before, in their order, with some in between */
+		if (was < c->webos_restyle_nsheets &&
+		    c->webos_restyle_sheets[was] == sheet) {
+			was++;
+			if (new_layers && css_stylesheet_has_layers(sheet))
+				part = false;
+		} else if (*n_added < max && origin == CSS_ORIGIN_AUTHOR &&
+			   css_stylesheet_adds_only(sheet)) {
+			added[(*n_added)++] = sheet;
+			new_layers |= css_stylesheet_has_layers(sheet);
+		} else {
+			part = false;
+#ifdef NS_STALL
+			if (c->webos_rebox_count) fprintf(stderr, "RESTYLE sheet %u only-adds %d same %d origin %d %s\n", i,
+					css_stylesheet_adds_only(sheet), was, origin, c->stylesheets[i].sheet ? nsurl_access(hlcache_handle_get_url(c->stylesheets[i].sheet)) : "");
+#endif
+		}
+	}
+	if (sheets == NULL || was != c->webos_restyle_nsheets)
+		part = false;
+	free(c->webos_restyle_sheets);
+	c->webos_restyle_sheets = sheets;
+	c->webos_restyle_nsheets = n;
+
+#define MIX(v) (h = (h ^ (uint32_t) (v)) * 16777619u)
+	MIX(c->media.width);
+	MIX(c->media.height);
+	MIX(c->media.prefers_color_scheme);
+	MIX(c->unit_len_ctx.viewport_width);
+	MIX(c->unit_len_ctx.viewport_height);
+	MIX(c->unit_len_ctx.font_size_default);
+	MIX(c->unit_len_ctx.font_size_minimum);
+	MIX(c->unit_len_ctx.device_dpi);
+	MIX(c->quirks);
+#undef MIX
+	if (h != c->webos_restyle_key)
+		part = false;
+	c->webos_restyle_key = h;
+	return part;
+}
+
 /* exported function documented in html/css.h */
 nserror
 html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
@@ -790,34 +881,8 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
 
 	/* Add sheets to it */
 	for (i = STYLESHEET_BASE; i != c->stylesheet_count; i++) {
-		const struct html_stylesheet *hsheet = &c->stylesheets[i];
-		css_stylesheet *sheet = NULL;
-		css_origin origin = CSS_ORIGIN_AUTHOR;
-
-		/* Filter out stylesheets for non-screen media. */
-		/* TODO: We should probably pass the sheet in anyway, and let
-		 *       libcss handle the filtering.
-		 */
-		if (hsheet->unused ||
-		    !html_css_node_in_document(c, hsheet->node)) {
-			continue;
-		}
-
-		if (i < STYLESHEET_USER && i != STYLESHEET_ADBLOCK) {
-			origin = CSS_ORIGIN_UA;
-		} else if (i < STYLESHEET_START) {
-			origin = CSS_ORIGIN_USER;
-		}
-
-		/* a sheet still loading (added by a script) has no content
-		 * yet: it is used when it arrives */
-		if (hsheet->old_sheet != NULL && (hsheet->sheet == NULL ||
-		    content_get_status(hsheet->sheet) != CONTENT_STATUS_DONE)) {
-			sheet = nscss_get_stylesheet(hsheet->old_sheet);
-		} else if (hsheet->sheet != NULL &&
-		    hlcache_handle_get_content(hsheet->sheet) != NULL) {
-			sheet = nscss_get_stylesheet(hsheet->sheet);
-		}
+		css_origin origin;
+		css_stylesheet *sheet = html_css_sheet_in_use(c, i, &origin);
 
 		if (sheet != NULL) {
 			/* TODO: Pass the sheet's full media query, instead of
@@ -1074,6 +1139,42 @@ bool html_css_big_style_settling(html_content *c)
 	return false;
 }
 
+/** the sheet with this text, without waiting for its content.  That can take
+ * seconds, and scripts may well ask for it again after each change */
+static css_stylesheet *html_css_sheet_now(html_content *c, dom_string *text)
+{
+	const uint8_t *d = (const uint8_t *) dom_string_data(text);
+	uint32_t len = dom_string_byte_length(text), h = 2166136261u, i;
+	css_stylesheet *sheet;
+
+	if (len < 32 * 1024)
+		return nscss_create_sheet_now(d, len, c->encoding,
+				nsurl_access(c->base_url), c->base.quirks);
+	for (i = 0; i < len; i++)
+		h = (h ^ d[i]) * 16777619u;
+	if (c->sync_big != NULL && c->sync_big_len == len &&
+	    c->sync_big_hash == h)
+		return c->sync_big;
+	sheet = nscss_create_sheet_now(d, len, c->encoding,
+			nsurl_access(c->base_url), c->base.quirks);
+	/* (one at a time: another may be in use in the context being made) */
+	if (sheet != NULL && c->sync_big == NULL) {
+		c->sync_big = sheet;
+		c->sync_big_len = len;
+		c->sync_big_hash = h;
+	}
+	return sheet;
+}
+
+/* exported function documented in html/css.h */
+void html_css_sync_big_free(html_content *c)
+{
+	if (c->sync_ctx != NULL || c->sync_big == NULL)
+		return;
+	css_stylesheet_destroy(c->sync_big);
+	c->sync_big = NULL;
+}
+
 /* exported function documented in html/css.h */
 css_select_ctx *html_css_sync_select_ctx(html_content *c,
 		css_stylesheet ***temps, unsigned int *ntemps)
@@ -1103,6 +1204,8 @@ css_select_ctx *html_css_sync_select_ctx(html_content *c,
 			}
 		}
 	}
+	if (!pending)
+		html_css_sync_big_free(c);
 	/* during the parse there is no selection context yet: make one
 	 * from the sheets so far */
 	if ((!pending && !c->webos_rebox_pending && c->select_ctx != NULL) ||
@@ -1133,13 +1236,9 @@ css_select_ctx *html_css_sync_select_ctx(html_content *c,
 			dom_string *text = NULL;
 			if (dom_node_get_text_content(h->node, &text) ==
 					DOM_NO_ERR && text != NULL) {
-				sheet = nscss_create_sheet_now(
-					(const uint8_t *) dom_string_data(text),
-					dom_string_byte_length(text),
-					c->encoding, nsurl_access(c->base_url),
-					c->base.quirks);
+				sheet = html_css_sheet_now(c, text);
 				dom_string_unref(text);
-				if (sheet != NULL)
+				if (sheet != NULL && sheet != c->sync_big)
 					(*temps)[n++] = sheet;
 			}
 		} else if (h->sheet != NULL &&

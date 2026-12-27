@@ -66,6 +66,9 @@ struct dom_hubbub_parser {
 	size_t tb_len, tb_cap;
 };
 
+/* (core/characterdata.c) */
+extern bool _dom_characterdata_parsing;
+
 static void tb_flush(dom_hubbub_parser *p)
 {
 	dom_string *str;
@@ -74,8 +77,10 @@ static void tb_flush(dom_hubbub_parser *p)
 		return;
 	}
 	if (dom_string_create(p->tb_buf, p->tb_len, &str) == DOM_NO_ERR) {
+		_dom_characterdata_parsing = true;
 		dom_characterdata_append_data(
 				(struct dom_characterdata *) p->tb_node, str);
+		_dom_characterdata_parsing = false;
 		dom_string_unref(str);
 	}
 	p->tb_len = 0;

@@ -43,7 +43,11 @@ struct dom_doc_nl;
 struct dom_document {
 	dom_node_internal base;		/**< Base node */
 
-	struct dom_doc_nl *nodelists;	/**< List of active nodelists */
+	struct dom_doc_nl **nodelists;	/**< Active nodelists, by root: a
+					 * script that walks a document makes
+					 * one for each node */
+	uint32_t nodelists_size;	/**< Slots there, a power of two */
+	uint32_t nodelists_used;	/**< Lists there */
 
 	dom_string *uri;		/**< The uri of this document */
 

@@ -559,6 +559,14 @@ dom_exception _dom_attr_set_value(struct dom_attr *attr,
 	if (err != DOM_NO_ERR)
 		return err;
 	
+	if (a->parent != NULL && a->parent->type == DOM_ELEMENT_NODE) {
+		/* (the attribute is not on the element yet when it is new) */
+		c = a->first_child;
+		_dom_style_attr_changed(a->parent, name, value, attr->specified &&
+				c != NULL && c->next == NULL &&
+				c->value != NULL && value != NULL &&
+				dom_string_isequal(c->value, value));
+	}
 	err = dom_element_parse_attribute(a->parent, name, value, &parsed);
 	dom_string_unref(name);
 	if (err != DOM_NO_ERR) {

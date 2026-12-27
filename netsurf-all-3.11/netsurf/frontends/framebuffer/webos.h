@@ -140,6 +140,8 @@ void webos_keyboard_state(bool shown);
 void webos_js_init(void);
 void webos_js_poll(void);
 void webos_js_call(const char *fn, const char *arg);
+/** write the files for a report about the page url, and have the card mail it */
+void webos_report(const char *url);
 
 /* downloads to /media/internal/downloads (webos_download.c) */
 extern struct gui_download_table *webos_download_table;
@@ -164,6 +166,8 @@ void webos_gui_reload_start(void);
 
 /** the Home page's HTML, to be freed, or NULL */
 char *webos_start_page(size_t *len);
+/** call cb with the address and title ("" if unknown) of each bookmark */
+void webos_bookmarks_each(void (*cb)(const char *url, const char *title));
 /** is the page on screen on its way to the Home page */
 bool webos_gui_wants_start(void);
 /** the same, until its icons are there too (two seconds at most) */
@@ -230,6 +234,13 @@ void webos_pick_files(struct dom_node *input);
 
 /** whether the on screen keyboard is showing */
 bool webos_keyboard_up(void);
+
+/** Is the on screen keyboard there, going by the system?  (webos_keyboard_up:
+ * was it asked for.  With a keyboard connected it does not come.) */
+bool webos_keyboard_over(void);
+
+/** (gui.c) The on screen keyboard came or went */
+void webos_gui_keyboard_over(void);
 void webos_gui_report(void);
 
 /** save the image the hold menu was opened on into dir ("saveImage") */

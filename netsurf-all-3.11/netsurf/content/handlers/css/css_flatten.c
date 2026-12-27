@@ -1304,6 +1304,101 @@ static void append(char **r, size_t *rl, const char *s, size_t n)
 	(*r)[*rl] = 0;
 }
 
+/** One media query taken apart: a type (or none) and conditions */
+struct mq_part {
+	char *type;	/* a type other than "all", or "" */
+	char *cond;	/* joined by "and" only, or "" */
+	bool never;	/* does not match any screen */
+};
+
+/* is it a plain "(a) and (b)", that can have more added with "and"? */
+static bool cond_is_and(const char *c)
+{
+	int depth = 0;
+	size_t i;
+
+	if (strncasecmp(c, "not", 3) == 0 && !ident_char(c[3]))
+		return false;
+	for (i = 0; c[i] != 0; i++) {
+		if (c[i] == '(')
+			depth++;
+		else if (c[i] == ')')
+			depth--;
+		else if (depth == 0 && strncasecmp(c + i, "or", 2) == 0 &&
+			 !ident_char(c[i + 2]) &&
+			 (i == 0 || !ident_char(c[i - 1])))
+			return false;
+	}
+	return true;
+}
+
+static void mq_part_free(struct mq_part *p)
+{
+	free(p->type);
+	free(p->cond);
+}
+
+static bool mq_part_get(const char *s, size_t len, struct mq_part *p)
+{
+	char *q = strndup_trim(s, len), *c;
+	size_t n, a, b, k = 0;
+	bool neg = false, screen;
+
+	memset(p, 0, sizeof *p);
+	if (q == NULL)
+		return false;
+	n = type_prefix(q, strlen(q), &neg);
+	/* ("not (a)" has no type: the "not" is the condition's own) */
+	a = 3;
+	while (neg && isspace((unsigned char) q[a]))
+		a++;
+	if (neg && q[a] == '(') {
+		n = 0;
+		neg = false;
+	}
+	c = q + n;
+	while (isspace((unsigned char) *c))
+		c++;
+	/* the type: the last word before the conditions' "and" */
+	a = 0;
+	if (n > 0) {
+		if (strncasecmp(q, "not", 3) == 0 && !ident_char(q[3]))
+			a = 3;
+		else if (strncasecmp(q, "only", 4) == 0 && !ident_char(q[4]))
+			a = 4;
+		while (isspace((unsigned char) q[a]))
+			a++;
+	}
+	b = a;
+	while (n > 0 && ident_char(q[b]))
+		b++;
+	screen = (b - a == 3 && strncasecmp(q + a, "all", 3) == 0) ||
+		 (b - a == 6 && strncasecmp(q + a, "screen", 6) == 0);
+	p->type = calloc(1, b - a + 1);
+	p->cond = calloc(1, strlen(c) + 16);
+	if (p->type == NULL || p->cond == NULL) {
+		mq_part_free(p);
+		free(q);
+		return false;
+	}
+	if (neg) {
+		/* "not" is of all that follows, the conditions included */
+		if (screen && *c == 0)
+			p->never = true;
+		else if (screen)
+			sprintf(p->cond, "(not (%s))", c);
+		/* else "not print...": every screen */
+	} else {
+		if (b - a != 3 || strncasecmp(q + a, "all", 3) != 0)
+			for (k = 0; k < b - a; k++)
+				p->type[k] = q[a + k];
+		if (*c != 0)
+			sprintf(p->cond, cond_is_and(c) ? "%s" : "(%s)", c);
+	}
+	free(q);
+	return true;
+}
+
 /** Media query lists A and B combined: both must hold */
 static char *combine_media(const char *a, const char *b)
 {
@@ -1315,46 +1410,46 @@ static char *combine_media(const char *a, const char *b)
 
 	for (int i = 0; i < na; i++) {
 		for (int j = 0; j < nb; j++) {
-			char *x = strndup_trim(as[i], al[i]);
-			char *y = strndup_trim(bs[j], bl[j]);
-			bool negx, negy;
-			size_t py;
+			struct mq_part x, y;
+			const char *type;
 
-			if (x == NULL || y == NULL) {
-				free(x);
-				free(y);
+			if (!mq_part_get(as[i], al[i], &x)) {
 				free(r);
 				return NULL;
 			}
-			if (rl > 0)
-				append(&r, &rl, ", ", 2);
-			py = type_prefix(y, strlen(y), &negy);
-			if (strcasecmp(x, "all") == 0 || x[0] == 0) {
-				append(&r, &rl, y, strlen(y));
-			} else if (strcasecmp(y, "all") == 0 || y[0] == 0) {
-				append(&r, &rl, x, strlen(x));
-			} else if (py == 0) {
-				/* B is only features: A and B */
-				append(&r, &rl, x, strlen(x));
-				append(&r, &rl, " and ", 5);
-				append(&r, &rl, y, strlen(y));
-			} else if (type_prefix(x, strlen(x), &negx) == 0) {
-				/* only B has a type: it goes first */
-				append(&r, &rl, y, strlen(y));
-				append(&r, &rl, " and ", 5);
-				append(&r, &rl, x, strlen(x));
-			} else {
-				/* both have types: keep A's, B's features */
-				append(&r, &rl, x, strlen(x));
-				if (y[py] != 0) {
+			if (!mq_part_get(bs[j], bl[j], &y)) {
+				mq_part_free(&x);
+				free(r);
+				return NULL;
+			}
+			if (!x.never && !y.never) {
+				/* of two types, the one that is not this */
+				type = x.type[0] == 0 ||
+					(y.type[0] != 0 && strcasecmp(x.type,
+						"screen") == 0) ?
+					y.type : x.type;
+				if (rl > 0)
+					append(&r, &rl, ", ", 2);
+				if (type[0] == 0 && x.cond[0] == 0 &&
+				    y.cond[0] == 0)
+					type = "all";
+				append(&r, &rl, type, strlen(type));
+				if (type[0] != 0 && x.cond[0] != 0)
 					append(&r, &rl, " and ", 5);
-					append(&r, &rl, y + py, strlen(y + py));
+				append(&r, &rl, x.cond, strlen(x.cond));
+				if (y.cond[0] != 0) {
+					if (type[0] != 0 || x.cond[0] != 0)
+						append(&r, &rl, " and ", 5);
+					append(&r, &rl, y.cond,
+							strlen(y.cond));
 				}
 			}
-			free(x);
-			free(y);
+			mq_part_free(&x);
+			mq_part_free(&y);
 		}
 	}
+	if (rl == 0)
+		append(&r, &rl, "not all", 7);
 	return r;
 }
 

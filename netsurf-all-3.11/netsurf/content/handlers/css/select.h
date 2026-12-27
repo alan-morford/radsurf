@@ -40,6 +40,11 @@ typedef struct nscss_select_ctx
 	const css_computed_style *root_style;
 	const css_computed_style *parent_style;
 
+	/** take the style selected before, if the node still has it: only
+	 * for the same ctx, after nscss_webos_restyle_changed() */
+	bool again;
+	bool record;	/**< the document's own styles, not a script's */
+
 	/* set by nscss_get_style, for shadow trees */
 	struct html_content *html;	/**< set this first, or NULL */
 	dom_node *node;		/**< being selected for */
@@ -111,6 +116,16 @@ bool nscss_form_state_used(void);
 /** drop libcss's cached per-node selection data under root, so the
  * document can be restyled from scratch with a new selection context */
 void nscss_webos_clear_node_data(struct dom_node *root);
+
+/** drop it only where changes since the last time can have an effect (see
+ * enum dom_style_bits); cq: a container has another size too; sheets were
+ * added to those the styles are made from (and are in html->select_ctx) */
+void nscss_webos_restyle_changed(struct html_content *html,
+		struct dom_node *root, bool cq,
+		css_stylesheet *const *sheets, unsigned int n_sheets);
+
+/** forget what is known of :has() on the page: with its last styles */
+void nscss_webos_has_forget(struct html_content *html);
 #endif
 
 #endif

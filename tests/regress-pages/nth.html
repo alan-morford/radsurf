@@ -1,0 +1,13 @@
+<!DOCTYPE html><title>nth</title>
+<!-- :nth-*() in scripts: right answers, an error for what is not valid (a
+     script that steps down through n+-1 ends there), and not slow -->
+<div id=a><p>1</p><b>2</b><p>3</p>text<b>4</b><p class=x>5</p><p class=x>6</p><i>7</i></div><ul id=l></ul>
+<script>
+var a=document.getElementById('a'),L=console.log;
+function q(s){try{return [].map.call(a.querySelectorAll(s),function(e){return e.textContent}).join('')||'-'}catch(e){return e.name}}
+L('NT ok '+['nth-child(n+3)','nth-child(-n+2)','nth-child(2n)','nth-child(even)','nth-child( odd )','nth-child(2n + 1)','nth-child(N+ 6)','nth-child(+3)','nth-child(3n-1)','nth-child(-2)','nth-child(n)','nth-child(0n+4)','nth-last-child(2)','nth-last-child(-n+2)','nth-of-type(2)','nth-last-of-type(1)','first-of-type','last-of-type','only-of-type','nth-child(2 of .x)','nth-last-child(2 of .x)','nth-child(-3n+7)','nth-child(1)','nth-last-child(1)'].map(function(s){return q(':'+s)}).join(' '));
+L('NT bad '+['nth-child(n+-1)','nth-child(n+)','nth-child()','nth-child','nth-child(+ 2n)','nth-child(2 n)','nth-child(n 3)','nth-child(n- -1)','nth-child(foo)','nth-of-type(1 of p)','nth-child(1.5)'].map(function(s){return q(':'+s)}).join(' '));
+var l=document.getElementById('l'),h='';for(var i=0;i<1500;i++)h+='<li>x';l.innerHTML=h;
+var t=Date.now(),n=[l.querySelectorAll('li:nth-child(n+700)').length,l.querySelectorAll('li:nth-last-of-type(3n)').length,l.querySelectorAll('li:last-of-type').length];
+L('NT many '+n.join(' ')+' quick '+(Date.now()-t<1500));
+</script>

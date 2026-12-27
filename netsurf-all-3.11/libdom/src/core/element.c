@@ -1924,7 +1924,7 @@ dom_exception _dom_element_remove_attr(struct dom_element *element,
 
 		/* Claim a reference for later event dispatch */
 		dom_node_ref(a);
-
+		_dom_style_attr_changed(e, name, NULL, false);
 
 		/* Delete the attribute node */
 		if (element->attributes == match) {
@@ -2100,6 +2100,7 @@ dom_exception _dom_element_set_attr_node(struct dom_element *element,
 	}
 
 
+	dom_node_style_mark(e, DOM_STYLE_CHANGED);
 	match = _dom_element_attr_list_node_create(attr, element,
 			name, namespace);
 	if (match == NULL) {
@@ -2230,6 +2231,7 @@ dom_exception _dom_element_remove_attr_node(struct dom_element *element,
 	_dom_element_attr_list_node_destroy(match);
 
 	/* Now, cleaup the dom_string */
+	dom_node_style_mark(e, DOM_STYLE_CHANGED);
 	dom_string_unref(name);
 
 	/* Dispatch a DOMAttrModified event */

@@ -716,6 +716,11 @@ css_error css__vars_apply(css_select_state *state,
 	css_error error = CSS_OK;
 	uint32_t p;
 
+	/* nothing to do with variables: composing gives the style those of
+	 * the parent, whichever they are by then */
+	if (state->n_cust == 0 && state->n_pend == 0)
+		return CSS_OK;
+
 	for (p = 0; p < CSS_PSEUDO_ELEMENT_COUNT; p++) {
 		css_computed_style *cs = state->results->styles[p];
 		struct css_var_map *map;

@@ -20,4 +20,7 @@ void nsweb_thread_gone(duk_context *ctx);
 /** a line in the log: scheme, host and path only (queries hold secrets) */
 void nsweb_log_url(const char *what, struct nsurl *url);
 
+/** did the user stop the page this context belongs to? */
+bool nsweb_ctx_paused(duk_context *ctx);
+
 #endif

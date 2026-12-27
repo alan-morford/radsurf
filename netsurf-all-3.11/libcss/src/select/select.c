@@ -208,6 +208,10 @@ static void dump_chain(const css_selector *selector);
 #endif
 
 
+/* tells the client what a selector looked at */
+static css_dep_fn css__dep_fn;
+static css_has_fn css__has_fn;
+
 static css_error css__create_node_data(struct css_node_data **node_data)
 {
 	struct css_node_data *nd;
@@ -228,6 +232,8 @@ static void css__destroy_node_data(struct css_node_data *node_data)
 
 	assert(node_data != NULL);
 
+	if (node_data->vars_base != NULL)
+		css__var_map_unref(node_data->vars_base);
 	if (node_data->bloom != NULL) {
 		free(node_data->bloom);
 	}
@@ -1250,6 +1256,29 @@ static css_error css_select__initialise_selection_state(
 		goto failed;
 	}
 
+	{
+		lwc_hash hash;
+		uint32_t i;
+
+		if (lwc_string_caseless_hash_value(state->element.name,
+				&hash) != lwc_error_ok)
+			goto no_hash;
+		css__hash_names_add(&state->names, 0, hash);
+		if (state->id != NULL) {
+			if (lwc_string_caseless_hash_value(state->id,
+					&hash) != lwc_error_ok)
+				goto no_hash;
+			css__hash_names_add(&state->names, 2, hash);
+		}
+		for (i = 0; state->classes != NULL &&
+				i < state->n_classes; i++) {
+			if (lwc_string_caseless_hash_value(state->classes[i],
+					&hash) != lwc_error_ok)
+				goto no_hash;
+			css__hash_names_add(&state->names, 1, hash);
+		}
+	}
+
 	/* Node pseudo classes */
 	error = handler->node_is_link(pw, node, &match);
 	if (error != CSS_OK){
@@ -1288,6 +1317,8 @@ static css_error css_select__initialise_selection_state(
 
 	return CSS_OK;
 
+no_hash:
+	error = CSS_NOMEM;
 failed:
 	css_select__finalise_selection_state(state);
 	return error;
@@ -1700,10 +1731,17 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 		state.node_data->replay = share->replay;
 		state.node_data->replay_ctx = share->replay_ctx;
 		state.node_data->replay_overflow = share->replay_overflow;
+		memcpy(state.node_data->asked, share->asked,
+				sizeof(share->asked));
+		state.node_data->asked_nested = share->asked_nested;
+		state.node_data->vars_any = share->vars_any;
+		memcpy(state.node_data->client, share->client,
+				sizeof(share->client));
 		state.node_data->flags |= share->flags &
 				(CSS_NODE_FLAGS_TAINT_PSEUDO_CLASS |
 				 CSS_NODE_FLAGS_TAINT_ATTRIBUTE |
 				 CSS_NODE_FLAGS_TAINT_SIBLING |
+				 CSS_NODE_FLAGS_ANIMATED |
 				 CSS_NODE_FLAGS_TAINT_CONTAINER);
 		goto complete;
 	}
@@ -1858,8 +1896,12 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 		goto cleanup;
 	}
 
+	state.node_data->vars_any = state.n_cust == 0 && state.n_pend == 0;
 	if (css__cq_in_select)
 		state.node_data->flags |= CSS_NODE_FLAGS_TAINT_CONTAINER;
+	for (i = 0; i < CSS_PSEUDO_ELEMENT_COUNT; i++)
+		if (state.anim_name[i] != NULL)
+			state.node_data->flags |= CSS_NODE_FLAGS_ANIMATED;
 
 	/* keep the chains whose results this node's style depended on */
 	state.node_data->replay_overflow = state.rp_overflow;
@@ -1970,6 +2012,17 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 	}
 
 complete:
+	{
+		/* (its style has the values of its parent's variables) */
+		const css_computed_style *ps = NULL;
+		if (handler->parent_style != NULL &&
+		    handler->parent_style(pw, node, &ps) != CSS_OK)
+			ps = NULL;
+		if (ps != NULL && ps->i.vars != NULL &&
+		    !state.node_data->vars_any)
+			state.node_data->vars_base =
+					css__var_map_ref(ps->i.vars);
+	}
 	error = css__set_node_data(node, &state, handler, pw);
 	if (error != CSS_OK) {
 		goto cleanup;
@@ -2485,6 +2538,9 @@ css_error match_selectors_in_sheet(css_select_ctx *ctx,
 	struct css_hash_selection_requirments req;
 	css_error error;
 
+	if (!css__selector_hash_possible(sheet->selectors, &state->names))
+		return CSS_OK;
+
 	/* Set up general selector chain requirments */
 	req.media = state->media;
 	req.unit_ctx = state->unit_ctx;
@@ -2495,6 +2551,8 @@ css_error match_selectors_in_sheet(css_select_ctx *ctx,
 	req.pw = state->pw;
 	req.is_root = state->is_root;
 	req.nacache = 0;
+	req.asked = state->node_data->asked;
+	req.asked_nested = &state->node_data->asked_nested;
 
 	/* Find hash chain that applies to current node */
 	req.qname = state->element;
@@ -2558,7 +2616,7 @@ css_error match_selectors_in_sheet(css_select_ctx *ctx,
 
 		/* Match and handle the selector chain */
 		error = match_selector_chain(ctx, selector, state);
-		if (error != CSS_OK)
+		if (error != CSS_OK || state->probe_hit)
 			goto cleanup;
 
 		/* Advance to next selector in whichever chain we extracted
@@ -2779,6 +2837,11 @@ css_error match_selector_chain(css_select_ctx *ctx,
 	if (match == false)
 		return CSS_OK;
 
+	if (state->probe) {
+		state->probe_hit = true;
+		return CSS_OK;
+	}
+
 	/* If we got here, then the entire selector chain matched, so cascade */
 	state->current_specificity = selector->specificity;
 	state->current_layer = LAYER_NONE;
@@ -2829,6 +2892,8 @@ css_error match_named_combinator(css_select_ctx *ctx, css_combinator type,
 				return error;
 			break;
 		case CSS_COMBINATOR_SIBLING:
+			if (css__dep_fn != NULL)
+				css__dep_fn(n, CSS_DEP_PREV);
 			error = state->handler->named_sibling_node(state->pw,
 					n, &selector->data.qname, &n);
 			if (error != CSS_OK)
@@ -2840,6 +2905,8 @@ css_error match_named_combinator(css_select_ctx *ctx, css_combinator type,
 			}
 			break;
 		case CSS_COMBINATOR_GENERIC_SIBLING:
+			if (css__dep_fn != NULL)
+				css__dep_fn(n, CSS_DEP_PREV);
 			error = state->handler->named_generic_sibling_node(
 					state->pw, n, &selector->data.qname,
 					&n);
@@ -2901,11 +2968,31 @@ css_error match_universal_combinator(css_select_ctx *ctx, css_combinator type,
 	const css_selector_detail *next_detail = NULL;
 	void *n = node;
 	css_error error;
+	lwc_hash around = 0;
+	bool want_around = false;
 
 	if (detail->next)
 		next_detail = detail + 1;
 
 	*rejected_by_cache = false;
+
+	/* a class or id wanted around the candidates */
+	if ((selector->data.comb == CSS_COMBINATOR_PARENT ||
+	     selector->data.comb == CSS_COMBINATOR_ANCESTOR) &&
+	    selector->combinator != NULL) {
+		const css_selector_detail *d = &selector->combinator->data;
+		for (;; d++) {
+			if ((d->type == CSS_SELECTOR_CLASS ||
+			     d->type == CSS_SELECTOR_ID) && d->negate == 0 &&
+			    lwc_string_caseless_hash_value(d->qname.name,
+					&around) == lwc_error_ok) {
+				want_around = true;
+				break;
+			}
+			if (d->next == 0)
+				break;
+		}
+	}
 
 	/* Consult reject cache first */
 	if (may_optimise && (type == CSS_COMBINATOR_ANCESTOR ||
@@ -2948,6 +3035,8 @@ css_error match_universal_combinator(css_select_ctx *ctx, css_combinator type,
 			break;
 		case CSS_COMBINATOR_SIBLING:
 		case CSS_COMBINATOR_GENERIC_SIBLING:
+			if (css__dep_fn != NULL)
+				css__dep_fn(n, CSS_DEP_PREV);
 			error = state->handler->sibling_node(state->pw, n, &n);
 			if (error != CSS_OK)
 				return error;
@@ -2959,11 +3048,30 @@ css_error match_universal_combinator(css_select_ctx *ctx, css_combinator type,
 		}
 
 		if (n != NULL) {
+			struct css_node_data *up = NULL;
+			void *p = NULL;
+
+			/* Not if what goes before can't match around it:
+			 * asking for its place takes time, and would make
+			 * the style depend on that */
+			if (want_around &&
+			    state->handler->parent_node(state->pw, n, &p) ==
+					CSS_OK && p != NULL &&
+			    state->handler->get_libcss_node_data(state->pw, p,
+					(void **) (void *) &up) != CSS_OK)
+				up = NULL;
+
 			/* Match its details */
-			error = match_details(ctx, n, detail, state,
-					&match, NULL);
-			if (error != CSS_OK)
-				return error;
+			if (want_around && (p == NULL || (up != NULL &&
+			    up->bloom != NULL &&
+			    !css_bloom_has_hash(up->bloom, around)))) {
+				match = false;
+			} else {
+				error = match_details(ctx, n, detail, state,
+						&match, NULL);
+				if (error != CSS_OK)
+					return error;
+			}
 
 			/* If we found a match, use it */
 			if (match == true)
@@ -3058,6 +3166,101 @@ static inline bool match_nth(int32_t a, int32_t b, int32_t count)
 
 		return false;
 	}
+}
+
+/* exported function documented in libcss/select.h */
+void css_set_dep_fn(css_dep_fn fn)
+{
+	css__dep_fn = fn;
+}
+
+/* exported function documented in libcss/select.h */
+css_select_results *css_select_results_again(const void *libcss_node_data,
+		const css_computed_style *parent)
+{
+	const struct css_node_data *nd = libcss_node_data;
+	css_select_results *r;
+	int i;
+
+	if (nd == NULL || nd->partial.styles[CSS_PSEUDO_ELEMENT_NONE] == NULL ||
+	    (!nd->vars_any &&
+	     nd->vars_base != (parent != NULL ? parent->i.vars : NULL)))
+		return NULL;
+	r = calloc(1, sizeof(*r));
+	if (r == NULL)
+		return NULL;
+	for (i = 0; i < CSS_PSEUDO_ELEMENT_COUNT; i++)
+		r->styles[i] = css__computed_style_ref(nd->partial.styles[i]);
+	return r;
+}
+
+/* exported function documented in libcss/select.h */
+css_error css_names_add(struct css_names *names, lwc_string *name)
+{
+	lwc_hash h;
+
+	if (lwc_string_caseless_hash_value(name, &h) != lwc_error_ok)
+		return CSS_NOMEM;
+	css_bloom_add_hash(names->a, h);
+	names->b[(h >> 5) & 15] |= 1u << (h & 31);
+	return CSS_OK;
+}
+
+/* exported function documented in libcss/select.h */
+bool css_node_data_asked_names(void *libcss_node_data,
+		const struct css_names *names)
+{
+	struct css_node_data *nd = libcss_node_data;
+	int i;
+
+	for (i = 0; i < 4; i++)
+		if (nd->asked[i] & names->a[i])
+			return true;
+	for (i = 0; nd->asked_nested && i < 16; i++)
+		if (css__nested_names[i] & names->b[i])
+			return true;
+	if (nd->bloom != NULL)
+		css_bloom_merge(names->a, nd->bloom);
+	return false;
+}
+
+/* exported function documented in libcss/select.h */
+uint32_t css_node_data_container(const void *libcss_node_data)
+{
+	const struct css_node_data *nd = libcss_node_data;
+	const css_computed_style *s = nd != NULL ?
+			nd->partial.styles[CSS_PSEUDO_ELEMENT_NONE] : NULL;
+	lwc_string *name = NULL;
+	uint32_t r;
+
+	if (s == NULL)
+		return 0;
+	r = css_computed_container_type(s) & 3;
+	css_computed_container_name(s, &name);
+	if (name != NULL) {
+		uint32_t h = lwc_string_hash_value(name);
+		r |= (((h ^ (h >> 9) ^ (h >> 18)) & 0x1ff) << 2);
+	}
+	return r;
+}
+
+/* exported function documented in libcss/select.h */
+bool css_node_data_asked_container(const void *libcss_node_data)
+{
+	const struct css_node_data *nd = libcss_node_data;
+	return nd != NULL && (nd->flags & CSS_NODE_FLAGS_TAINT_CONTAINER);
+}
+
+/* exported function documented in libcss/select.h */
+bool css_node_data_same_styles(const void *a, const void *b)
+{
+	const struct css_node_data *x = a, *y = b;
+
+	if (x == NULL || y == NULL)
+		return x == y;
+	/* (partial styles are interned) */
+	return memcmp(x->partial.styles, y->partial.styles,
+			sizeof(x->partial.styles)) == 0;
 }
 
 /* answers to :has(), which is asked again for every element inside one that
@@ -3261,12 +3464,11 @@ static bool has_is_absent(const struct css_has *has)
 	return true;
 }
 
-/** match :has() for node scope */
-static css_error match_has(css_select_ctx *ctx, css_select_state *state,
-		const css_selector_detail *detail, void *scope, bool *match)
+/** match a :has() list for node scope */
+static css_error match_has_list(css_select_ctx *ctx, css_select_state *state,
+		struct css_has *list, void *scope, bool *match)
 {
 	css_select_handler *h = state->handler;
-	struct css_has *list = detail->value.has;
 	const struct css_has *has;
 	unsigned int slot = (((uintptr_t) scope >> 4) * 31 +
 			((uintptr_t) list >> 4)) % HAS_CACHE;
@@ -3275,6 +3477,13 @@ static css_error match_has(css_select_ctx *ctx, css_select_state *state,
 	*match = false;
 	if (h->first_child_node == NULL || h->next_sibling_node == NULL)
 		return CSS_OK;
+	if (css__dep_fn != NULL) {
+		css__dep_fn(scope, CSS_DEP_HAS);
+		for (has = list; has != NULL; has = has->next)
+			if (has->comb == CSS_COMBINATOR_SIBLING ||
+			    has->comb == CSS_COMBINATOR_GENERIC_SIBLING)
+				css__dep_fn(scope, CSS_DEP_HAS_NEXT);
+	}
 	if (has_cache[slot].node == scope && has_cache[slot].has == list) {
 		*match = has_cache[slot].match;
 		return CSS_OK;
@@ -3351,6 +3560,159 @@ static css_error match_has(css_select_ctx *ctx, css_select_state *state,
 	has_cache[slot].has = list;
 	has_cache[slot].match = *match;
 	return CSS_OK;
+}
+
+/** match :has() for node scope */
+static css_error match_has(css_select_ctx *ctx, css_select_state *state,
+		const css_selector_detail *detail, void *scope, bool *match)
+{
+	css_error error = match_has_list(ctx, state, detail->value.has, scope,
+			match);
+	if (error == CSS_OK && css__has_fn != NULL)
+		css__has_fn(scope, detail->value.has, *match);
+	return error;
+}
+
+/* exported function documented in libcss/select.h */
+uint8_t *css_node_data_client(void *libcss_node_data)
+{
+	return ((struct css_node_data *) libcss_node_data)->client;
+}
+
+/* exported function documented in libcss/select.h */
+void css_set_has_fn(css_has_fn fn)
+{
+	css__has_fn = fn;
+}
+
+/* exported function documented in libcss/select.h */
+css_error css_select_has_again(css_select_ctx *ctx, void *node,
+		const struct css_has *list,
+		const css_unit_ctx *unit_ctx, const css_media *media,
+		css_select_handler *handler, void *pw, bool *match)
+{
+	css_select_state state;
+	void *parent = NULL;
+	css_error error;
+
+	error = handler->parent_node(pw, node, &parent);
+	if (error != CSS_OK)
+		return error;
+	error = css_select__initialise_selection_state(&state, node, parent,
+			media, unit_ctx, handler, pw);
+	if (error != CSS_OK)
+		return error;
+	error = match_has_list(ctx, &state, (struct css_has *) list, node,
+			match);
+	css_select__finalise_selection_state(&state);
+	return error;
+}
+
+/** the next sheet that the one with this rule imports, from the rule on */
+static const css_stylesheet *next_import(const css_rule **rule)
+{
+	const css_rule *r;
+
+	for (r = *rule; r != NULL && (r->type == CSS_RULE_CHARSET ||
+			r->type == CSS_RULE_IMPORT); r = r->next) {
+		if (r->type == CSS_RULE_IMPORT &&
+		    ((const css_rule_import *) r)->sheet != NULL) {
+			*rule = r->next;
+			return ((const css_rule_import *) r)->sheet;
+		}
+	}
+	return NULL;
+}
+
+/** is there a rule for an animation in a sheet or those it imports? */
+static bool has_keyframes(const css_stylesheet *sheet)
+{
+	const css_rule *r = sheet->rule_list;
+	const css_stylesheet *s;
+
+	if (sheet->keyframes != NULL)
+		return true;
+	while ((s = next_import(&r)) != NULL)
+		if (has_keyframes(s))
+			return true;
+	return false;
+}
+
+/* exported function documented in libcss/select.h */
+bool css_stylesheet_has_layers(const css_stylesheet *sheet)
+{
+	const css_rule *r = sheet->rule_list;
+	const css_stylesheet *s;
+
+	if (sheet->n_layers > 0)
+		return true;
+	while ((s = next_import(&r)) != NULL)
+		if (css_stylesheet_has_layers(s))
+			return true;
+	return false;
+}
+
+/* exported function documented in libcss/select.h */
+bool css_stylesheet_adds_only(const css_stylesheet *sheet)
+{
+	const css_rule *r = sheet->rule_list;
+	const css_stylesheet *s;
+
+	if (sheet->regprops != NULL)
+		return false;
+	while ((s = next_import(&r)) != NULL)
+		if (!css_stylesheet_adds_only(s))
+			return false;
+	return true;
+}
+
+/* exported function documented in libcss/select.h */
+css_error css_select_sheet_matches(css_select_ctx *ctx,
+		const css_stylesheet *sheet, void *node,
+		const css_unit_ctx *unit_ctx, const css_media *media,
+		css_select_handler *handler, void *pw,
+		bool *match, bool *asked_cq)
+{
+	css_select_state state;
+	struct css_node_data *nd = NULL;
+	void *parent = NULL;
+	css_error error;
+
+	*match = false;
+	*asked_cq = false;
+	if (has_keyframes(sheet)) {
+		error = handler->get_libcss_node_data(pw, node,
+				(void **) (void *) &nd);
+		if (error != CSS_OK)
+			return error;
+		if (nd == NULL || (nd->flags & CSS_NODE_FLAGS_ANIMATED)) {
+			*match = true;	/* perhaps by one of these */
+			return CSS_OK;
+		}
+	}
+	error = handler->parent_node(pw, node, &parent);
+	if (error != CSS_OK)
+		return error;
+	css__mq_cache_update(unit_ctx, media, &ctx->str);
+	error = css_select__initialise_selection_state(&state, node, parent,
+			media, unit_ctx, handler, pw);
+	if (error != CSS_OK)
+		return error;
+	state.probe = true;
+	css__cq_in_select = false;
+	error = select_from_sheet(ctx, sheet, CSS_ORIGIN_AUTHOR, &state);
+	*match = state.probe_hit;
+	*asked_cq = css__cq_in_select;
+	/* its style depends on what these rules want around it, too */
+	if (error == CSS_OK && nd == NULL)
+		error = handler->get_libcss_node_data(pw, node,
+				(void **) (void *) &nd);
+	if (error == CSS_OK && nd != NULL) {
+		css_bloom_merge(state.node_data->asked, nd->asked);
+		nd->asked_nested |= state.node_data->asked_nested;
+	}
+	css_select__finalise_selection_state(&state);
+	return error;
 }
 
 /* Only text controls have a placeholder: a bare "::placeholder" rule (CSS

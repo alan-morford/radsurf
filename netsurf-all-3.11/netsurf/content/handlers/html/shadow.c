@@ -419,6 +419,7 @@ bool html_shadow_from_template(html_content *c, dom_node *tpl)
 			DOM_NO_ERR && f != NULL &&
 	    dom_element_attach_shadow((dom_element *) host, f) == DOM_NO_ERR) {
 		ok = true;
+		c->webos_shadow = true;
 		/* out of the document first: one change, not one a child */
 		if (dom_node_remove_child(host, tpl, &r) == DOM_NO_ERR &&
 		    r != NULL)

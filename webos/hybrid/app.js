@@ -21,6 +21,9 @@ enyo.kind({
 			onClose: "closePrefs", onCommand: "prefCommand"},
 		{name: "dialog", kind: "NetSurfDialog", showing: false,
 			onAnswer: "dialogAnswer"},
+		/* help with typing in pages is as the system's is set */
+		{name: "textPrefsService", kind: "PalmService", service: "palm://com.palm.systemservice/", method: "getPreferences",
+			subscribe: true, onSuccess: "textPrefs"},
 		{name: "launchService", kind: "PalmService", service: "palm://com.palm.applicationManager/", method: "open"},
 		{name: "handlerService", kind: "PalmService", service: "palm://com.palm.applicationManager/",
 			method: "getHandlerForExtension", onSuccess: "gotPackageHandler", onFailure: "noPackageHandler"},
@@ -66,7 +69,8 @@ enyo.kind({
 				]},
 				{name: "drawerPane", kind: "Pane", flex: 1, transitionKind: "enyo.transitions.Simple", components: [
 					{name: "bookmarks", kind: "NetSurfBookmarkList", onSelectItem: "selectItem",
-						onEditItem: "editBookmark", onAddBookmark: "addBookmark", onClose: "closeToaster"},
+						onEditItem: "editBookmark", onAddBookmark: "addBookmark",
+						onWantIcons: "wantIcons", onClose: "closeToaster"},
 					{name: "history", kind: "NetSurfHistoryList", onSelectItem: "selectItem",
 						onClose: "closeToaster"},
 					{name: "downloads", kind: "NetSurfDownloadList", onOpenItem: "openDownload",
@@ -152,6 +156,7 @@ enyo.kind({
 		this.$.plugin.addCallback("ready", enyo.bind(this, "pluginReady"));
 		this.$.plugin.addCallback("setClipboard", enyo.bind(this, "setClipboard"), true);
 		this.$.plugin.addCallback("keyboard", enyo.bind(this, "keyboard"), true);
+		this.$.plugin.addCallback("siteIcons", enyo.bind(this, "siteIcons"), true);
 		this.$.plugin.addCallback("requestPaste", enyo.bind(this, "requestPaste"), true);
 		this.$.plugin.addCallback("openPrefs", enyo.bind(this, "openPrefs"), true);
 		this.$.plugin.addCallback("report", enyo.bind(this, "sendReport"), true);
@@ -233,8 +238,19 @@ enyo.kind({
 		this.$.plugin.setHeight(h);
 		this.fitUpdate();
 	},
+	/* the Text Assist app's settings; the dictionary is English */
+	textPrefs: function(inSender, inResponse) {
+		var p, l;
+		this.textInput = p = inResponse.x_palm_textinput || this.textInput;
+		this.textLocale = l = inResponse.locale || this.textLocale;
+		if (p && this.ready) {
+			this.command("textAssist", p.grammarChecking == "autoCorrect" ? "1" : "0",
+				p.spellChecking == "autoCorrect" && l && l.languageCode == "en" ? "1" : "0");
+		}
+	},
 	pluginReady: function() {
 		this.ready = true;
+		this.$.textPrefsService.call({keys: ["x_palm_textinput", "locale"]});
 		this.dead = false;
 		NetSurfStore.onBookmarksChanged = enyo.bind(this, "sendStartBookmarks");
 		enyo.job("radsurf-startbm", enyo.bind(this, "sendStartBookmarks"), 1500);
@@ -365,8 +381,13 @@ enyo.kind({
 		if (this.isPrivate || inKey == "history") {
 			return;
 		}
+		var list = NetSurfStore.bookmarks().slice(0, 500);
+		/* (titles first: the plugin reads the addresses to the end) */
 		this.command("startBookmarks", enyo.json.stringify({
-			bookmarks: NetSurfStore.bookmarks().slice(0, 500).map(function(b) {
+			titles: list.map(function(b) {
+				return String(b.title || "").slice(0, 120);
+			}),
+			bookmarks: list.map(function(b) {
 				return String(b.url).slice(0, 2000);
 			})}), inKey == "reload" ? "1" : "");
 	},
@@ -802,6 +823,15 @@ enyo.kind({
 			this.$[inView].refresh();
 		}
 	},
+	/* the bookmarks show their sites' icons, which the plugin keeps */
+	wantIcons: function(inSender, inHosts) {
+		if (inHosts.length) {
+			this.command("siteIcons", inHosts.join(" "));
+		}
+	},
+	siteIcons: function(inJson) {
+		this.$.bookmarks.setIcons(enyo.json.parse(inJson));
+	},
 	showBookmarks: function() {
 		this.selectView("bookmarks");
 	},
@@ -1128,8 +1158,14 @@ enyo.kind({
 			}
 		}
 	},
+	/* opened again while it runs: from the launcher, a link in another app
+	 * or a banner.  true: that was all.  Otherwise webOS then brings this
+	 * card to the front */
 	relaunch: function() {
 		var p = enyo.windowParams || {};
+		if (p.dontLaunch) {
+			return true;
+		}
 		var url = p.target || p.url;
 		var priv = p["private"] == "1";
 		/* never a private address in a normal card, nor the reverse */
@@ -1142,18 +1178,18 @@ enyo.kind({
 			this.restarts = [];
 			this.closePrefs();
 			this.restartPlugin(url || "");
-			return true;
+			return false;
 		}
 		if (p.toasterOpen) {
 			this.closePrefs();
 			this.openToaster(p.toasterOpen);
-			return true;
+			return false;
 		}
 		if (url) {
 			this.closePrefs();
 			this.command("navigate", url);
 		}
-		return true;
+		return false;
 	},
 	openPrefs: function() {
 		var n = this.$.plugin.hasNode(), prefs = {};
@@ -1351,12 +1387,28 @@ enyo.kind({
 		this.closePrefs();
 		this.command("report");
 	},
-	/* a new email about that page, to the developer */
-	sendReport: function(inUrl) {
-		var url = inUrl || $L("(no page loaded)");
+	/* a new email about that page, to the developer.  Before the address:
+	 * which files the plugin has for it (webos_report) */
+	sendReport: function(inReport) {
+		var has = (inReport || "").substring(0, 2), url = (inReport || "").substring(3);
+		var dir = "/media/internal/.netsurf/", files = [], text;
+		if (has.charAt(0) == "r") {
+			files.push({name: "radsurf-report.txt", path: dir + "radsurf-report.txt"});
+		}
+		if (has.charAt(1) == "c") {
+			files.push({name: "crash.log", path: dir + "crash.log"});
+		}
+		text = $L("Page: ") + (!url || url == "about:welcome" ? $L("Home") : enyo.string.escapeHtml(url)) +
+			"<br><br>" + $L("What went wrong? If RadSurf closed by itself, which page was it?") + "<br><br><br>";
+		if (files.length) {
+			text += "<br>" + $L("Attached: ") + files.map(function(f) { return f.name; }).join(", ") + ". " +
+				(has.charAt(0) == "r" ? $L("The report lists the names of sites visited since RadSurf was opened, and before it last closed by itself, but not the pages. ") : "") +
+				$L("You can remove attachments before sending.");
+		}
 		this.$.launchService.call({id: "com.palm.app.email", params: {
 			summary: "RadSurf " + ((enyo.fetchAppInfo() || {}).version || "") + " issue",
-			text: enyo.string.escapeHtml(url),
+			text: text,
+			attachments: files,
 			recipients: [{type: "email", role: 1, value: "alanmorford@gmail.com",
 				contactDisplay: "alanmorford@gmail.com"}]}});
 	},

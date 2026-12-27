@@ -351,6 +351,16 @@ svg_redraw_internal(struct content *c,
 }
 
 /** draw every shape through a transform; strokes times \a pen */
+/** a colour with an opacity: the top byte is how transparent it is */
+static colour svg_colour(colour c, unsigned char alpha)
+{
+	if (c == NS_TRANSPARENT || alpha == 0)
+		return NS_TRANSPARENT;
+	if (alpha < 254)
+		c |= (colour) (255 - alpha) << 24;
+	return c;
+}
+
 static bool svg_plot_shapes(struct svgtiny_diagram *diagram,
 		const float transform[6], float pen, float scale,
 		const struct redraw_context *ctx)
@@ -371,8 +381,13 @@ static bool svg_plot_shapes(struct svgtiny_diagram *diagram,
 			pstyle.stroke_width = pen *
 				plot_style_int_to_fixed(
 					diagram->shape[i].stroke_width);
-			pstyle.stroke_colour = BGR(diagram->shape[i].stroke);
-			pstyle.fill_colour = BGR(diagram->shape[i].fill);
+			pstyle.stroke_colour = svg_colour(
+					BGR(diagram->shape[i].stroke),
+					diagram->shape[i].stroke_alpha);
+			pstyle.fill_colour = svg_colour(
+					BGR(diagram->shape[i].fill),
+					diagram->shape[i].fill_alpha);
+			pstyle.fill_evenodd = diagram->shape[i].evenodd;
 			res = ctx->plot->path(ctx,
 					&pstyle,
 					diagram->shape[i].path,

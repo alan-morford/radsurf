@@ -184,6 +184,8 @@ css_error css__language_create(css_stylesheet *sheet, css_parser *parser,
 	c->regprop = NULL;
 	c->keyframes = NULL;
 	c->in_has = false;
+	c->in_rule = false;
+	c->bars = 0;
 	memset(c->has_table, 0, sizeof(c->has_table));
 	c->strings = sheet->propstrings;
 
@@ -2518,6 +2520,56 @@ done:
 	return error;
 }
 
+/**
+ * A declaration in a ::-webkit-scrollbar rule: bars that are not displayed,
+ * or have no size, are scrollbar-width: none.  The rest styles nothing here.
+ */
+static css_error handle_bars(css_language *c, css_rule *rule,
+		const css_token *ident, const parserutils_vector *vector,
+		int32_t ctx)
+{
+	const char *n = lwc_string_data(ident->idata), *v;
+	size_t l = lwc_string_length(ident->idata);
+	const css_token *t = parserutils_vector_iterate(vector, &ctx);
+	css_style *style = NULL;
+	css_error error;
+	uint8_t flags = 0;
+	bool none = false;
+
+	if (t == NULL || t->idata == NULL)
+		return CSS_INVALID;
+	v = lwc_string_data(t->idata);
+	if (l == 7 && strncasecmp(n, "display", 7) == 0)
+		none = t->type == CSS_TOKEN_IDENT &&
+				lwc_string_length(t->idata) == 4 &&
+				strncasecmp(v, "none", 4) == 0;
+	else if ((l == 5 && strncasecmp(n, "width", 5) == 0) ||
+		 (l == 6 && strncasecmp(n, "height", 6) == 0))
+		none = (t->type == CSS_TOKEN_NUMBER ||
+			t->type == CSS_TOKEN_DIMENSION) &&
+				strtod(v, NULL) == 0;
+	if (!none)
+		return CSS_OK;
+
+	error = css__parse_important(c, vector, &ctx, &flags);
+	if (error != CSS_OK)
+		return error;
+	error = css__stylesheet_style_create(c->sheet, &style);
+	if (error != CSS_OK)
+		return error;
+	error = css__stylesheet_style_appendOPV(style,
+			CSS_PROP_SCROLLBAR_WIDTH, 0, CSS_SCROLLBAR_WIDTH_NONE);
+	if (error == CSS_OK) {
+		if (flags != 0)
+			css__make_style_important(style);
+		error = css__stylesheet_rule_append_style(c->sheet, rule,
+				style);
+	}
+	if (error != CSS_OK)
+		css__stylesheet_style_destroy(style);
+	return error;
+}
+
 css_error handleDeclaration(css_language *c, const parserutils_vector *vector)
 {
 	css_error error;
@@ -2572,6 +2624,9 @@ css_error handleDeclaration(css_language *c, const parserutils_vector *vector)
 		return CSS_INVALID;
 
 	consumeWhitespace(vector, &ctx);
+
+	if (rule->type == CSS_RULE_SELECTOR && rule->bars)
+		return handle_bars(c, rule, ident, vector, ctx);
 
 	if (rule->type == CSS_RULE_SELECTOR && cssvar_is_custom(ident)) {
 		int32_t vctx = ctx;
@@ -3390,6 +3445,24 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 		}
 	}
 
+	/* a::-webkit-scrollbar in a style rule */
+	if (require_element && c->in_rule && !c->in_has && !in_not &&
+	    token->type == CSS_TOKEN_IDENT &&
+	    lwc_string_length(token->idata) == 17 &&
+	    strncasecmp(lwc_string_data(token->idata), "-webkit-scrollbar",
+			17) == 0) {
+		/* (nothing of the selector may follow) */
+		token = parserutils_vector_peek(vector, *ctx);
+		if (token != NULL && token->type != CSS_TOKEN_S &&
+		    !tokenIsChar(token, ','))
+			return CSS_INVALID;
+		c->bars++;
+		qname.name = c->strings[LEFT];
+		return css__stylesheet_selector_detail_init(c->sheet,
+				CSS_SELECTOR_PSEUDO_CLASS, &qname, detail_value,
+				value_type, true, specific);
+	}
+
 	/* :defined: taken to hold for every element (custom elements are not
 	 * hidden until their script has come): the negation of a selector
 	 * that matches nothing */
@@ -3974,7 +4047,7 @@ css_error parseSelector(css_language *c, const parserutils_vector *vector,
 	return CSS_OK;
 }
 
-css_error parseSelectorList(css_language *c, const parserutils_vector *vector,
+static css_error parseSelectors(css_language *c, const parserutils_vector *vector,
 		css_rule *rule)
 {
 	css_error error;
@@ -4031,6 +4104,26 @@ css_error parseSelectorList(css_language *c, const parserutils_vector *vector,
 	}
 
 	return CSS_OK;
+}
+
+css_error parseSelectorList(css_language *c, const parserutils_vector *vector,
+		css_rule *rule)
+{
+	css_error error;
+
+	c->in_rule = true;
+	c->bars = 0;
+	error = parseSelectors(c, vector, rule);
+	c->in_rule = false;
+	if (error == CSS_OK && c->bars != 0) {
+		/* a::-webkit-scrollbar { }: taken as a rule for the element
+		 * that has the bars, see handleDeclaration().  Not when
+		 * mixed with other selectors */
+		if (c->bars != rule->items)
+			return CSS_INVALID;
+		rule->bars = 1;
+	}
+	return error;
 }
 
 /******************************************************************************
@@ -4838,6 +4931,7 @@ static parserutils_vector *pick_background_layer(css_language *c,
 			PARSERUTILS_OK)
 		return NULL;
 	grads = 0;
+	bool kept = false;
 	for (k = ls[pick]; k < le[pick]; k++) {
 		t = parserutils_vector_peek(vector, k);
 		if (token_is_gradient(t) && *grad != NULL &&
@@ -4847,6 +4941,10 @@ static parserutils_vector *pick_background_layer(css_language *c,
 			k = function_end(vector, k);
 			continue;
 		}
+		/* (where a dropped gradient came first, neither) */
+		if (t->type == CSS_TOKEN_S && !kept)
+			continue;
+		kept = true;
 		if (token_is_gradient(t)) {
 			css_token ct;
 			int32_t e = function_end(vector, k);

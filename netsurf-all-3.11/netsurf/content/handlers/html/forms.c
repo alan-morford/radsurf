@@ -27,6 +27,8 @@
 #include "utils/config.h"
 #include "utils/corestrings.h"
 #include "utils/log.h"
+#include "netsurf/browser_window.h"
+#include "netsurf/mouse.h"
 
 #include "html/form_internal.h"
 #include "html/login.h"
@@ -195,12 +197,103 @@ dom_node *html_forms_dom_form(const struct form_control *control)
 	return err == DOM_NO_ERR ? (dom_node *) form : NULL;
 }
 
+/** a submit button's own attribute, NULL if not given (to be freed) */
+static char *button_attr(const struct form_control *button, const char *name)
+{
+	dom_string *n = NULL, *v = NULL;
+	char *ret = NULL;
+
+	if (button == NULL || button->node == NULL ||
+	    dom_string_create((const uint8_t *) name, strlen(name), &n) !=
+			DOM_NO_ERR)
+		return NULL;
+	if (dom_element_get_attribute(button->node, n, &v) == DOM_NO_ERR &&
+	    v != NULL) {
+		ret = strndup(dom_string_data(v), dom_string_byte_length(v));
+		dom_string_unref(v);
+	}
+	dom_string_unref(n);
+	return ret;
+}
+
+/* documented in html/private.h */
+nserror html_forms_refresh(html_content *html, struct form *form,
+		const struct form_control *button)
+{
+	struct form *now;
+	char *a, *m, *e;
+	nsurl *url;
+	nserror res;
+
+	if (form->node == NULL)
+		return NSERROR_OK;
+	now = parse_form_element(html->encoding, form->node);
+	if (now == NULL)
+		return NSERROR_NOMEM;
+
+	/* the button's attributes go before the form's (HTML, "form
+	 * submission algorithm") */
+	a = button_attr(button, "formaction");
+	if (a != NULL && a[0] != '\0') {
+		free(now->action);
+		now->action = a;
+	} else {
+		free(a);
+	}
+	a = button_attr(button, "formtarget");
+	if (a != NULL) {
+		free(now->target);
+		now->target = a;
+	}
+	m = button_attr(button, "formmethod");
+	e = button_attr(button, "formenctype");
+	if (m != NULL)
+		now->method = strcasecmp(m, "post") != 0 ? method_GET :
+			now->method == method_GET ? method_POST_URLENC :
+			now->method;
+	if (now->method != method_GET) {
+		if (e == NULL && m != NULL) {
+			/* the form's, which a GET form was not asked for */
+			struct form_control f = { .node = form->node };
+			e = button_attr(&f, "enctype");
+		}
+		if (e != NULL)
+			now->method = strcasecmp(e, "multipart/form-data") ?
+				method_POST_URLENC : method_POST_MULTIPART;
+	}
+	free(m);
+	free(e);
+
+	res = nsurl_join(html->base_url, now->action[0] == '\0' ?
+			nsurl_access(content_get_url(&html->base)) :
+			now->action, &url);
+	if (res == NSERROR_OK) {
+		a = strdup(nsurl_access(url));
+		nsurl_unref(url);
+		if (a == NULL) {
+			res = NSERROR_NOMEM;
+		} else {
+			free(form->action);
+			form->action = a;
+			free(form->target);
+			form->target = now->target;
+			now->target = NULL;
+			form->method = now->method;
+			free(form->accept_charsets);
+			form->accept_charsets = now->accept_charsets;
+			now->accept_charsets = NULL;
+		}
+	}
+	form_free(now);
+	return res;
+}
+
 /* documented in html/private.h */
 nserror html_forms_submit_script_made(html_content *html,
 		struct form_control *control, struct browser_window *target,
 		bool button)
 {
-	nsurl *doc_addr = content_get_url(&html->base), *action;
+	nsurl *doc_addr = content_get_url(&html->base);
 	dom_node *node = html_forms_dom_form(control);
 	struct form *form;
 	nserror res = NSERROR_OK;
@@ -213,20 +306,14 @@ nserror html_forms_submit_script_made(html_content *html,
 	form = parse_form_element(html->encoding, node);
 	/* the event may change the form's attributes: read them after it */
 	if (form != NULL && form_submit_event(form)) {
-		form_free(form);
-		form = parse_form_element(html->encoding, node);
-		if (form != NULL) {
-			res = nsurl_join(html->base_url,
-				form->action == NULL || form->action[0] == 0 ?
-				nsurl_access(doc_addr) : form->action, &action);
-			if (res == NSERROR_OK) {
-				free(form->action);
-				form->action = strdup(nsurl_access(action));
-				nsurl_unref(action);
-				res = form->action == NULL ? NSERROR_NOMEM :
-					form_submit(doc_addr, target, form,
-						button ? control : NULL);
-			}
+		res = html_forms_refresh(html, form, button ? control : NULL);
+		if (res == NSERROR_OK) {
+			if (form->target != NULL && form->target[0] != '\0')
+				target = browser_window_find_target(target,
+						form->target,
+						BROWSER_MOUSE_CLICK_1);
+			res = form_submit(doc_addr, target, form,
+					button ? control : NULL);
 		}
 	}
 	if (form != NULL)

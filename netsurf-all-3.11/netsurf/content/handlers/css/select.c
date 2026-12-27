@@ -37,6 +37,8 @@
 #include "css/select.h"
 #include "html/private.h"
 #include "html/shadow.h"
+#include "html/html_cq.h"
+#include "utils/webos_busy.h"
 
 static css_error node_name(void *pw, void *node, css_qname *qname);
 static css_error node_classes(void *pw, void *node,
@@ -108,6 +110,72 @@ static css_error node_has_state(void *pw, void *node, lwc_string *state,
 /**
  * Selection callback table for libcss
  */
+static void nscss_dep(void *node, enum css_dep dep);
+
+/** in the style bits of an element whose style alone was forgotten: known, and
+ * the css_node_data_container() of that */
+#define NSCSS_WAS_KNOWN (1u << DOM_STYLE_WAS_SHIFT)
+#define NSCSS_WAS_SHIFT (DOM_STYLE_WAS_SHIFT + 1)
+
+static struct dom_node *nscss_next_element(struct dom_node *n, bool child);
+static void nscss_container_now(dom_node *n, void *nd);
+
+/** the element a style is being selected for */
+static dom_node *nscss_selecting;
+/** the highest up of the other elements that this asked about: the larger the
+ * higher, 0 if none; [1] about what comes after them, [0] anything else */
+static uint8_t nscss_reach[2];
+static void *nscss_asked[2];	/**< the last of them */
+
+/** nscss_reach for an element that is inside depth nodes */
+static inline uint8_t nscss_reach_of(unsigned int depth)
+{
+	return depth < 250 ? 255 - depth : 5;
+}
+
+/** the outcome of a selector depended on this about node */
+static inline void nscss_dep_bits(void *pw, void *node, uint32_t dep)
+{
+	(void) pw;
+	if (node == nscss_selecting) {
+		*dom_node_style_bits(node) |= dep;
+		return;
+	}
+	*dom_node_style_bits(node) |= dep | DOM_STYLE_DEP_BELOW;
+	if (nscss_selecting != NULL) {
+		int i = dep == DOM_STYLE_DEP_COUNT_END;
+		if (node != nscss_asked[i]) {
+			uint8_t r = nscss_reach_of(dom_node_depth(node));
+			nscss_asked[i] = node;
+			if (r > nscss_reach[i])
+				nscss_reach[i] = r;
+		}
+	}
+}
+
+/** the node data of an element that a style was selected (or a sheet was
+ * tried) for: note how far up that looked */
+static void nscss_note_reach(void *nd)
+{
+	uint8_t *r = nd != NULL ? css_node_data_client(nd) : NULL;
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		if (r != NULL && nscss_reach[i] > r[i])
+			r[i] = nscss_reach[i];
+		nscss_reach[i] = 0;
+		nscss_asked[i] = NULL;
+	}
+}
+
+static struct css_names *nscss_take_names(dom_node *e);
+static void nscss_has_note(void *node, const struct css_has *list, bool match);
+static bool nscss_class_change(dom_node *e, lwc_string **old, uint32_t n_old,
+		dom_string *value);
+
+/** the document whose answers to :has() are being noted, or NULL */
+static struct html_content *nscss_has_for;
+
 static css_select_handler selection_handler = {
 	CSS_SELECT_HANDLER_VERSION_1,
 
@@ -265,12 +333,26 @@ static css_stylesheet *nscss_create_sheet(const uint8_t *data, size_t len,
 
 		error = CSS_NOMEM;
 		if (fl != NULL) {
-			n = css_flatten_chunk(fl, (const char *) data, len,
-					&out);
-			if (n >= 0)
+			/* (in parts, as nscss_process_css_data) */
+			do {
+				size_t part = min(len, 4096);
+				n = css_flatten_chunk(fl, (const char *) data,
+						part, &out);
+				if (n < 0) {
+					error = CSS_NOMEM;
+					break;
+				}
 				error = n > 0 ? css_stylesheet_append_data(
 					sheet, (const uint8_t *) out, n) :
 					CSS_NEEDDATA;
+				data += part;
+				len -= part;
+#ifdef __webos__
+				if (len > 0 && webos_page_hook != NULL)
+					webos_page_hook();
+#endif
+			} while (len > 0 && (error == CSS_OK ||
+					error == CSS_NEEDDATA));
 			if (error == CSS_OK || error == CSS_NEEDDATA) {
 				n = css_flatten_end(fl, &out);
 				if (n > 0)
@@ -454,6 +536,9 @@ static css_error node_scope(void *pw, void *node, uint32_t index,
  * \return Pointer to selection results (containing computed styles),
  *         or NULL on failure
  */
+#ifdef NS_STALL
+unsigned int nscss_stat[12];
+#endif
 css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
 		const css_media *media,
 		const css_unit_ctx *unit_len_ctx,
@@ -464,15 +549,43 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
 	int pseudo_element;
 	css_error error;
 
-	nscss_scope_begin(ctx, n);
+	void *nd = NULL;
 
-	/* Select style for node */
-	error = css_select_style(ctx->ctx, n, unit_len_ctx, media, inline_style,
-			&selection_handler, ctx, &styles);
+	if (ctx->again)
+		get_libcss_node_data(ctx, n, &nd);
+	styles = nd != NULL ? css_select_results_again(nd,
+			ctx->parent_style) : NULL;
+#ifdef NS_STALL
+	nscss_stat[styles != NULL ? 0 : nd != NULL ? 1 : 2]++;
+#endif
+	if (styles == NULL) {
+		static bool told;
+		if (!told) {
+			told = true;
+			css_set_dep_fn(nscss_dep);
+			css_set_has_fn(nscss_has_note);
+			dom_set_class_change_fn(nscss_class_change);
+		}
+		nscss_scope_begin(ctx, n);
+		nscss_has_for = ctx->record ? ctx->html : NULL;
+		nscss_selecting = n;
 
-	if (error != CSS_OK || styles == NULL) {
-		/* Failed selecting partial style -- bail out */
-		return NULL;
+		/* Select style for node */
+		error = css_select_style(ctx->ctx, n, unit_len_ctx, media,
+				inline_style, &selection_handler, ctx, &styles);
+		nscss_has_for = NULL;
+		nscss_selecting = NULL;
+		if (error != CSS_OK || styles == NULL) {
+			/* Failed selecting partial style -- bail out */
+			return NULL;
+		}
+		nd = NULL;
+		get_libcss_node_data(ctx, n, &nd);
+		nscss_note_reach(nd);
+		if (css_node_data_asked_container(nd))
+			*dom_node_style_bits(n) |= DOM_STYLE_DEP_CQ;
+		if (ctx->record)
+			nscss_container_now(n, nd);
 	}
 
 	/* If there's a parent style, compose with partial to obtain
@@ -566,6 +679,95 @@ css_computed_style *nscss_get_blank_style(nscss_select_ctx *ctx,
 /******************************************************************************
  * Style selection callbacks                                                  *
  ******************************************************************************/
+
+/** The answers to :has() that styles were made from.  Something in the
+ * element changes all the time; what matters is whether an answer does. */
+struct nscss_has {
+#define NSCSS_HAS_SLOTS 2048		/* a power of two */
+	unsigned int n;
+	bool full;			/**< some are not here */
+	struct {
+		dom_node *node;		/**< a reference */
+		const struct css_has *list;
+		bool match;
+	} a[NSCSS_HAS_SLOTS];
+};
+
+/** libcss tells the answer to a :has() */
+static void nscss_has_note(void *node, const struct css_has *list, bool match)
+{
+	struct nscss_has *t;
+	unsigned int i;
+
+	if (nscss_has_for == NULL)
+		return;
+	nscss_dep_bits(NULL, node, 0);
+	t = nscss_has_for->webos_has;
+	if (t == NULL) {
+		t = nscss_has_for->webos_has = calloc(1, sizeof(*t));
+		if (t == NULL) {
+			nscss_has_for->webos_restyle_all = true;
+			return;
+		}
+	}
+	i = ((uintptr_t) node >> 4) * 31 + ((uintptr_t) list >> 4) * 17;
+	for (;; i++) {
+		i &= NSCSS_HAS_SLOTS - 1;
+		if (t->a[i].node == NULL)
+			break;
+		if (t->a[i].node == node && t->a[i].list == list) {
+			t->a[i].match = match;
+			return;
+		}
+	}
+	if (t->n >= NSCSS_HAS_SLOTS * 3 / 4) {
+		t->full = true;
+		return;
+	}
+	t->n++;
+	t->a[i].node = dom_node_ref((dom_node *) node);
+	t->a[i].list = list;
+	t->a[i].match = match;
+}
+
+/* exported function documented in css/select.h */
+void nscss_webos_has_forget(struct html_content *html)
+{
+	struct nscss_has *t = html->webos_has;
+	unsigned int i;
+
+	if (t == NULL)
+		return;
+	html->webos_has = NULL;
+	for (i = 0; i < NSCSS_HAS_SLOTS; i++)
+		if (t->a[i].node != NULL)
+			dom_node_unref(t->a[i].node);
+	free(t);
+}
+
+/** some selector looks at class attributes as at any other */
+static bool nscss_class_attr;
+
+/** a selector asks for an attribute of the node */
+static void nscss_dep_attr(void *pw, void *node, const css_qname *qname)
+{
+	nscss_dep_bits(pw, node, DOM_STYLE_DEP_ATTR);
+	if (lwc_string_length(qname->name) == 5 &&
+	    strncasecmp(lwc_string_data(qname->name), "style", 5) == 0)
+		dom_style_attr_is_selected();
+	if (lwc_string_length(qname->name) == 5 &&
+	    strncasecmp(lwc_string_data(qname->name), "class", 5) == 0)
+		nscss_class_attr = true;
+}
+
+/** libcss tells what else a style depended on */
+static void nscss_dep(void *node, enum css_dep dep)
+{
+	/* (what is inside: see nscss_has_note()) */
+	if (dep != CSS_DEP_HAS)
+		nscss_dep_bits(NULL, node, dep == CSS_DEP_PREV ?
+				DOM_STYLE_DEP_PREV : DOM_STYLE_DEP_HAS_NEXT);
+}
 
 /**
  * Callback to retrieve a node's name.
@@ -1238,6 +1440,7 @@ css_error node_has_id(void *pw, void *node,
 css_error node_has_attribute(void *pw, void *node,
 		const css_qname *qname, bool *match)
 {
+	nscss_dep_attr(pw, node, qname);
 	dom_node *n = node;
 	dom_string *name;
 	dom_exception err;
@@ -1274,6 +1477,7 @@ css_error node_has_attribute_equal(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
 		bool *match)
 {
+	nscss_dep_attr(pw, node, qname);
 	dom_node *n = node;
 	dom_string *name;
 	dom_string *atr_val;
@@ -1317,6 +1521,7 @@ css_error node_has_attribute_dashmatch(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
 		bool *match)
 {
+	nscss_dep_attr(pw, node, qname);
 	dom_node *n = node;
 	dom_string *name;
 	dom_string *atr_val;
@@ -1380,6 +1585,7 @@ css_error node_has_attribute_includes(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
 		bool *match)
 {
+	nscss_dep_attr(pw, node, qname);
 	dom_node *n = node;
 	dom_string *name;
 	dom_string *atr_val;
@@ -1449,6 +1655,7 @@ css_error node_has_attribute_prefix(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
 		bool *match)
 {
+	nscss_dep_attr(pw, node, qname);
 	dom_node *n = node;
 	dom_string *name;
 	dom_string *atr_val;
@@ -1511,6 +1718,7 @@ css_error node_has_attribute_suffix(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
 		bool *match)
 {
+	nscss_dep_attr(pw, node, qname);
 	dom_node *n = node;
 	dom_string *name;
 	dom_string *atr_val;
@@ -1577,6 +1785,7 @@ css_error node_has_attribute_substring(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
 		bool *match)
 {
+	nscss_dep_attr(pw, node, qname);
 	dom_node *n = node;
 	dom_string *name;
 	dom_string *atr_val;
@@ -1727,6 +1936,8 @@ node_count_siblings_check(dom_node *node,
 css_error node_count_siblings(void *pw, void *n, bool same_name,
 		bool after, int32_t *count)
 {
+	nscss_dep_bits(pw, n, after ? DOM_STYLE_DEP_COUNT_END :
+			DOM_STYLE_DEP_COUNT);
 	int32_t cnt = 0;
 	dom_exception exc;
 	dom_string *node_name = NULL;
@@ -1790,6 +2001,7 @@ css_error node_count_siblings(void *pw, void *n, bool same_name,
  */
 css_error node_is_empty(void *pw, void *node, bool *match)
 {
+	nscss_dep_bits(pw, node, DOM_STYLE_DEP_EMPTY);
 	dom_node *n = node, *next;
 	dom_exception err;
 
@@ -1969,11 +2181,35 @@ static struct nscss_hover_slot {
 } nscss_hover_slots[NSCSS_HOVER_SLOTS];
 static unsigned int nscss_hover_used;
 
+/** n starts or stops being hovered, unless other is inside it as well */
+static void nscss_hover_mark(dom_node *n, dom_node *other)
+{
+	bool in = false;
+
+	if ((*dom_node_style_bits(n) & DOM_STYLE_DEP_HOVER) == 0)
+		return;
+	if (other != NULL)
+		dom_node_ref(other);
+	while (other != NULL && !in) {
+		dom_node *up = NULL;
+		in = other == n;
+		if (html_flat_parent(other, &up) != DOM_NO_ERR)
+			up = NULL;
+		dom_node_unref(other);
+		other = up;
+	}
+	if (other != NULL)
+		dom_node_unref(other);
+	if (!in)
+		dom_node_style_mark(n, DOM_STYLE_AGAIN);
+}
+
 /* exported interface documented in css/select.h */
 void nscss_hover_set(const void *owner, dom_node *node)
 {
 	struct nscss_hover_slot *slot = NULL, *free_slot = NULL;
 	unsigned int i;
+	dom_node *was = NULL;	/* hovered before, innermost */
 
 	css_has_cache_clear();
 
@@ -1984,10 +2220,16 @@ void nscss_hover_set(const void *owner, dom_node *node)
 			free_slot = &nscss_hover_slots[i];
 	}
 	if (slot != NULL) {
-		for (i = 0; i < slot->n; i++)
+		if (slot->n > 0)
+			was = dom_node_ref(slot->chain[0]);
+		for (i = 0; i < slot->n; i++) {
+			nscss_hover_mark(slot->chain[i], node);
 			dom_node_unref(slot->chain[i]);
+		}
 		slot->n = 0;
 		if (node == NULL) {
+			if (was != NULL)
+				dom_node_unref(was);
 			slot->owner = NULL;
 			nscss_hover_used--;
 			return;
@@ -2006,6 +2248,7 @@ void nscss_hover_set(const void *owner, dom_node *node)
 		dom_node_type type;
 		if (dom_node_get_node_type(node, &type) == DOM_NO_ERR &&
 		    type == DOM_ELEMENT_NODE) {
+			nscss_hover_mark(node, was);
 			slot->chain[slot->n++] = node;	/* keeps the ref */
 		} else {
 			dom_node_unref(node);
@@ -2016,6 +2259,8 @@ void nscss_hover_set(const void *owner, dom_node *node)
 	}
 	if (node != NULL)
 		dom_node_unref(node);
+	if (was != NULL)
+		dom_node_unref(was);
 }
 
 /* exported interface documented in css/select.h */
@@ -2034,6 +2279,7 @@ bool nscss_hover_contains(const void *owner, dom_node *node)
 
 css_error node_is_hover(void *pw, void *node, bool *match)
 {
+	nscss_dep_bits(pw, node, DOM_STYLE_DEP_HOVER);
 	unsigned int i, j;
 
 	*match = false;
@@ -2138,6 +2384,7 @@ css_error node_is_disabled(void *pw, void *node, bool *match)
  */
 css_error node_is_checked(void *pw, void *node, bool *match)
 {
+	nscss_dep_bits(pw, node, DOM_STYLE_DEP_STATE);
 	char tag[16];
 
 	*match = false;
@@ -2270,6 +2517,7 @@ bool nscss_form_state_used(void)
  */
 css_error node_has_state(void *pw, void *node, lwc_string *state, bool *match)
 {
+	nscss_dep_bits(pw, node, DOM_STYLE_DEP_STATE);
 	static const struct { const char *name; unsigned int bit; } names[] = {
 		{ "placeholder-shown", NSCSS_STATE_PLACEHOLDER },
 		{ "required", NSCSS_STATE_REQUIRED },
@@ -2415,6 +2663,61 @@ css_error ua_default_for_property(void *pw, uint32_t property, css_hint *hint)
 }
 
 #ifdef __webos__
+#ifdef NS_STALL
+unsigned int nscss_cleared;
+#endif
+/** forget the style selected for one element */
+static void nscss_clear_node(dom_node *n)
+{
+	void *old = NULL;
+
+#ifdef NS_STALL
+	nscss_cleared++;
+#endif
+	if (dom_node_set_user_data(n,
+			corestring_dom___ns_key_libcss_node_data,
+			NULL, NULL, &old) == DOM_NO_ERR && old != NULL) {
+		/* remember what container it was: see nscss_container_now */
+		uint32_t *b = dom_node_style_bits(n);
+		*b = (*b & (NSCSS_WAS_KNOWN - 1)) | NSCSS_WAS_KNOWN |
+			(css_node_data_container(old) << NSCSS_WAS_SHIFT);
+		css_libcss_node_data_handler(&selection_handler,
+				CSS_NODE_DELETED, NULL, n, NULL, old);
+	}
+}
+
+/** n, whose style alone was forgotten, has one again: if it makes another
+ * container of it, the styles inside that asked for one are outdated */
+static void nscss_container_now(dom_node *n, void *nd)
+{
+	uint32_t *b = dom_node_style_bits(n), was = *b;
+	dom_node *e, *x;
+
+	*b &= NSCSS_WAS_KNOWN - 1;
+	if ((was & NSCSS_WAS_KNOWN) == 0 ||
+	    (was >> NSCSS_WAS_SHIFT) == css_node_data_container(nd))
+		return;
+	e = dom_node_ref(n);
+	while (e != NULL) {
+		if (e != n && (*dom_node_style_bits(e) & DOM_STYLE_DEP_CQ))
+			nscss_clear_node(e);
+		x = nscss_next_element(e, true);
+		while (x == NULL && e != n) {
+			dom_node *up = NULL;
+			x = nscss_next_element(e, false);
+			if (x != NULL)
+				break;
+			dom_node_get_parent_node(e, &up);
+			dom_node_unref(e);
+			e = up;
+			if (e == NULL)
+				return;
+		}
+		dom_node_unref(e);
+		e = x;
+	}
+}
+
 /* exported function documented in css/select.h */
 void nscss_webos_clear_node_data(struct dom_node *root)
 {
@@ -2428,16 +2731,12 @@ void nscss_webos_clear_node_data(struct dom_node *root)
 		if (dom_node_shadow_root(n) != NULL)
 			nscss_webos_clear_node_data((struct dom_node *)
 					dom_node_shadow_root(n));
+		if (*dom_node_style_bits(n) & DOM_STYLE_CLASS)
+			free(nscss_take_names(n));
+		*dom_node_style_bits(n) &= ~DOM_STYLE_DIRTY;
 		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
 		    type == DOM_ELEMENT_NODE) {
-			void *old = NULL;
-			if (dom_node_set_user_data(n,
-					corestring_dom___ns_key_libcss_node_data,
-					NULL, NULL, &old) == DOM_NO_ERR &&
-			    old != NULL) {
-				css_libcss_node_data_handler(&selection_handler,
-						CSS_NODE_DELETED, NULL, n, NULL, old);
-			}
+			nscss_clear_node(n);
 		}
 		/* next in document order below root */
 		x = NULL;
@@ -2463,6 +2762,426 @@ void nscss_webos_clear_node_data(struct dom_node *root)
 			dom_node_unref(n);
 			n = NULL;
 		}
+	}
+}
+
+/** frees the names of classes noted for an element */
+static void nscss_names_handler(dom_node_operation operation,
+		dom_string *key, void *data, struct dom_node *src,
+		struct dom_node *dst)
+{
+	(void) key;
+	(void) src;
+	(void) dst;
+	if (operation == DOM_NODE_DELETED)
+		free(data);
+}
+
+/** is one of the classes among the space separated? */
+static bool nscss_class_in(lwc_string *c, const char *v, const char *end)
+{
+	size_t l = lwc_string_length(c);
+
+	while (v < end) {
+		const char *w = v;
+		while (v < end && !isspace((unsigned char) *v))
+			v++;
+		if ((size_t) (v - w) == l &&
+		    strncmp(w, lwc_string_data(c), l) == 0)
+			return true;
+		v++;
+	}
+	return false;
+}
+
+/** an element is about to have other classes: note which came and went */
+static bool nscss_class_change(dom_node *e, lwc_string **old, uint32_t n_old,
+		dom_string *value)
+{
+	struct css_names *names = NULL;
+	const char *v = "", *end, *w;
+	void *was = NULL;
+	uint32_t i;
+
+	if (dom_node_get_user_data(e, corestring_dom___ns_key_changed_names,
+			(void *) &names) != DOM_NO_ERR)
+		return false;
+	if (names == NULL) {
+		names = calloc(1, sizeof(*names));
+		if (names == NULL)
+			return false;
+		if (dom_node_set_user_data(e,
+				corestring_dom___ns_key_changed_names, names,
+				nscss_names_handler, &was) != DOM_NO_ERR) {
+			free(names);
+			return false;
+		}
+	}
+	if (value != NULL)
+		v = dom_string_data(value);
+	end = value != NULL ? v + dom_string_byte_length(value) : v;
+	for (i = 0; i < n_old; i++)
+		if (!nscss_class_in(old[i], v, end) &&
+		    css_names_add(names, old[i]) != CSS_OK)
+			return false;
+	while (v < end) {
+		lwc_string *c;
+		css_error error = CSS_OK;
+		w = v;
+		while (v < end && !isspace((unsigned char) *v))
+			v++;
+		if (v > w) {
+			if (lwc_intern_string(w, v - w, &c) != lwc_error_ok)
+				return false;
+			for (i = 0; i < n_old; i++)
+				if (old[i] == c)
+					break;
+			if (i == n_old)
+				error = css_names_add(names, c);
+			lwc_string_unref(c);
+			if (error != CSS_OK)
+				return false;
+		}
+		v++;
+	}
+	return true;
+}
+
+/** the names noted for an element, to be freed */
+static struct css_names *nscss_take_names(dom_node *e)
+{
+	void *names = NULL;
+
+	dom_node_set_user_data(e, corestring_dom___ns_key_changed_names,
+			NULL, NULL, &names);
+	return names;
+}
+
+/** did selecting n's style look as far up as this? */
+static bool nscss_reached(dom_node *n, uint8_t up, uint8_t up_end)
+{
+	void *nd = NULL;
+	const uint8_t *r;
+
+	if (up == 0 && up_end == 0)
+		return false;
+	get_libcss_node_data(NULL, n, &nd);
+	if (nd == NULL)
+		return false;
+	r = css_node_data_client(nd);
+	return (up != 0 && r[0] >= up) || (up_end != 0 && r[1] >= up_end);
+}
+
+/** elements around those looked at whose classes changed */
+struct nscss_names_list {
+	const struct css_names *names;
+	const struct nscss_names_list *next;
+};
+
+/** did n's style depend on any of these? */
+static bool nscss_asked_names(dom_node *n, const struct nscss_names_list *l)
+{
+	void *nd = NULL;
+
+	if (l == NULL)
+		return false;
+	get_libcss_node_data(NULL, n, &nd);
+	for (; nd != NULL && l != NULL; l = l->next)
+		if (css_node_data_asked_names(nd, l->names))
+			return true;
+	return false;
+}
+
+#ifdef NS_STALL
+/** Diagnostic: what made elements be styled again, if they are many */
+static void nscss_why(dom_node *n, const char *why, unsigned int b)
+{
+	dom_nodelist *l = NULL;
+	dom_string *nm = NULL, *cl = NULL;
+	uint32_t len = 0;
+
+	dom_string_create((const uint8_t *) "*", 1, &nm);
+	dom_element_get_elements_by_tag_name((dom_element *) n, nm, &l);
+	dom_string_unref(nm);
+	nm = NULL;
+	if (l != NULL) {
+		dom_nodelist_get_length(l, &len);
+		dom_nodelist_unref(l);
+	}
+	if (len < 30)
+		return;
+	dom_node_get_node_name(n, &nm);
+	dom_element_get_attribute(n, corestring_dom_class, &cl);
+	fprintf(stderr, "RESTYLE %s %u in %s .%.60s bits %x\n", why, len,
+			dom_string_data(nm), cl ? dom_string_data(cl) : "", b);
+}
+#else
+#define nscss_why(n, why, b) do { } while (0)
+#endif
+
+/** the next element sibling of n, or its first element child; a reference */
+static dom_node *nscss_next_element(dom_node *n, bool child)
+{
+	dom_node *x = NULL, *next;
+	dom_node_type type;
+
+	if (child)
+		dom_node_get_first_child(n, &x);
+	else
+		dom_node_get_next_sibling(n, &x);
+	while (x != NULL && (dom_node_get_node_type(x, &type) != DOM_NO_ERR ||
+			     type != DOM_ELEMENT_NODE)) {
+		next = NULL;
+		dom_node_get_next_sibling(x, &next);
+		dom_node_unref(x);
+		x = next;
+	}
+	return x;
+}
+
+/**
+ * Forget the styles that changes inside parent can have affected.
+ *
+ * \param parent  has the bits CHILDREN, SUB and SUB_INLINE to go by
+ * \param cq      the size of some container changed
+ * \param names   classes that elements around it gained or lost
+ * \param up      nscss_reach_of() the innermost element around it that there
+ *                is another answer about, or 0
+ * \param up_end  the same for answers about what comes after it
+ */
+static void nscss_restyle_children(dom_node *parent, bool cq, uint8_t up,
+		uint8_t up_end,
+		const struct nscss_names_list *names,
+		unsigned int depth)
+{
+	bool prior = false;	/* a sibling so far differs, or went */
+	bool before = false;	/* ... or came: other counts from here on */
+	unsigned int after = 0;	/* places where nodes after them came, went */
+	dom_node *n = NULL, *next;
+
+	*dom_node_style_bits(parent) &= ~DOM_STYLE_DIRTY;
+	dom_node_get_first_child(parent, &n);
+	while (n != NULL) {
+		if (*dom_node_style_bits(n) & DOM_STYLE_NEW_NEXT)
+			after++;
+		next = NULL;
+		dom_node_get_next_sibling(n, &next);
+		dom_node_unref(n);
+		n = next;
+	}
+
+	dom_node_get_first_child(parent, &n);
+	while (n != NULL) {
+		uint32_t b = *dom_node_style_bits(n);
+		dom_node_type type = DOM_NODE_TYPE_COUNT;
+		/* another answer about it, for selectors asking that */
+		bool again = (b & DOM_STYLE_AGAIN) ||
+				((b & DOM_STYLE_CLASS) && nscss_class_attr) ||
+				((b & DOM_STYLE_DEP_EMPTY) &&
+				 (b & DOM_STYLE_CHILDREN));
+
+		if (b & DOM_STYLE_NEW_PREV)
+			prior = before = true;
+		dom_node_get_node_type(n, &type);
+		if (type != DOM_ELEMENT_NODE) {
+			*dom_node_style_bits(n) &= ~DOM_STYLE_DIRTY;
+		} else {
+			bool end = (b & DOM_STYLE_DEP_COUNT_END) && after > 0;
+			bool self = again ||
+				((b & DOM_STYLE_DEP_PREV) && prior) ||
+				((b & DOM_STYLE_DEP_COUNT) && before);
+
+			uint8_t below = self && (b & DOM_STYLE_DEP_BELOW) ?
+					nscss_reach_of(depth + 2) : up;
+			uint8_t below_end = end && (b & DOM_STYLE_DEP_BELOW) ?
+					nscss_reach_of(depth + 2) : up_end;
+			struct nscss_names_list own = { NULL, names };
+			const struct nscss_names_list *in = names;
+			struct css_names *mine = (b & DOM_STYLE_CLASS) ?
+					nscss_take_names(n) : NULL;
+
+			if (mine != NULL) {
+				own.names = mine;
+				in = &own;
+			}
+
+			if ((b & DOM_STYLE_CHANGED) || depth > 1000) {
+#ifdef NS_STALL
+				nscss_stat[8]++;
+#endif
+				/* the styles inside may depend on it */
+				nscss_why(n, "changed", b);
+				nscss_webos_clear_node_data(n);
+			} else {
+				if (self || end || (b & (DOM_STYLE_INLINE |
+						  DOM_STYLE_CLASS)) ||
+				    nscss_asked_names(n, names) ||
+				    (cq && (b & DOM_STYLE_DEP_CQ)) ||
+				    nscss_reached(n, up, up_end)) {
+#ifdef NS_STALL
+					nscss_stat[again ? 3 : self ? 4 :
+						(b & DOM_STYLE_INLINE) ? 5 :
+						(cq && (b & DOM_STYLE_DEP_CQ)) ?
+						6 : 7]++;
+#endif
+					nscss_clear_node(n);
+				}
+				if (cq || below != 0 || below_end != 0 || in != NULL ||
+				    (b & DOM_STYLE_DIRTY))
+					nscss_restyle_children(n, cq, below,
+							below_end, in,
+							depth + 1);
+			}
+			free(mine);
+		}
+		if (again || (b & (DOM_STYLE_CHANGED | DOM_STYLE_CLASS)))
+			prior = true;
+		if (b & DOM_STYLE_NEW_NEXT)
+			after--;
+		next = NULL;
+		dom_node_get_next_sibling(n, &next);
+		dom_node_unref(n);
+		n = next;
+	}
+}
+
+/** ask the :has() again that something changed inside of (or after), and
+ * mark the elements that have another answer; false if not all are known */
+static bool nscss_has_recheck(nscss_select_ctx *ctx)
+{
+	html_content *html = ctx->html;
+	struct nscss_has *t = html->webos_has;
+	unsigned int i;
+
+	if (t == NULL)
+		return true;
+	if (t->full)
+		return false;
+	css_has_cache_clear();
+	for (i = 0; i < NSCSS_HAS_SLOTS; i++) {
+		dom_node *n = t->a[i].node;
+		uint32_t b;
+		bool match = false;
+
+		if (n == NULL)
+			continue;
+		b = *dom_node_style_bits(n);
+		if ((b & (DOM_STYLE_SUB | DOM_STYLE_CHILDREN |
+			  DOM_STYLE_DEP_HAS_NEXT)) == 0)
+			continue;
+		nscss_scope_begin(ctx, n);
+		if (css_select_has_again(ctx->ctx, n, t->a[i].list,
+				&html->unit_len_ctx, &html->media,
+				&selection_handler, ctx, &match) != CSS_OK)
+			return false;
+		if (match != t->a[i].match) {
+			t->a[i].match = match;
+			dom_node_style_mark(n, DOM_STYLE_AGAIN);
+			nscss_why(n, "has", match);
+		}
+	}
+	return true;
+}
+
+/** forget the styles of what the rules of new sheets match */
+static void nscss_restyle_sheets(nscss_select_ctx *ctx, dom_node *root,
+		css_stylesheet *const *sheets, unsigned int n_sheets)
+{
+	html_content *html = ctx->html;
+	dom_node *n = dom_node_ref(root), *x;
+
+	while (n != NULL) {
+		void *nd = NULL;
+		bool match = false;
+		unsigned int i;
+
+		get_libcss_node_data(ctx, n, &nd);
+		if (nd != NULL) {
+			WEBOS_BUSY();
+			html_cq_begin(html, n);
+			nscss_scope_begin(ctx, n);
+			nscss_selecting = n;
+			for (i = 0; i < n_sheets && !match; i++) {
+				bool cq = false;
+				if (css_select_sheet_matches(ctx->ctx,
+						sheets[i], n,
+						&html->unit_len_ctx,
+						&html->media,
+						&selection_handler, ctx,
+						&match, &cq) != CSS_OK)
+					match = true;
+				if (cq)
+					*dom_node_style_bits(n) |=
+							DOM_STYLE_DEP_CQ;
+			}
+			html_cq_end();
+			nscss_note_reach(nd);
+			if (match)
+				nscss_clear_node(n);
+#ifdef NS_STALL
+			nscss_stat[9] += match;
+#endif
+		}
+		x = nscss_next_element(n, true);
+		while (x == NULL && n != root) {
+			dom_node *up = NULL;
+			x = nscss_next_element(n, false);
+			if (x != NULL)
+				break;
+			dom_node_get_parent_node(n, &up);
+			dom_node_unref(n);
+			n = up;
+			if (n == NULL)
+				return;
+		}
+		dom_node_unref(n);
+		n = x;
+	}
+}
+
+/* exported function documented in css/select.h */
+void nscss_webos_restyle_changed(struct html_content *html,
+		struct dom_node *root, bool cq,
+		css_stylesheet *const *sheets, unsigned int n_sheets)
+{
+	nscss_select_ctx ctx;
+	uint32_t b;
+
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.ctx = html->select_ctx;
+	ctx.quirks = (html->quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL);
+	ctx.base_url = html->base_url;
+	ctx.universal = html->universal;
+	ctx.html = html;
+
+	if (!nscss_has_recheck(&ctx)) {
+		nscss_why(root, "too many :has", 0);
+		nscss_webos_has_forget(html);
+		nscss_webos_clear_node_data(root);
+		return;
+	}
+	b = *dom_node_style_bits(root);
+	if ((b & (DOM_STYLE_CHANGED | DOM_STYLE_INLINE | DOM_STYLE_AGAIN)) ||
+	    ((b & DOM_STYLE_DEP_EMPTY) && (b & DOM_STYLE_CHILDREN))) {
+		nscss_why(root, "root", b);
+		nscss_webos_clear_node_data(root);
+	} else if (cq || (b & DOM_STYLE_DIRTY)) {
+		struct css_names *mine = (b & DOM_STYLE_CLASS) ?
+				nscss_take_names(root) : NULL;
+		struct nscss_names_list own = { mine, NULL };
+
+		if (b & DOM_STYLE_CLASS)
+			nscss_clear_node(root);
+		nscss_restyle_children(root, cq, (b & DOM_STYLE_CLASS) &&
+				nscss_class_attr ? nscss_reach_of(1) : 0, 0, mine != NULL ? &own : NULL,
+				0);
+		free(mine);
+	}
+	if (n_sheets > 0) {
+		nscss_has_for = html;
+		nscss_restyle_sheets(&ctx, root, sheets, n_sheets);
+		nscss_selecting = NULL;
+		nscss_has_for = NULL;
 	}
 }
 #endif

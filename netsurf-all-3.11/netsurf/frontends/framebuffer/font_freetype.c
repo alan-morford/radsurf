@@ -45,7 +45,9 @@
 /* glyph cache minimum size */
 #define CACHE_MIN_SIZE (100 * 1024)
 
-#define BOLD_WEIGHT 700
+/* with a normal and a bold face, 600 is bold (CSS font matching: heavier
+ * faces first from 501 on) */
+#define BOLD_WEIGHT 501
 
 static FT_Library library; 
 static FTC_Manager ft_cmanager;
@@ -410,7 +412,14 @@ static fb_faceid_t *fb_webfont_find(const plot_font_style_t *fstyle)
 			if (strlen(w->family) != l || strncasecmp(w->family, n, l) != 0)
 				continue;
 			score = abs(w->weight - fstyle->weight) +
-				(w->italic != italic ? 1000 : 0);
+				(w->italic != italic ? 2000 : 0);
+			/* above 500 heavier ones come first, below 400
+			 * lighter ones (CSS font matching) */
+			if ((fstyle->weight > 500 &&
+			     w->weight < fstyle->weight) ||
+			    (fstyle->weight < 400 &&
+			     w->weight > fstyle->weight))
+				score += 1000;
 			if (score < bscore) {
 				bscore = score;
 				best = w;

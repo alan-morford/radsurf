@@ -2255,10 +2255,16 @@ layout_block_find_dimensions(const css_unit_ctx *unit_len_ctx,
 	}
 
 	if (width == AUTO && style != NULL && box->object == NULL &&
-			css_computed_width_fit_content(style) &&
+			(css_computed_width_fit_content(style) ||
+			 (box->type == BOX_BLOCK && box->gadget != NULL &&
+			  (box->gadget->type == GADGET_BUTTON ||
+			   box->gadget->type == GADGET_SUBMIT ||
+			   box->gadget->type == GADGET_RESET ||
+			   box->gadget->type == GADGET_SELECT))) &&
 			box->max_width != UNKNOWN_MAX_WIDTH) {
-		/* width: fit-content (max-content): shrink-to-fit, as a
-		 * float (CSS 2.1 10.3.5); auto margins then centre it */
+		/* width: fit-content (max-content), or a button's or
+		 * select's auto: shrink-to-fit, as a float (CSS 2.1
+		 * 10.3.5); auto margins then centre it */
 		int fixed = 0;
 		float frac = 0;
 		int avail = available_width - lm - rm;
@@ -2318,6 +2324,8 @@ static void layout_block_add_scrollbar(struct box *box, int which)
 	assert(box->type == BOX_BLOCK && (which == RIGHT || which == BOTTOM));
 
 	if (box->style == NULL)
+		return;
+	if (!box_shows_scrollbars(box))
 		return;
 
 	overflow_x = css_computed_overflow_x(box->style);
@@ -4023,6 +4031,7 @@ layout_line(struct box *first,
 	unsigned int i;
 	const struct gui_layout_table *font_func = content->font_func;
 	plot_font_style_t fstyle;
+	bool beside = false;
 
 	NSLOG(layout, DEBUG,
 	      "first %p, first->text '%.*s', width %i, y %i, cx %i, cy %i",
@@ -4448,8 +4457,20 @@ layout_line(struct box *first,
 				fcy = (fcy > cont->cached_place_below_level) ?
 						fcy :
 						cont->cached_place_below_level;
+				/* below other floats, with nothing on the line
+				 * before it: it need not be below the line */
+				bool first_on_line = x == 0 &&
+					inline_count == inline_opens &&
+					d->style != NULL &&
+					((left != 0 && css_computed_clear(
+						d->style) != CSS_CLEAR_RIGHT) ||
+					 (right != 0 && css_computed_clear(
+						d->style) != CSS_CLEAR_LEFT)) &&
+					css_computed_clear(d->style) !=
+						CSS_CLEAR_NONE;
 				fy = (fy > fcy) ? fy : fcy;
-				fy = (fy == cy) ? fy + height : fy;
+				if (fy == cy && !first_on_line)
+					fy += height;
 
 				place_float_below(b, *width, cx, fy, cont);
 				fy = b->y;
@@ -4480,8 +4501,27 @@ layout_line(struct box *first,
 					left = b;
 				else
 					right = b;
+				beside = first_on_line;
 			}
 			add_float_to_container(cont, b);
+			if (beside) {
+				/* what the line has room for between them */
+				beside = false;
+				x0 = cx;
+				x1 = cx + *width;
+				find_sides(cont->float_children, cy,
+						cy + height, &x0, &x1,
+						&left, &right);
+				x0 -= cx;
+				x1 -= cx;
+				if (indent)
+					x0 += layout_text_indent(
+						&content->unit_len_ctx,
+						first->parent->parent->style,
+						*width);
+				if (x1 < x0)
+					x1 = x0;
+			}
 
 			split_box = 0;
 		}
@@ -4492,7 +4532,6 @@ layout_line(struct box *first,
 		size_t split = 0;
 		int w;
 		bool over;
-		bool exact = false; /* text exactly filling the line fits */
 		bool no_wrap = css_computed_white_space(
 				split_box->style) == CSS_WHITE_SPACE_NOWRAP ||
 				css_computed_white_space(
@@ -4514,8 +4553,7 @@ layout_line(struct box *first,
 			font_plot_style_from_css(&content->unit_len_ctx,
 					split_box->style, &fstyle);
 			/** \todo handle errors */
-			exact = brk != TEXT_BREAK_NONE;
-			if (exact)
+			if (brk != TEXT_BREAK_NONE)
 				layout_text_find_break(font_func, &fstyle,
 						split_box, brk,
 						x1 - x0 - x - space_before,
@@ -4536,8 +4574,8 @@ layout_line(struct box *first,
 		if (split == 0)
 			w = split_box->width;
 
-		over = split == 0 || x1 - x0 < x + space_before + w ||
-			(!exact && x1 - x0 == x + space_before + w);
+		/* (exactly filling the line fits) */
+		over = split == 0 || x1 - x0 < x + space_before + w;
 
 
 		NSLOG(layout, DEBUG,
@@ -7099,6 +7137,125 @@ static void layout_lift_fixed(struct box *box)
 }
 
 
+/** is box the containing block of the absolute boxes in it? */
+static bool layout_places_absolute(struct box *box)
+{
+	return box->style != NULL &&
+		(css_computed_position(box->style) != CSS_POSITION_STATIC ||
+		 layout_box_transformed(box));
+}
+
+/* the right and bottom of what can be scrolled to inside box (relative
+ * to it): its descendant box, but position: fixed boxes do not count, as
+ * they belong to the viewport (an off-screen fixed drawer or tab must not
+ * widen the page).  \a escape: absolute boxes are placed by a box further
+ * out (there was no positioned one yet), and do not count either */
+static void layout_scroll_extent_box(const css_unit_ctx *unit_len_ctx,
+		struct box *box, int *x1, int *y1, bool escape, int depth)
+{
+	struct box *child;
+	int bx0, by0, bx1, by1;
+
+	layout_get_box_bbox(unit_len_ctx, box, &bx0, &by0, &bx1, &by1);
+	*x1 = bx1;
+	*y1 = by1;
+	if (box->type == BOX_INLINE || box->type == BOX_TEXT ||
+	    box->type == BOX_INLINE_END || (box->flags & REPLACE_DIM) ||
+	    depth > 200) {
+		if (box->descendant_x1 > *x1) *x1 = box->descendant_x1;
+		if (box->descendant_y1 > *y1) *y1 = box->descendant_y1;
+		return;
+	}
+	if (box->list_marker != NULL) {
+		child = box->list_marker;
+		if (child->x - 0 + child->descendant_x1 > *x1)
+			*x1 = child->x + child->descendant_x1;
+		if (child->y + child->descendant_y1 > *y1)
+			*y1 = child->y + child->descendant_y1;
+	}
+	for (child = box->children; child != NULL; child = child->next) {
+		int cx1, cy1;
+		if (child->type == BOX_FLOAT_LEFT ||
+		    child->type == BOX_FLOAT_RIGHT)
+			continue;
+		if (child->style != NULL && css_computed_position(child->style)
+				== CSS_POSITION_FIXED)
+			continue;
+		if (escape && child->style != NULL &&
+		    css_computed_position(child->style) ==
+				CSS_POSITION_ABSOLUTE)
+			continue;
+		if (box->style && css_computed_overflow_x(box->style) ==
+				CSS_OVERFLOW_HIDDEN &&
+		    css_computed_overflow_y(box->style) ==
+				CSS_OVERFLOW_HIDDEN)
+			break;
+		if (child->style != NULL &&
+		    (css_computed_overflow_x(child->style) !=
+				CSS_OVERFLOW_VISIBLE ||
+		     css_computed_overflow_y(child->style) !=
+				CSS_OVERFLOW_VISIBLE)) {
+			/* clips its content: as layout_update_descendant_bbox */
+			cx1 = child->descendant_x1;
+			cy1 = child->descendant_y1;
+			layout_get_box_bbox(unit_len_ctx, child,
+					&bx0, &by0, &bx1, &by1);
+			if (css_computed_overflow_x(child->style) !=
+					CSS_OVERFLOW_VISIBLE)
+				cx1 = bx1;
+			if (css_computed_overflow_y(child->style) !=
+					CSS_OVERFLOW_VISIBLE)
+				cy1 = by1;
+		} else {
+			layout_scroll_extent_box(unit_len_ctx, child,
+					&cx1, &cy1, escape &&
+					!layout_places_absolute(child),
+					depth + 1);
+		}
+		if (child->x + cx1 > *x1) *x1 = child->x + cx1;
+		if (child->y + cy1 > *y1) *y1 = child->y + cy1;
+	}
+	for (child = box->float_children; child != NULL;
+			child = child->next_float) {
+		int cx1, cy1;
+		layout_scroll_extent_box(unit_len_ctx, child, &cx1, &cy1,
+				escape && !layout_places_absolute(child),
+				depth + 1);
+		if (child->x + cx1 > *x1) *x1 = child->x + cx1;
+		if (child->y + cy1 > *y1) *y1 = child->y + cy1;
+	}
+}
+
+/**
+ * A scroller that is not positioned: does it have more to show than absolute
+ * boxes which are not its own to place?
+ */
+static void layout_scroller_flags(const css_unit_ctx *unit_len_ctx,
+		struct box *box)
+{
+	int x1, y1;
+	uint8_t ox, oy;
+	bool h, v;
+
+	box->flags &= ~(NO_HSCROLL | NO_VSCROLL);
+	if (box->style == NULL || box->children == NULL)
+		return;
+	ox = css_computed_overflow_x(box->style);
+	oy = css_computed_overflow_y(box->style);
+	h = ox == CSS_OVERFLOW_AUTO && box_hscrollbar_present(box);
+	v = oy == CSS_OVERFLOW_AUTO && box_vscrollbar_present(box);
+	if ((!h && !v) || layout_places_absolute(box))
+		return;
+	layout_scroll_extent_box(unit_len_ctx, box, &x1, &y1, true, 0);
+	if (h && x1 <= box->padding[LEFT] + box->width + box->padding[RIGHT] +
+			box->border[RIGHT].width)
+		box->flags |= NO_HSCROLL;
+	if (v && y1 <= box->padding[TOP] + box->height + box->padding[BOTTOM] +
+			box->border[BOTTOM].width)
+		box->flags |= NO_VSCROLL;
+}
+
+
 /**
  * Recursively calculate the descendant_[xy][01] values for a laid-out box tree
  * and inform iframe browser windows of their size and position.
@@ -7295,87 +7452,15 @@ static void layout_calculate_descendant_bboxes(
 
 		layout_update_descendant_bbox(unit_len_ctx, box, child, 0, 0);
 	}
+	layout_scroller_flags(unit_len_ctx, box);
 }
 
-
-/* the right and bottom of what can be scrolled to inside box (relative
- * to it): its descendant box, but position: fixed boxes do not count, as
- * they belong to the viewport (an off-screen fixed drawer or tab must not
- * widen the page) */
-static void layout_scroll_extent_box(const css_unit_ctx *unit_len_ctx,
-		struct box *box, int *x1, int *y1, int depth)
-{
-	struct box *child;
-	int bx0, by0, bx1, by1;
-
-	layout_get_box_bbox(unit_len_ctx, box, &bx0, &by0, &bx1, &by1);
-	*x1 = bx1;
-	*y1 = by1;
-	if (box->type == BOX_INLINE || box->type == BOX_TEXT ||
-	    box->type == BOX_INLINE_END || (box->flags & REPLACE_DIM) ||
-	    depth > 200) {
-		if (box->descendant_x1 > *x1) *x1 = box->descendant_x1;
-		if (box->descendant_y1 > *y1) *y1 = box->descendant_y1;
-		return;
-	}
-	if (box->list_marker != NULL) {
-		child = box->list_marker;
-		if (child->x - 0 + child->descendant_x1 > *x1)
-			*x1 = child->x + child->descendant_x1;
-		if (child->y + child->descendant_y1 > *y1)
-			*y1 = child->y + child->descendant_y1;
-	}
-	for (child = box->children; child != NULL; child = child->next) {
-		int cx1, cy1;
-		if (child->type == BOX_FLOAT_LEFT ||
-		    child->type == BOX_FLOAT_RIGHT)
-			continue;
-		if (child->style != NULL && css_computed_position(child->style)
-				== CSS_POSITION_FIXED)
-			continue;
-		if (box->style && css_computed_overflow_x(box->style) ==
-				CSS_OVERFLOW_HIDDEN &&
-		    css_computed_overflow_y(box->style) ==
-				CSS_OVERFLOW_HIDDEN)
-			break;
-		if (child->style != NULL &&
-		    (css_computed_overflow_x(child->style) !=
-				CSS_OVERFLOW_VISIBLE ||
-		     css_computed_overflow_y(child->style) !=
-				CSS_OVERFLOW_VISIBLE)) {
-			/* clips its content: as layout_update_descendant_bbox */
-			cx1 = child->descendant_x1;
-			cy1 = child->descendant_y1;
-			layout_get_box_bbox(unit_len_ctx, child,
-					&bx0, &by0, &bx1, &by1);
-			if (css_computed_overflow_x(child->style) !=
-					CSS_OVERFLOW_VISIBLE)
-				cx1 = bx1;
-			if (css_computed_overflow_y(child->style) !=
-					CSS_OVERFLOW_VISIBLE)
-				cy1 = by1;
-		} else {
-			layout_scroll_extent_box(unit_len_ctx, child,
-					&cx1, &cy1, depth + 1);
-		}
-		if (child->x + cx1 > *x1) *x1 = child->x + cx1;
-		if (child->y + cy1 > *y1) *y1 = child->y + cy1;
-	}
-	for (child = box->float_children; child != NULL;
-			child = child->next_float) {
-		int cx1, cy1;
-		layout_scroll_extent_box(unit_len_ctx, child, &cx1, &cy1,
-				depth + 1);
-		if (child->x + cx1 > *x1) *x1 = child->x + cx1;
-		if (child->y + cy1 > *y1) *y1 = child->y + cy1;
-	}
-}
 
 /* exported function documented in html/layout.h */
 void layout_scroll_extent(const css_unit_ctx *unit_len_ctx,
 		struct box *box, int *x1, int *y1)
 {
-	layout_scroll_extent_box(unit_len_ctx, box, x1, y1, 0);
+	layout_scroll_extent_box(unit_len_ctx, box, x1, y1, false, 0);
 }
 
 /* exported function documented in html/layout.h */
