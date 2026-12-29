@@ -1386,6 +1386,8 @@ static bool layout_flex__place_line_items_main(
 						return false;
 				}
 				b->height = h;
+				if (b->gadget != NULL)
+					layout_text_control_fit(b, ctx->content);
 			}
 		}
 

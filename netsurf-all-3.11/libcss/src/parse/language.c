@@ -3321,7 +3321,8 @@ static bool state_pseudo_class(lwc_string *name)
 		"optional", "read-only", "read-write", "valid", "invalid",
 		"user-valid", "user-invalid", "in-range", "out-of-range",
 		"indeterminate", "default", "autofill", "-webkit-autofill",
-		"fullscreen", "-webkit-full-screen", "any-link" };
+		"fullscreen", "-webkit-full-screen", "any-link",
+		"focus-within", "focus-visible" };
 	size_t i, l = lwc_string_length(name);
 
 	for (i = 0; i < N_ELEMENTS(names); i++)

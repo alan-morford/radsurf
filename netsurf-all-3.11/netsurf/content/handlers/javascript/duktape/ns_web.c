@@ -5162,6 +5162,7 @@ static duk_ret_t nsweb_computed(duk_context *ctx)
 		goto out;
 	/* the shared per-task cache; a context made just for this call
 	 * (temps) is gone after it, so then select without it */
+	nscss_focus_check(c);
 	if (!ovr && temps == NULL) {
 		css_select_results *cr = nscc_select(c, sctx, n);
 		if (cr != NULL) {
@@ -5920,6 +5921,15 @@ static duk_ret_t nsweb_popup(duk_context *ctx)
 			duk_push_int(ctx, 0);
 			return 1;
 		}
+		/* opening one uses the tap up */
+		if (c->webos_popup_ms != 0 &&
+		    c->webos_tap_ms <= c->webos_popup_ms &&
+		    c->webos_key_ms <= c->webos_popup_ms) {
+			fprintf(stderr, "window refused: one per tap\n");
+			duk_push_int(ctx, 0);
+			return 1;
+		}
+		c->webos_popup_ms = now;
 		for (p = nsweb_popups; p != NULL; p = p->next)
 			n++;
 		if (n >= NSWEB_POPUP_MAX ||

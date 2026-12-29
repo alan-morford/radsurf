@@ -1,0 +1,19 @@
+<!DOCTYPE html><meta charset=utf-8><title>focus-edge</title><style>
+.o:focus-within{color:rgb(1,1,1)}#dlg{}h1:has(+div :focus){color:rgb(2,2,2)}.n:not(:focus-within){color:rgb(3,3,3)}
+input:focus:not(:focus-visible){color:rgb(4,4,4)}button:focus:not(:focus-visible){color:rgb(4,4,4)}.o:is(:focus-within,.zz) p{color:rgb(5,5,5)}</style>
+<div class=o id=o><p id=p>p</p><div id=dlg><input id=i></div></div><h1 id=h>h</h1><div><input id=j></div><div class=n id=n>n<input id=k></div><div id=host></div><button id=b>b</button>
+<script>
+var $=function(i){return document.getElementById(i)},c=function(e){return getComputedStyle(typeof e==='string'?$(e):e).color.replace(/[^\d,]/g,'')},R=[],W=function(){return new Promise(function(r){setTimeout(r,120)})};
+var sh=$('host').attachShadow({mode:'open'});sh.innerHTML='<style>:host(:focus-within){color:rgb(6,6,6)}input:focus{color:rgb(7,7,7)}</style><input>';var si=sh.querySelector('input');
+(async function(){
+ var l=function(n,v){R.push(n+'='+v)};
+ l('start',c('o')+' '+c('h')+' '+c('n'));
+ $('i').focus();l('sync',c('o')+' '+c('p'));await W();l('later',c('o')+' '+c('p')+' '+c('i'));
+ $('dlg').remove();await W();l('removed',c('o')+' '+c('p')+' '+document.activeElement.tagName);
+ $('o').appendChild(document.createElement('div')).innerHTML='<input id=i2>';$('i2').focus();await W();l('new',c('o'));
+ $('j').focus();await W();l('has',c('h')+' '+c('o'));
+ $('k').focus();await W();l('not',c('n')+' '+c('h'));
+ si.focus();await W();l('shadow',c('host')+' '+c(si)+' '+c('n'));
+ $('b').focus();await W();l('button',c('b')+' '+c('host'));$('b').blur();await W();l('end',c('b'));
+ console.log('FE '+R.join(' | '));
+})();</script>

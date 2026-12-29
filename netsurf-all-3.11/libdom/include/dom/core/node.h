@@ -606,6 +606,8 @@ enum dom_style_bits {
 	DOM_STYLE_DEP_CQ	= 0x8000, /**< ... on a container's size */
 	DOM_STYLE_DEP_BELOW	= 0x20000, /**< some of it was asked for the
 					   * style of a node inside or after */
+	DOM_STYLE_DEP_FOCUS	= 0x40000, /**< depends on the focus being on
+					   * it or inside */
 	DOM_STYLE_WAS_SHIFT	= 20,	  /**< the top 12 bits are free for
 					   * the client */
 };

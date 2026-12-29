@@ -1,0 +1,24 @@
+<!DOCTYPE html><meta charset=utf-8><title>focus-style</title>
+<style>body{margin:8px;font:16px sans-serif}input,button{height:36px;font-size:16px;border:2px solid #999;box-sizing:border-box}
+#a:focus{border-color:#06f;outline:3px solid #9cf}.p{position:relative;height:44px;margin:6px 0}.p input{padding-top:12px;width:260px}
+.p span{position:absolute;left:8px;top:10px;color:#777}.p input:focus+span,.p input:not(:placeholder-shown)+span{top:2px;font-size:11px;color:#06f}
+.w{border:3px solid #ccc;padding:6px;width:280px}.w:focus-within{border-color:#0a0;background:#efe}.w:focus-within b{color:rgb(0,128,0)}
+button:focus{background:#fd8}button:focus-visible{outline:3px solid red}.menu{display:none}.box:focus-within .menu{display:block}
+.s{width:300px;margin:4px;padding:.375rem .75rem;border:1px solid #ccc;border-radius:4px}
+.s1{height:38px}.s2{height:38px;line-height:38px}.s3{height:38px;font-size:13px}.s4{height:38px;padding:0 4px;line-height:1.5}.s5{display:block;height:38px;line-height:1}</style>
+<input id=a value=one> <button id=b>button</button>
+<div class=p><input id=c placeholder=" "><span>Sliding label</span></div>
+<div class=w><b id=wb>inside</b> <input id=d size=10></div>
+<div class=box tabindex=0 id=e>menu<div class=menu id=m>shown</div></div>
+<input class="s s1" placeholder="s1 Enter keywords"><input class="s s2" placeholder="s2 Enter keywords"><br><input class="s s3" placeholder="s3 Enter keywords"><input class="s s4" type=search placeholder="s4 Enter keywords"><input class="s s5" placeholder="s5 Enter keywords">
+<script>
+var $=function(i){return document.getElementById(i)},cs=function(i,p){return getComputedStyle($(i))[p]},R=[];
+function step(f,n,g){return function(){f();return new Promise(function(r){setTimeout(function(){R.push(n+'='+g());r()},150)})}}
+[step(function(){$('a').focus()},'a',function(){return cs('a','borderTopColor')}),
+ step(function(){$('b').focus()},'a off, b',function(){return cs('a','borderTopColor')+cs('b','backgroundColor')+cs('b','outlineStyle')}),
+ step(function(){$('c').focus()},'label',function(){return getComputedStyle(document.querySelector('.p span')).fontSize}),
+ step(function(){$('d').focus()},'within',function(){return cs('wb','color')+getComputedStyle(document.querySelector('.p span')).fontSize}),
+ step(function(){$('e').focus()},'menu',function(){return cs('m','display')+cs('wb','color')}),
+ step(function(){$('e').blur()},'none',function(){return cs('m','display')})
+].reduce(function(p,f){return p.then(f)},Promise.resolve()).then(function(){console.log('FS '+R.join(' | '))});
+</script>

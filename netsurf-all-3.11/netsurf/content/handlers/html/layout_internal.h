@@ -73,6 +73,13 @@ bool layout_block_context(
 		int viewport_height,
 		html_content *content);
 
+/**
+ * Make the text widget of a text control as large as its box, for whoever
+ * gives the box another height after it was laid out.  Does nothing for any
+ * other box.
+ */
+void layout_text_control_fit(struct box *block, html_content *content);
+
 /** Number of the document layout under way, for layout_measured_height */
 extern unsigned int layout_serial;
 

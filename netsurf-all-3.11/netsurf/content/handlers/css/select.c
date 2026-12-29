@@ -2266,6 +2266,149 @@ void nscss_hover_set(const void *owner, dom_node *node)
 		dom_node_unref(was);
 }
 
+/* what has the focus in each document, and what that is inside of (kept, as it
+ * may be taken out of the document) */
+static struct nscss_focus_slot {
+	const void *owner;
+	dom_node **chain;	/* innermost first, with references */
+	unsigned int n;
+	bool visible;		/* show it (:focus-visible) */
+} nscss_focus_slots[NSCSS_HOVER_SLOTS];
+/* has a selector asked for :focus or :focus-visible? */
+static bool nscss_focus_asked;
+
+static bool nscss_focus_in(dom_node *const *chain, unsigned int n,
+		const dom_node *node)
+{
+	unsigned int i;
+
+	for (i = 0; i < n; i++)
+		if (chain[i] == node)
+			return true;
+	return false;
+}
+
+/** is the focus on n (or, with within, inside it)? */
+static bool nscss_focus_on(dom_node *n, bool within)
+{
+	unsigned int i;
+
+	for (i = 0; i < NSCSS_HOVER_SLOTS; i++) {
+		const struct nscss_focus_slot *s = &nscss_focus_slots[i];
+		if (nscss_focus_in(s->chain, within ? s->n : s->n > 0, n))
+			return true;
+	}
+	return false;
+}
+
+/** mark what asked about the focus in a, but not what is in b as well */
+static bool nscss_focus_mark(dom_node **a, unsigned int na,
+		dom_node **b, unsigned int nb)
+{
+	unsigned int i;
+	bool marked = false;
+
+	for (i = 0; i < na; i++) {
+		if (!(i == 0 && nscss_focus_asked) &&
+		    ((*dom_node_style_bits(a[i]) & DOM_STYLE_DEP_FOCUS) == 0 ||
+		     nscss_focus_in(b, nb, a[i])))
+			continue;
+		dom_node_style_mark(a[i], DOM_STYLE_AGAIN);
+		marked = true;
+	}
+	return marked;
+}
+
+/* exported interface documented in css/select.h */
+bool nscss_focus_set(const void *owner, dom_node *node, bool visible)
+{
+	struct nscss_focus_slot *slot = NULL;
+	dom_node **was, **now = NULL;
+	unsigned int i, nwas, n = 0, cap = 0;
+	bool marked;
+
+	for (i = 0; i < NSCSS_HOVER_SLOTS; i++) {
+		if (nscss_focus_slots[i].owner == owner) {
+			slot = &nscss_focus_slots[i];
+			break;
+		}
+		if (nscss_focus_slots[i].owner == NULL && slot == NULL)
+			slot = &nscss_focus_slots[i];
+	}
+	if (slot == NULL || (slot->n > 0 ? slot->chain[0] : NULL) == node)
+		return false;
+	css_has_cache_clear();
+	was = slot->chain;
+	nwas = slot->n;
+
+	if (node != NULL)
+		dom_node_ref(node);
+	while (node != NULL) {
+		dom_node *up = NULL;
+		dom_node_type t;
+
+		if (html_flat_parent(node, &up) != DOM_NO_ERR)
+			up = NULL;
+		if (dom_node_get_node_type(node, &t) == DOM_NO_ERR &&
+		    t == DOM_ELEMENT_NODE) {
+			if (n == cap) {
+				dom_node **more = realloc(now,
+						(cap + 32) * sizeof(*now));
+				if (more == NULL) {
+					dom_node_unref(node);
+					if (up != NULL)
+						dom_node_unref(up);
+					break;
+				}
+				now = more;
+				cap += 32;
+			}
+			now[n++] = node;	/* keeps the reference */
+		} else {
+			dom_node_unref(node);
+		}
+		node = up;
+	}
+	slot->owner = n > 0 ? owner : NULL;
+	slot->chain = now;
+	slot->n = n;
+	slot->visible = visible;
+	marked = nscss_focus_mark(was, nwas, now, n);
+	marked = nscss_focus_mark(now, n, was, nwas) || marked;
+	for (i = 0; i < nwas; i++)
+		dom_node_unref(was[i]);
+	free(was);
+	return marked;
+}
+
+/* exported interface documented in css/select.h */
+void nscss_focus_check(const void *owner)
+{
+	unsigned int i;
+
+	for (i = 0; i < NSCSS_HOVER_SLOTS; i++) {
+		struct nscss_focus_slot *s = &nscss_focus_slots[i];
+		dom_node *n, *up = NULL;
+		dom_node_type t = DOM_ELEMENT_NODE;
+
+		if (s->owner != owner || s->n == 0)
+			continue;
+		n = dom_node_ref(s->chain[0]);
+		while (n != NULL) {
+			up = NULL;
+			if (html_composed_parent(n, &up) != DOM_NO_ERR)
+				up = NULL;
+			if (up == NULL)
+				dom_node_get_node_type(n, &t);
+			dom_node_unref(n);
+			n = up;
+		}
+		if (t != DOM_DOCUMENT_NODE)
+			nscss_focus_set(owner, NULL, false);
+		return;
+	}
+}
+
 /* exported interface documented in css/select.h */
 bool nscss_hover_contains(const void *owner, dom_node *node)
 {
@@ -2330,10 +2473,8 @@ css_error node_is_active(void *pw, void *node, bool *match)
  */
 css_error node_is_focus(void *pw, void *node, bool *match)
 {
-	/** \todo Support focussed nodes */
-
-	*match = false;
-
+	(void) pw;
+	*match = nscss_focus_on(node, false);
 	return CSS_OK;
 }
 
@@ -2520,7 +2661,6 @@ bool nscss_form_state_used(void)
  */
 css_error node_has_state(void *pw, void *node, lwc_string *state, bool *match)
 {
-	nscss_dep_bits(pw, node, DOM_STYLE_DEP_STATE);
 	static const struct { const char *name; unsigned int bit; } names[] = {
 		{ "placeholder-shown", NSCSS_STATE_PLACEHOLDER },
 		{ "required", NSCSS_STATE_REQUIRED },
@@ -2533,6 +2673,23 @@ css_error node_has_state(void *pw, void *node, lwc_string *state, bool *match)
 	size_t l = lwc_string_length(state), i;
 
 	*match = false;
+	if (l >= 5 && strncasecmp(n, "focus", 5) == 0) {
+		if (l == 12) {		/* -within */
+			nscss_dep_bits(pw, node, DOM_STYLE_DEP_FOCUS);
+			*match = nscss_focus_on(node, true);
+			return CSS_OK;
+		}
+		nscss_dep_bits(pw, node, 0);
+		nscss_focus_asked = true;
+		*match = nscss_focus_on(node, false);
+		if (l == 13 && *match)	/* -visible */
+			for (i = 0; i < NSCSS_HOVER_SLOTS; i++)
+				if (nscss_focus_slots[i].n > 0 &&
+				    nscss_focus_slots[i].chain[0] == node)
+					*match = nscss_focus_slots[i].visible;
+		return CSS_OK;
+	}
+	nscss_dep_bits(pw, node, DOM_STYLE_DEP_STATE);
 	/* (default.css: what is on a page that asked for a dark canvas) */
 	if (l == 7 && memcmp(n, "ns-dark", 7) == 0) {
 		const nscss_select_ctx *sc = pw;

@@ -3903,7 +3903,12 @@ css_error match_detail(css_select_ctx *ctx, void *node,
 					node, match);
 			flags = CSS_NODE_FLAGS_NONE;
 		} else if (detail->qname.name == ctx->str.focus) {
-			error = state->handler->node_is_focus(state->pw,
+			/* (node_has_state so that the client knows that it
+			 * was a selector that asked) */
+			error = state->handler->node_has_state != NULL ?
+				state->handler->node_has_state(state->pw,
+					node, detail->qname.name, match) :
+				state->handler->node_is_focus(state->pw,
 					node, match);
 			flags = CSS_NODE_FLAGS_NONE;
 		} else if (detail->qname.name == ctx->str.target) {

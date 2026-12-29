@@ -5772,6 +5772,28 @@ static bool layout_box_is_button(const struct box *box)
 			 box->type == BOX_INLINE_BLOCK);
 }
 
+/* exported interface documented in layout_internal.h */
+void layout_text_control_fit(struct box *block, html_content *content)
+{
+	if (block->gadget &&
+			(block->gadget->type == GADGET_TEXTAREA ||
+			block->gadget->type == GADGET_PASSWORD ||
+			block->gadget->type == GADGET_TEXTBOX)) {
+		plot_font_style_t fstyle;
+		int ta_width = block->padding[LEFT] + block->width +
+				block->padding[RIGHT];
+		int ta_height = block->padding[TOP] + block->height +
+				block->padding[BOTTOM];
+		font_plot_style_from_css(&content->unit_len_ctx,
+				block->style, &fstyle);
+		fstyle.background = NS_TRANSPARENT;
+		textarea_set_layout(block->gadget->data.text.ta,
+				&fstyle, ta_width, ta_height,
+				block->padding[TOP], block->padding[RIGHT],
+				block->padding[BOTTOM], block->padding[LEFT]);
+	}
+}
+
 /* Documented in layout_intertnal.h */
 bool layout_block_context(
 		struct box *block,
@@ -6359,23 +6381,7 @@ bool layout_block_context(
 			box->y += dy;
 	}
 
-	if (block->gadget &&
-			(block->gadget->type == GADGET_TEXTAREA ||
-			block->gadget->type == GADGET_PASSWORD ||
-			block->gadget->type == GADGET_TEXTBOX)) {
-		plot_font_style_t fstyle;
-		int ta_width = block->padding[LEFT] + block->width +
-				block->padding[RIGHT];
-		int ta_height = block->padding[TOP] + block->height +
-				block->padding[BOTTOM];
-		font_plot_style_from_css(&content->unit_len_ctx,
-				block->style, &fstyle);
-		fstyle.background = NS_TRANSPARENT;
-		textarea_set_layout(block->gadget->data.text.ta,
-				&fstyle, ta_width, ta_height,
-				block->padding[TOP], block->padding[RIGHT],
-				block->padding[BOTTOM], block->padding[LEFT]);
-	}
+	layout_text_control_fit(block, content);
 
 	return true;
 }
@@ -7463,6 +7469,8 @@ layout_absolute(struct box *box,
 	if (layout_apply_minmax_height(&content->unit_len_ctx, box,
 			containing_block) && from_bottom)
 		box->y += height - box->height;
+	if (box->gadget != NULL)
+		layout_text_control_fit(box, content);
 	if (cb_padding) {
 		/* Block-level ancestor => reset container's height */
 		containing_block->height -= containing_block->padding[TOP] +

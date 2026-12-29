@@ -3283,9 +3283,32 @@ bool html_webos_user_active(html_content *c)
 	       (c->webos_key_ms != 0 && now - c->webos_key_ms < 1000);
 }
 
+/** is the focus on n to be shown (:focus-visible)?  Where one types, and what
+ * was not tapped: the keys moved it, or a script */
+static bool html_webos_focus_shows(html_content *c, dom_node *n)
+{
+	uint64_t now;
+	char *v;
+
+	if (n == NULL)
+		return false;
+	v = html_webos_text_value(c, n);
+	if (v != NULL) {
+		free(v);
+		return true;
+	}
+	if (nscss_form_state(n) & NSCSS_STATE_WRITABLE)
+		return true;
+	nsu_getmonotonic_ms(&now);
+	return c->webos_tap_ms == 0 || now - c->webos_tap_ms > 1000 ||
+			c->webos_key_ms > c->webos_tap_ms;
+}
+
 /* exported interface documented in html/private.h */
 void html_webos_set_focus_node(html_content *c, dom_node *n, bool now)
 {
+	if (nscss_focus_set(c, n, html_webos_focus_shows(c, n)))
+		html_webos_tree_changed(c);
 	if (n == c->webos_focus_node)
 		return;
 	if (!c->webos_focus_queued) {
@@ -3356,6 +3379,7 @@ void html_webos_focus_flush(html_content *c)
 void html_webos_focus_free(html_content *c)
 {
 	guit->misc->schedule(-1, html_webos_focus_cb, c);
+	nscss_focus_set(c, NULL, false);
 	if (c->webos_focus_node != NULL)
 		dom_node_unref(c->webos_focus_node);
 	if (c->webos_focus_from != NULL)

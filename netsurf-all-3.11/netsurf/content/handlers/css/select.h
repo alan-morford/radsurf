@@ -61,6 +61,17 @@ typedef struct nscss_select_ctx
  */
 void nscss_hover_set(const void *owner, struct dom_node *node);
 
+/**
+ * Set the element that has the focus in a document, for :focus,
+ * :focus-visible (if \a visible) and :focus-within; NULL: none.
+ *
+ * \return whether some style may be another one now
+ */
+bool nscss_focus_set(const void *owner, struct dom_node *node, bool visible);
+
+/** Forget \a owner's focused element if it was taken out of the document. */
+void nscss_focus_check(const void *owner);
+
 /** Whether \a node is in \a owner's :hover chain. */
 bool nscss_hover_contains(const void *owner, struct dom_node *node);
 

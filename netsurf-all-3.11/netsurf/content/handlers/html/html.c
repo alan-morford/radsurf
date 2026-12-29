@@ -1133,6 +1133,7 @@ static void html_webos_control_states(html_content *c)
 	struct form *f;
 	struct form_control *g;
 
+	nscss_focus_check(c);
 	for (f = c->forms; f != NULL; f = f->prev) {
 		for (g = f->controls; g != NULL; g = g->next) {
 			unsigned int st;

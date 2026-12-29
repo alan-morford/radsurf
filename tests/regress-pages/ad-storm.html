@@ -1,0 +1,19 @@
+<!DOCTYPE html><meta charset=utf-8><title>ad-storm</title>
+<!-- What pages full of bad ads do: pop-ups on any tap, pop-ups without one,
+     layers over everything, frames in frames that leave, sandboxed frames,
+     endless timers, history flooding, dialogs and downloads unasked. -->
+<style>body{margin:0;font:16px sans-serif}#play{width:600px;height:300px;background:#222;color:#fff}.l{position:fixed;left:0;top:0;width:100%;height:100%;z-index:2147483647}</style>
+<div id=play>play</div><p id=t>text</p><div id=fr></div><script>
+var o=0,b=0,L=function(s){console.log('AS '+s)},d=document;
+for(var i=0;i<20;i++){var w=window.open('about:blank#auto'+i,'_blank');w?o++:b++}L('unasked popups opened '+o+' refused '+b);
+var pops=0;d.addEventListener('click',function(){for(var i=0;i<5;i++){var w=window.open('about:blank','p'+Math.random());if(w){pops++;try{w.document.write('<p>ad');w.blur()}catch(e){}}}L('tap popups '+pops)},true);
+for(i=0;i<3;i++){var l=d.createElement('a');l.className='l';l.href='ad-storm.html?'+i;l.target='_blank';l.onclick=function(e){e.preventDefault();this.remove()};d.body.appendChild(l)}
+function nest(n){return n?'<p>'+n+'<iframe width=300 height=150 srcdoc="'+nest(n-1).replace(/&/g,'&amp;').replace(/"/g,'&quot;')+'"></iframe>':'<script>try{top.location.href}catch(e){}setInterval(function(){document.body.appendChild(document.createElement("p")).textContent=Date.now()},20)<\/script>'}
+var f=d.createElement('iframe');f.width=400;f.height=300;f.srcdoc=nest(5);fr.appendChild(f);
+var k=0,sw=setInterval(function(){var g=d.createElement('iframe');g.src=k%2?'blank-frame.html?'+k:'about:blank';g.width=200;g.height=60;fr.appendChild(g);if(fr.children.length>6)fr.children[1].remove();if(++k>120){clearInterval(sw);L('frames done')}},50);
+for(i=0;i<300;i++)history.pushState({i:i},'','#h'+i);L('history '+history.length);
+var a=d.createElement('a');a.href='data:text/plain,unasked';a.download='unasked.txt';d.body.appendChild(a);a.click();a.remove();
+setTimeout(function(){try{window.close()}catch(e){}L('still here')},3000);
+var n=0,iv=setInterval(function(){n++;t.textContent='tick '+n;t.style.transform='translateX('+n%50+'px)';if(n==400){clearInterval(iv);L('timers done')}},16);
+window.onbeforeunload=function(){return 'stay?'};
+</script>

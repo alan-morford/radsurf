@@ -225,6 +225,8 @@ typedef struct html_content {
 	/** when the user last tapped the page (monotonic ms): changes that
 	 * follow it are its answer and are shown at once, not throttled */
 	uint64_t webos_tap_ms;
+	/** when a script last opened a window: one for each tap or key */
+	uint64_t webos_popup_ms;
 	/** scripts of the page want to know of a finger that moves */
 	bool webos_touchy;
 	/** the focused element (document.activeElement; NULL: the body),

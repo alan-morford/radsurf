@@ -1855,8 +1855,12 @@ static void textarea_setup_text_offsets(struct textarea *ta)
 		text_y_offset_baseline +=
 				(ta->line_height * 3 + 2) / 4 + ta->pad_top;
 	} else {
-		/* Single line text area; text is vertically centered */
+		/* Single line text area; text is vertically centered
+		 * between the paddings */
 		int vis_height = ta->vis_height - 2 * ta->border_width;
+		int shift = (ta->pad_top - ta->pad_bottom) / 2;
+		text_y_offset += shift;
+		text_y_offset_baseline += shift;
 		text_y_offset += (vis_height - ta->line_height + 1) / 2;
 		text_y_offset_baseline +=
 				(2 * vis_height + ta->line_height + 2) / 4;

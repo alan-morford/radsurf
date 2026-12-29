@@ -1817,6 +1817,8 @@ bool layout_grid(struct box *grid, int available_width,
 			if (!ok)
 				break;
 		}
+		if (b->gadget != NULL)
+			layout_text_control_fit(b, content);
 		outer = b->height + lh__delta_outer_height(b);
 		if (b->margin[TOP] == AUTO && b->margin[BOTTOM] == AUTO)
 			off = (ah - outer) / 2;

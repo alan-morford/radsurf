@@ -893,25 +893,6 @@ static void sel_rewrite(struct css_flatten *f)
 	int n, i, count = 0;
 	bool ok = true;
 
-	/* :focus-within / :focus-visible (unknown to libcss, which drops
-	 * the whole rule) approximated by :focus */
-	if (f->slen > 13) {
-		size_t r, w = 0;
-		for (r = 0; r < f->slen; ) {
-			if (f->sel[r] == ':' && r + 13 <= f->slen &&
-			    (strncasecmp(f->sel + r, ":focus-within", 13) == 0 ||
-			     (r + 14 <= f->slen &&
-			      strncasecmp(f->sel + r, ":focus-visible", 14) == 0))) {
-				memcpy(f->sel + w, ":focus", 6);
-				w += 6;
-				r += (f->sel[r + 7] | 0x20) == 'w' ? 13 : 14;
-				continue;
-			}
-			f->sel[w++] = f->sel[r++];
-		}
-		f->slen = w;
-	}
-
 	if (!sel_needs(f->sel, f->slen)) {	/* the common case */
 		sel_flush(f);
 		return;
