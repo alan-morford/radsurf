@@ -3444,7 +3444,9 @@ static int redraw_split(const struct box *c, int x, int y, int low,
 		return 0;
 	if (css_computed_position(c->style) == CSS_POSITION_STATIC) {
 		/* (one with a z-index is a flex item that has its level) */
-		if (low >= c->hoist_z || redraw_clips(c) ||
+		/* (a box beside c at the same level may come before it: a
+		 * site's black bar, its menu in c, both at the highest) */
+		if (low > c->hoist_z || redraw_clips(c) ||
 		    (redraw_is_flex_item(c) &&
 		     css_computed_z_index(c->style, &z) == CSS_Z_INDEX_SET))
 			return 0;

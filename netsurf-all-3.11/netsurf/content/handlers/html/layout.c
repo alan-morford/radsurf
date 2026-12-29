@@ -1457,8 +1457,6 @@ static void layout_minmax_block(
 	css_fixed height = 0;
 	css_unit hunit = CSS_UNIT_PX;
 	enum css_box_sizing_e bs = CSS_BOX_SIZING_CONTENT_BOX;
-	bool using_min_border_box = false;
-	bool using_max_border_box = false;
 	bool child_has_height = false;
 	int flex_items = 0;
 	int min_kw = 0, max_kw = 0;
@@ -1735,39 +1733,48 @@ static void layout_minmax_block(
 	if (block->type != BOX_TABLE_CELL && (!lh__box_is_flex_item(block) ||
 			(!layout_box_is_grid(block->parent) &&
 			 !lh__flex_main_is_horizontal(block->parent)))) {
-		bool border_box = bs == CSS_BOX_SIZING_BORDER_BOX;
+		/* sizes that include padding and border are made content
+		 * sizes first, so that they compare with the contents' */
+		int inner = 0;
+		float inner_frac = 0;
 		enum css_max_width_e max_type;
 		enum css_min_width_e min_type;
 		css_unit unit = CSS_UNIT_PX;
 		css_fixed value = 0;
 
+		if (bs == CSS_BOX_SIZING_BORDER_BOX) {
+			calculate_mbp_width(&content->unit_len_ctx,
+					block->style, LEFT, false, true, true,
+					&inner, &inner_frac);
+			calculate_mbp_width(&content->unit_len_ctx,
+					block->style, RIGHT, false, true, true,
+					&inner, &inner_frac);
+		}
+
 		if (wtype == CSS_WIDTH_SET && wunit != CSS_UNIT_PCT) {
 			min = max = FIXTOINT(
 					css_unit_len2device_px(block->style,
-					&content->unit_len_ctx, width, wunit));
-			using_max_border_box = border_box;
-			using_min_border_box = border_box;
+					&content->unit_len_ctx, width, wunit)) -
+					inner;
+			if (max < 0)
+				min = max = 0;
 			/* <img width=1000> with max-width: 100% */
 			if ((block->object || (block->flags & REPLACE_DIM)) &&
 			    layout_replaced_is_compressible(block)) {
 				min = 0;
-				using_min_border_box = false;
 			}
 		}
 
 		min_type = css_computed_min_width(block->style, &value, &unit);
 		if (min_type == CSS_MIN_WIDTH_SET && unit != CSS_UNIT_PCT) {
 			int val = FIXTOINT(css_unit_len2device_px(block->style,
-					&content->unit_len_ctx, value, unit));
+					&content->unit_len_ctx, value, unit)) -
+					inner;
 
-			if (min < val) {
+			if (min < val)
 				min = val;
-				using_min_border_box = border_box;
-			}
-			if (max < val) {
+			if (max < val)
 				max = val;
-				using_max_border_box = border_box;
-			}
 		}
 
 		max_type = css_computed_max_width(block->style, &value, &unit);
@@ -1775,26 +1782,18 @@ static void layout_minmax_block(
 			int val = FIXTOINT(css_unit_len2device_px(block->style,
 					&content->unit_len_ctx, value, unit));
 
-			if (val >= 0 && max > val) {
-				max = val;
-				using_max_border_box = border_box;
-			}
+			if (val >= 0 && max > val - inner)
+				max = max(val - inner, 0);
 		}
 	}
 
 	if (min_kw > 0) {
-		if (min < min_kw) {
+		if (min < min_kw)
 			min = min_kw;
-			using_min_border_box = false;
-		}
-		if (max < min) {
+		if (max < min)
 			max = min;
-			using_max_border_box = false;
-		}
-		if (max < max_kw) {
+		if (max < max_kw)
 			max = max_kw;
-			using_max_border_box = false;
-		}
 	}
 
 	if (htype == CSS_HEIGHT_SET && hunit != CSS_UNIT_PCT &&
@@ -1810,16 +1809,6 @@ static void layout_minmax_block(
 			false, true, true, &extra_fixed, &extra_frac);
 	calculate_mbp_width(&content->unit_len_ctx, block->style, RIGHT,
 			false, true, true, &extra_fixed, &extra_frac);
-
-	if (using_max_border_box) {
-		max -= extra_fixed;
-		max = max(max, 0);
-	}
-
-	if (using_min_border_box) {
-		min -= extra_fixed;
-		min = max(min, 0);
-	}
 
 	if (max < min) {
 		min = max;

@@ -536,6 +536,12 @@ static const char *const fetch_block_hosts[] = {
 	"sovrn.com", "id5-sync.com", "crwdcntrl.net", "tapad.com",
 	"agkn.com", "mathtag.com", "turn.com", "rlcdn.com", "exelator.com",
 	"adsymptotic.com",
+	/* ad managers, and Ad-Shield: puts blocked ads back by hooking every
+	 * DOM call of the page (minutes of script here) */
+	"snigelweb.com", "pub.network", "btloader.com",
+	"html-load.cc", "html-load.com", "coin.freshcheese.mobi",
+	"perp.carefulmeadow.info", "rim.grandbonsai.com",
+	"kiss.amusedstone.com",
 	NULL
 };
 

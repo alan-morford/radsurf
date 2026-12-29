@@ -16,4 +16,4 @@ Ebay|shop.ebay.com|https://shop.ebay.com/items/%s|https://www.ebay.com/favicon.i
 IMDB|www.imdb.com|https://www.imdb.com/find?q=%s|https://www.imdb.com/favicon.ico|
 ESPN|search.espn.go.com|https://search.espn.go.com/%s/|https://www.espn.go.com/favicon.ico|
 Wikipedia|en.wikipedia.org|https://en.wikipedia.org/w/index.php?title=Special%%3ASearch&search=%s|https://en.wikipedia.org/favicon.ico|
-DuckDuckGo|www.duckduckgo.com|https://www.duckduckgo.com/html/?q=%s|https://www.duckduckgo.com/favicon.ico|fixme:Their ico upsets the current implementation
+DuckDuckGo|html.duckduckgo.com|https://html.duckduckgo.com/html/?q=%s|https://duckduckgo.com/favicon.ico|fixme:Their ico upsets the current implementation

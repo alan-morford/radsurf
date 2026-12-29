@@ -884,15 +884,20 @@ static nserror nsurl__create_from_section(const char * const url_s,
 						1 : 0;
 				sec_start = norm_start + colon - pegs->at +
 						skip;
+				size_t port_len = length -
+						(colon - pegs->at + skip);
 				if (url->scheme != NULL &&
-						url->scheme_type ==
+						((url->scheme_type ==
 						NSURL_SCHEME_HTTP &&
-						length -
-						(colon - pegs->at + skip) == 2 &&
-						*sec_start == '8' &&
-						*(sec_start + 1) == '0') {
-					/* Scheme is http, and port is default
-					 * (80) */
+						port_len == 2 &&
+						memcmp(sec_start, "80", 2) == 0) ||
+						(url->scheme_type ==
+						NSURL_SCHEME_HTTPS &&
+						port_len == 3 &&
+						memcmp(sec_start, "443", 3) == 0))) {
+					/* The scheme's default port is not
+					 * part of the address: http 80,
+					 * https 443 */
 					flags |= NSURL_F_NO_PORT;
 				}
 
