@@ -102,13 +102,8 @@ method Location::replace()
 
 	nsurl_join(priv->url, url, &joined);
 	nsweb_log_url("script goes to", joined);
-	browser_window_navigate(priv_win->win,
-				joined,
-				NULL,
-				BW_NAVIGATE_NONE,
-				NULL,
-				NULL,
-				NULL);
+	browser_window_replace(priv_win->win, joined,
+			priv_win->htmlc != NULL ? &priv_win->htmlc->base : NULL);
 	nsurl_unref(joined);
 	return 0;
 %}

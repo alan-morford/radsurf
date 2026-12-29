@@ -3264,8 +3264,8 @@ static bool redraw_is_group(const struct box *b)
 
 static inline bool redraw_clips(const struct box *b)
 {
-	return css_computed_overflow_x(b->style) != CSS_OVERFLOW_VISIBLE ||
-		css_computed_overflow_y(b->style) != CSS_OVERFLOW_VISIBLE;
+	return box_overflow_x(b) != CSS_OVERFLOW_VISIBLE ||
+		box_overflow_y(b) != CSS_OVERFLOW_VISIBLE;
 }
 
 /* the most boxes looked at for that (once per box and layout: each box is
@@ -3389,13 +3389,22 @@ static inline bool redraw_is_held(const struct box *b)
 static int redraw_hold(const struct box *b, int x, int y, int depth,
 		int *budget, struct z_held *held, int n)
 {
-	struct box *c;
+	struct box *c, *p;
 
 	for (c = b->children; c != NULL && *budget > 0; c = c->next) {
-		int z;
+		int z, px = x, py = y;
 		(*budget)--;
+		/* a float is placed in its formatting context */
+		if ((c->type == BOX_FLOAT_LEFT || c->type == BOX_FLOAT_RIGHT) &&
+		    c->float_container != NULL) {
+			for (p = c->parent; p != NULL &&
+					p != c->float_container; p = p->parent) {
+				px -= p->x;
+				py -= p->y;
+			}
+		}
 		if (c->style == NULL) {
-			n = redraw_hold(c, x + c->x, y + c->y, depth, budget,
+			n = redraw_hold(c, px + c->x, py + c->y, depth, budget,
 					held, n);
 			if (n < 0)
 				return -1;
@@ -3412,14 +3421,14 @@ static int redraw_hold(const struct box *b, int x, int y, int depth,
 			for (i = n; i > 0 && held[i - 1].z > z; i--)
 				held[i] = held[i - 1];
 			held[i].b = c;
-			held[i].x = x;
-			held[i].y = y;
+			held[i].x = px;
+			held[i].y = py;
 			held[i].z = z;
 			n++;
 			continue;
 		}
 		if (depth > 0 && !redraw_is_group(c)) {
-			int m = redraw_hold(c, x + c->x, y + c->y, depth - 1,
+			int m = redraw_hold(c, px + c->x, py + c->y, depth - 1,
 					budget, held, n);
 			if (m < 0 || (m > n && redraw_clips(c)))
 				return -1;
@@ -3427,6 +3436,28 @@ static int redraw_hold(const struct box *b, int x, int y, int depth,
 		}
 	}
 	return n;
+}
+
+/* is one of the floats that box paints inside its child c? */
+static bool redraw_has_floats(const struct box *box, const struct box *c)
+{
+	const struct box *f, *p;
+
+	for (f = box->float_children; f != NULL; f = f->next_float) {
+		if (f->flags & FLOAT_IN_LAYER)
+			continue;
+		for (p = f->parent; p != NULL && p != box; p = p->parent)
+			if (p == c)
+				return true;
+	}
+	for (f = box->layer_floats; f != NULL; f = f->next_layer_float) {
+		if (f->type != BOX_FLOAT_LEFT && f->type != BOX_FLOAT_RIGHT)
+			continue;
+		for (p = f->parent; p != NULL && p != box; p = p->parent)
+			if (p == c)
+				return true;
+	}
+	return false;
 }
 
 /* the layers to draw apart from c, 0 if it is drawn in one; x, y: the
@@ -3643,9 +3674,23 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
 					if (redraw_is_held(c))
 						continue;
 					pos = redraw_child_layer(c, &cz);
-					if (pos && cz > 0 && pass >= 1)
-						nh = redraw_split(c, dx, dy, low,
+					if (pos && cz > 0 && pass >= 1) {
+						/* a plain box is not raised over
+						 * its own floats, which are
+						 * painted before the layers: its
+						 * background would hide them */
+						const bool under =
+							css_computed_position(c->style) ==
+							CSS_POSITION_STATIC &&
+							redraw_has_floats(box, c);
+						nh = redraw_split(c, dx, dy,
+								under ? 0 : low,
 								held);
+						if (under && nh == 0) {
+							pos = false;
+							cz = 0;
+						}
+					}
 					if (nh > 0 && pass < 4 && pass !=
 					    (css_computed_position(c->style) ==
 						CSS_POSITION_STATIC ? 1 : 3))
@@ -4039,8 +4084,8 @@ bool html_redraw_box(const html_content *html, struct box *box,
 	}
 
 	if (box->style != NULL) {
-		overflow_x = css_computed_overflow_x(box->style);
-		overflow_y = css_computed_overflow_y(box->style);
+		overflow_x = box_overflow_x(box);
+		overflow_y = box_overflow_y(box);
 	}
 
 	/* avoid trivial FP maths */
@@ -4174,7 +4219,7 @@ bool html_redraw_box(const html_content *html, struct box *box,
 	/* so do letters, when line-height is less than their height (for
 	 * the top see layout_get_box_bbox()) */
 	if (box->type == BOX_BLOCK && box->style != NULL &&
-	    box->object == NULL && css_computed_overflow_y(box->style) ==
+	    box->object == NULL && box_overflow_y(box) ==
 			CSS_OVERFLOW_VISIBLE) {
 		css_fixed fs = 0;
 		css_unit fu = CSS_UNIT_PX;

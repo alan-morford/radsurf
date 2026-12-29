@@ -683,36 +683,44 @@ void html_webos_redraw_node(struct html_content *c, struct dom_node *n)
 
 /* __nsaudio(node, id, "play", url, pieces, at, volume): soon after a tap, or
  * if the last sound was this page's; (node, id, what, value).  Whether it
- * was done. */
+ * was done.  "load" is "play" without starting it; 2: another page is
+ * playing something. */
 static duk_ret_t nsweb_audio(duk_context *ctx)
 {
 	extern bool webos_audio_owned(struct html_content *c);
+	extern bool webos_audio_busy(struct html_content *c);
 	extern void webos_audio_play(struct html_content *c,
 			struct dom_node *node, unsigned int id,
 			const char *url, const char *referer, bool pieces,
-			double at, double volume);
+			double at, double volume, bool hold);
 	extern void webos_audio_command(struct html_content *c,
 			unsigned int id, const char *cmd, double value);
 	dom_node *n = nsweb_node_arg(ctx, 0);
 	html_content *c = n != NULL ? nsweb_node_html(n) : NULL;
 	unsigned int id = duk_to_uint32(ctx, 1);
 	const char *cmd = duk_to_string(ctx, 2);
+	bool hold = strcmp(cmd, "load") == 0;
 	uint64_t now;
 
 	duk_push_boolean(ctx, false);
 	if (c == NULL || c->webos_closed)
 		return 1;
-	if (strcmp(cmd, "play") != 0) {
+	if (!hold && strcmp(cmd, "play") != 0) {
 		webos_audio_command(c, id, cmd, duk_to_number(ctx, 3));
 	} else {
 		nsu_getmonotonic_ms(&now);
 		if (!webos_audio_owned(c) && (c->webos_tap_ms == 0 ||
 				now - c->webos_tap_ms > 8000))
 			return 1;
+		/* (another page's sound only gives way to one that plays) */
+		if (hold && webos_audio_busy(c)) {
+			duk_push_int(ctx, 2);
+			return 1;
+		}
 		webos_audio_play(c, n, id, duk_to_string(ctx, 3),
 				nsurl_access(content_get_url(&c->base)),
 				duk_to_boolean(ctx, 4), duk_to_number(ctx, 5),
-				duk_to_number(ctx, 6));
+				duk_to_number(ctx, 6), hold);
 	}
 	duk_push_boolean(ctx, true);
 	return 1;
@@ -720,22 +728,27 @@ static duk_ret_t nsweb_audio(duk_context *ctx)
 
 /* __nsvideo(url, title): play it in the Video Player, soon after a tap;
  * (null, text): tell the user text; (): the state, 0 none or over,
- * 1 being checked, 2 playing, 3 it could not be played */
+ * 1 being checked, 2 playing, 3 it could not be played.  A slow page may
+ * take a while to get its video ready: one per tap then (modern.js sees to
+ * it that the tap was on the video) */
 static duk_ret_t nsweb_video(duk_context *ctx)
 {
+	static uint64_t used;	/* the tap that opened the last one */
 	dom_node *n = nsweb_node_arg(ctx, 2);
 	html_content *c = n != NULL ? nsweb_node_html(n) : NULL;
 	uint64_t now;
 
 	nsu_getmonotonic_ms(&now);
 	if (duk_is_string(ctx, 1) && c != NULL && !c->webos_closed &&
-	    c->webos_tap_ms != 0 && now - c->webos_tap_ms < 5000) {
-		if (duk_is_string(ctx, 0))
+	    c->webos_tap_ms != 0 && (now - c->webos_tap_ms < 5000 ||
+	     (now - c->webos_tap_ms < 90000 && used != c->webos_tap_ms))) {
+		if (duk_is_string(ctx, 0)) {
+			used = c->webos_tap_ms;
 			webos_video_play(duk_get_string(ctx, 0),
 					duk_get_string(ctx, 1),
 					nsurl_access(content_get_url(
 							&c->base)));
-		else
+		} else
 			webos_video_message(duk_get_string(ctx, 1));
 	}
 	duk_push_int(ctx, webos_video_status());
@@ -4388,7 +4401,7 @@ static void nsweb_scroll_extent(const struct box *b, int *w, int *h)
 
 	if (b->type == BOX_INLINE || b->type == BOX_TEXT)
 		return;
-	if (b->style != NULL && css_computed_overflow_y(b->style) !=
+	if (b->style != NULL && box_overflow_y(b) !=
 			CSS_OVERFLOW_VISIBLE) {
 		clips = true;
 		pr = b->padding[RIGHT];

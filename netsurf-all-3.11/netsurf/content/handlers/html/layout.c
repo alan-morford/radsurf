@@ -1360,7 +1360,7 @@ static void layout_flex_item_contribution(struct box *child,
 		css_computed_flex_grow(child->style, &grow);
 		css_computed_flex_shrink(child->style, &shrink);
 		if (css_computed_min_width_is_auto(child->style) &&
-		    css_computed_overflow_x(child->style) ==
+		    box_overflow_x(child) ==
 				CSS_OVERFLOW_VISIBLE)
 			floor = *cmin;	/* the automatic minimum size */
 		if (grow == 0) {
@@ -2027,7 +2027,7 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
 					box->border[TOP].width ||
 					box->padding[TOP] ||
 					(box->style &&
-					css_computed_overflow_y(box->style) !=
+					box_overflow_y(box) !=
 					CSS_OVERFLOW_VISIBLE) ||
 					(box->style &&
 					layout_flow_root(box)) ||
@@ -2048,7 +2048,7 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
 				css_computed_position(box->style) !=
 					CSS_POSITION_FIXED &&
 				!layout_flow_root(box) &&
-				css_computed_overflow_y(box->style) ==
+				box_overflow_y(box) ==
 				CSS_OVERFLOW_VISIBLE) {
 			/* Down into children. */
 			box = box->children;
@@ -2469,8 +2469,8 @@ static void layout_block_add_scrollbar(struct box *box, int which)
 	if (!box_shows_scrollbars(box))
 		return;
 
-	overflow_x = css_computed_overflow_x(box->style);
-	overflow_y = css_computed_overflow_y(box->style);
+	overflow_x = box_overflow_x(box);
+	overflow_y = box_overflow_y(box);
 
 	if (which == BOTTOM &&
 			(overflow_x == CSS_OVERFLOW_SCROLL ||
@@ -2697,8 +2697,8 @@ bool layout_table(
 						c->style, 0, 0, 0, 0, 0, 0,
 						0, c->padding, c->border);
 
-				overflow_x = css_computed_overflow_x(c->style);
-				overflow_y = css_computed_overflow_y(c->style);
+				overflow_x = box_overflow_x(c);
+				overflow_y = box_overflow_y(c);
 
 				if (overflow_x == CSS_OVERFLOW_SCROLL ||
 						overflow_x ==
@@ -3588,8 +3588,10 @@ layout_float_find_dimensions(
 	int *margin = box->margin;
 	int *padding = box->padding;
 	struct box_border *border = box->border;
-	enum css_overflow_e overflow_x = css_computed_overflow_x(style);
-	enum css_overflow_e overflow_y = css_computed_overflow_y(style);
+	enum css_overflow_e overflow_x = (box->flags & VIEWPORT_OVERFLOW) ?
+			CSS_OVERFLOW_VISIBLE : css_computed_overflow_x(style);
+	enum css_overflow_e overflow_y = (box->flags & VIEWPORT_OVERFLOW) ?
+			CSS_OVERFLOW_VISIBLE : css_computed_overflow_y(style);
 	int scrollbar_width_x =
 			(overflow_x == CSS_OVERFLOW_SCROLL ||
 			 overflow_x == CSS_OVERFLOW_AUTO) ?
@@ -3934,7 +3936,7 @@ static int layout_box_baseline(const css_unit_ctx *ctx, const struct box *b,
 		case BOX_INLINE_FLEX:
 			if (c->type == BOX_INLINE_BLOCK && c->style != NULL &&
 					c->gadget == NULL &&
-					css_computed_overflow_y(c->style) !=
+					box_overflow_y(c) !=
 						CSS_OVERFLOW_VISIBLE)
 				return c->y + c->padding[TOP] + c->height +
 					c->padding[BOTTOM] +
@@ -4020,7 +4022,7 @@ static int layout_atomic_ascent(const css_unit_ctx *ctx, const struct box *d)
 	if ((d->type == BOX_INLINE_BLOCK || d->type == BOX_INLINE_FLEX) &&
 			d->style != NULL && d->object == NULL &&
 			(d->gadget != NULL ||
-			 css_computed_overflow_y(d->style) ==
+			 box_overflow_y(d) ==
 				CSS_OVERFLOW_VISIBLE))
 		bl = layout_box_baseline(ctx, d, d->type == BOX_INLINE_BLOCK &&
 				(d->gadget == NULL ||
@@ -5329,9 +5331,9 @@ static bool mc_can_cut(const struct box *b)
 			(b->style == NULL ||
 			 (css_computed_break_inside(b->style) ==
 					CSS_BREAK_INSIDE_AUTO &&
-			  css_computed_overflow_x(b->style) ==
+			  box_overflow_x(b) ==
 					CSS_OVERFLOW_VISIBLE &&
-			  css_computed_overflow_y(b->style) ==
+			  box_overflow_y(b) ==
 					CSS_OVERFLOW_VISIBLE &&
 			  !layout_flow_root(b)));
 }
@@ -5954,8 +5956,8 @@ bool layout_block_context(
 
 		/* Find box's overflow properties */
 		if (box->style) {
-			overflow_x = css_computed_overflow_x(box->style);
-			overflow_y = css_computed_overflow_y(box->style);
+			overflow_x = box_overflow_x(box);
+			overflow_y = box_overflow_y(box);
 		}
 
 		/* Blocks establishing a block formatting context get minimum
@@ -7926,7 +7928,7 @@ layout_get_box_bbox(
 	/* To stop the top of text getting clipped when css line-height is
 	 * reduced, we increase the top of the descendant bbox. */
 	if (box->type == BOX_BLOCK && box->style != NULL &&
-			css_computed_overflow_y(box->style) ==
+			box_overflow_y(box) ==
 					CSS_OVERFLOW_VISIBLE &&
 			box->object == NULL) {
 		css_fixed font_size = 0;
@@ -7972,8 +7974,8 @@ layout_update_descendant_bbox(
 	enum css_overflow_e overflow_y = CSS_OVERFLOW_VISIBLE;
 
 	if (child->style != NULL) {
-		overflow_x = css_computed_overflow_x(child->style);
-		overflow_y = css_computed_overflow_y(child->style);
+		overflow_x = box_overflow_x(child);
+		overflow_y = box_overflow_y(child);
 	}
 
 	/* Get child's border edge */
@@ -8113,25 +8115,25 @@ static void layout_scroll_extent_box(const css_unit_ctx *unit_len_ctx,
 		    css_computed_position(child->style) ==
 				CSS_POSITION_ABSOLUTE)
 			continue;
-		if (box->style && css_computed_overflow_x(box->style) ==
+		if (box->style && box_overflow_x(box) ==
 				CSS_OVERFLOW_HIDDEN &&
-		    css_computed_overflow_y(box->style) ==
+		    box_overflow_y(box) ==
 				CSS_OVERFLOW_HIDDEN)
 			break;
 		if (child->style != NULL &&
-		    (css_computed_overflow_x(child->style) !=
+		    (box_overflow_x(child) !=
 				CSS_OVERFLOW_VISIBLE ||
-		     css_computed_overflow_y(child->style) !=
+		     box_overflow_y(child) !=
 				CSS_OVERFLOW_VISIBLE)) {
 			/* clips its content: as layout_update_descendant_bbox */
 			cx1 = child->descendant_x1;
 			cy1 = child->descendant_y1;
 			layout_get_box_bbox(unit_len_ctx, child,
 					&bx0, &by0, &bx1, &by1);
-			if (css_computed_overflow_x(child->style) !=
+			if (box_overflow_x(child) !=
 					CSS_OVERFLOW_VISIBLE)
 				cx1 = bx1;
-			if (css_computed_overflow_y(child->style) !=
+			if (box_overflow_y(child) !=
 					CSS_OVERFLOW_VISIBLE)
 				cy1 = by1;
 		} else {
@@ -8168,8 +8170,8 @@ static void layout_scroller_flags(const css_unit_ctx *unit_len_ctx,
 	box->flags &= ~(NO_HSCROLL | NO_VSCROLL);
 	if (box->style == NULL || box->children == NULL)
 		return;
-	ox = css_computed_overflow_x(box->style);
-	oy = css_computed_overflow_y(box->style);
+	ox = box_overflow_x(box);
+	oy = box_overflow_y(box);
 	h = ox == CSS_OVERFLOW_AUTO && box_hscrollbar_present(box);
 	v = oy == CSS_OVERFLOW_AUTO && box_vscrollbar_present(box);
 	if ((!h && !v) || layout_places_absolute(box))
@@ -8322,9 +8324,9 @@ static void layout_calculate_descendant_bboxes(
 				child->style) == CSS_POSITION_FIXED)
 			layout_lift_fixed(child);
 
-		if (box->style && css_computed_overflow_x(box->style) ==
+		if (box->style && box_overflow_x(box) ==
 				CSS_OVERFLOW_HIDDEN &&
-				css_computed_overflow_y(box->style) ==
+				box_overflow_y(box) ==
 				CSS_OVERFLOW_HIDDEN)
 			continue;
 

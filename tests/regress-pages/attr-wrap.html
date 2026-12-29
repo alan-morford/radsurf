@@ -1,0 +1,14 @@
+<!DOCTYPE html><title>attr-wrap</title><body><pre id=o></pre><script>
+// a page (Osano's cookie banner) replaces setAttribute by one that sets the property
+var P=Element.prototype,own=P.setAttribute,rem=P.removeAttribute,out=[];
+P.setAttribute=function(n,v){if(n in this&&/^(async|defer|src|type|hidden|title|poster|loading|tabIndex)$/.test(n)){this[n]=v;return}return own.call(this,n,v)};
+P.removeAttribute=function(n){out.push('page remove '+n);return rem.call(this,n)};
+function t(name,f){try{out.push(name+': '+f())}catch(e){out.push(name+': '+e)}}
+t('script async',function(){var s=document.createElement('script');s.setAttribute('async','');s.async=true;return s.outerHTML});
+t('script src',function(){var s=document.createElement('script');s.setAttribute('type','text/plain');s.setAttribute('src','x.js');return s.getAttribute('src')+' '+s.type});
+t('hidden',function(){var s=document.createElement('p');s.setAttribute('hidden','a');var x=s.outerHTML;s.hidden=false;return x+s.outerHTML});
+t('title',function(){var s=document.createElement('p');s.setAttribute('title','a');return s.outerHTML});
+t('video',function(){var s=document.createElement('video');s.setAttribute('poster','a.png');s.setAttribute('src','b.mp4');return s.getAttribute('poster')+s.getAttribute('src')});
+t('iframe',function(){var s=document.createElement('iframe');s.setAttribute('loading','lazy');return s.outerHTML});
+o.textContent=out.join('\n');console.log('AW '+out.join(' | '));
+</script>

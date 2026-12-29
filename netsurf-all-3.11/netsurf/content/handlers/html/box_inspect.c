@@ -166,7 +166,7 @@ box_contains_point(const css_unit_ctx *unit_len_ctx,
 		*physically = true;
 		return true;
 	}
-	if ((box->style && css_computed_overflow_x(box->style) ==
+	if ((box->style && box_overflow_x(box) ==
 	     CSS_OVERFLOW_VISIBLE) || !box->style) {
 		if (box->descendant_x0 <= x &&
 		    x < box->descendant_x1) {
@@ -174,7 +174,7 @@ box_contains_point(const css_unit_ctx *unit_len_ctx,
 			return true;
 		}
 	}
-	if ((box->style && css_computed_overflow_y(box->style) ==
+	if ((box->style && box_overflow_y(box) ==
 	     CSS_OVERFLOW_VISIBLE) || !box->style) {
 		if (box->descendant_y0 <= y &&
 		    y < box->descendant_y1) {

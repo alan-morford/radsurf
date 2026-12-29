@@ -279,10 +279,12 @@ struct html_content;
 struct dom_node;
 /** whether the last sound was this page's: it may go on without a tap */
 bool webos_audio_owned(struct html_content *c);
-/** pieces: it is an HLS playlist */
+/** whether there is a sound of another page */
+bool webos_audio_busy(struct html_content *c);
+/** pieces: it is an HLS playlist; hold: only load it, to "resume" later */
 void webos_audio_play(struct html_content *c, struct dom_node *node,
 		unsigned int id, const char *url, const char *referer,
-		bool pieces, double at, double volume);
+		bool pieces, double at, double volume, bool hold);
 /** "pause", "resume", "seek", "volume" or "stop" */
 void webos_audio_command(struct html_content *c, unsigned int id,
 		const char *cmd, double value);

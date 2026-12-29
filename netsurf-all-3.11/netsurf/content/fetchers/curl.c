@@ -53,6 +53,7 @@
 #include "utils/useragent.h"
 #include "utils/file.h"
 #include "utils/string.h"
+#include "utils/url.h"
 #include "netsurf/fetch.h"
 #include "netsurf/misc.h"
 #include "desktop/gui_internal.h"
@@ -280,6 +281,13 @@ struct curl_fetch_info {
 	uint64_t last_progress_update;	/**< Time of last progress update */
 	int cert_depth; /**< deepest certificate in use */
 	struct cert_info cert_data[MAX_CERT_DEPTH]; /**< HTTPS certificate data */
+#ifdef __webos__
+	bool page;		/**< a page is being opened (or a frame) */
+	bool attached;		/**< the server wants it saved */
+	char media;		/**< it is sound 'a', video 'v', a list 'l' */
+	char *held[2];		/**< Content-Type and -Length, not sent on yet */
+	char *icy_name;		/**< a radio station's name */
+#endif
 };
 
 /** curl handle cache entry */
@@ -473,6 +481,13 @@ static struct curl_fetch_info *fetch_alloc(void)
 	/* Clear certificate chain data */
 	memset(fetch->cert_data, 0, sizeof(fetch->cert_data));
 	fetch->cert_depth = -1;
+#ifdef __webos__
+	fetch->page = false;
+	fetch->attached = false;
+	fetch->media = 0;
+	fetch->held[0] = fetch->held[1] = NULL;
+	fetch->icy_name = NULL;
+#endif
 
 	return fetch;
 }
@@ -670,11 +685,17 @@ fetch_curl_setup(struct fetch *parent_fetch,
 			else if (strncasecmp(headers[i], "Origin:", 7) == 0)
 				org = headers[i] + 7;
 		}
+#define DEST(d) (dl == SLEN(d) && strncmp(dest, d, dl) == 0)
+#ifdef __webos__
+		/* (a download does not say what it is for) */
+		fetch->page = dest != NULL && fetch->postdata->type ==
+				FETCH_POSTDATA_NONE &&
+				(DEST("document") || DEST("iframe"));
+#endif
 		if (dest == NULL) {
 			dest = "document";
 			dl = 8;
 		}
-#define DEST(d) (dl == SLEN(d) && strncmp(dest, d, dl) == 0)
 		if (!own) {
 			const char *acc = "Accept: */*";
 			if (DEST("image"))
@@ -1735,6 +1756,11 @@ static void fetch_curl_free(void *vf)
 	}
 	nsurl_unref(f->url);
 	lwc_string_unref(f->host);
+#ifdef __webos__
+	free(f->held[0]);
+	free(f->held[1]);
+	free(f->icy_name);
+#endif
 	free(f->location);
 	free(f->method);
 	free(f->cookie_string);
@@ -1755,6 +1781,221 @@ static void fetch_curl_free(void *vf)
 	free(f);
 }
 
+
+#ifdef __webos__
+/* Sound and video opened as a page (a station's "listen live" link): a
+ * player for it is shown, as browsers do, and it is not downloaded.  The
+ * page has the address of the sound, so Back, Reload and bookmarks work. */
+
+/** what kind of media a Content-Type value is, 0 for one not played here */
+static char fetch_curl_media_kind(const char *t)
+{
+	static const struct { const char *type; char kind; } known[] = {
+		{ "audio/mpeg", 'a' }, { "audio/mp3", 'a' },
+		{ "audio/mp4", 'a' }, { "audio/m4a", 'a' },
+		{ "audio/x-m4a", 'a' }, { "audio/aac", 'a' },
+		{ "audio/aacp", 'a' }, { "audio/ogg", 'a' },
+		{ "application/ogg", 'a' }, { "audio/wav", 'a' },
+		{ "audio/x-wav", 'a' }, { "audio/wave", 'a' },
+		{ "video/mp4", 'v' }, { "video/x-m4v", 'v' },
+		{ "application/vnd.apple.mpegurl", 'l' },
+		{ "application/x-mpegurl", 'l' }, { "audio/x-mpegurl", 'l' },
+		{ "audio/mpegurl", 'l' }, { "audio/x-scpls", 'l' },
+		{ "application/pls+xml", 'l' },
+	};
+	size_t i, n;
+
+	while (*t == ' ' || *t == '\t')
+		t++;
+	n = strcspn(t, "; \t\r\n");
+	for (i = 0; i < sizeof known / sizeof known[0]; i++)
+		if (strlen(known[i].type) == n &&
+		    strncasecmp(t, known[i].type, n) == 0)
+			return known[i].kind;
+	return 0;
+}
+
+static void fetch_curl_send_header(struct curl_fetch_info *f, const char *h)
+{
+	fetch_msg msg;
+
+	msg.type = FETCH_HEADER;
+	msg.data.header_or_data.buf = (const uint8_t *) h;
+	msg.data.header_or_data.len = strlen(h);
+	fetch_send_callback(&msg, f->fetch_handle);
+}
+
+/** a header of a page: true if it is kept until all are here */
+static bool fetch_curl_hold_header(struct curl_fetch_info *f,
+		const char *data, size_t size)
+{
+	int which;
+
+	if (size > 5 && (strncasecmp(data, "HTTP/", 5) == 0 ||
+			strncasecmp(data, "ICY ", 4) == 0)) {
+		/* (another answer: after a redirect or a login) */
+		free(f->held[0]);
+		free(f->held[1]);
+		f->held[0] = f->held[1] = NULL;
+		f->media = 0;
+		f->attached = false;
+		return false;
+	}
+	if (size > 9 && strncasecmp(data, "icy-name:", 9) == 0) {
+		free(f->icy_name);
+		f->icy_name = strndup(data + 9, size - 9);
+		return false;
+	}
+	if (size > 20 && strncasecmp(data, "Content-Disposition:", 20) == 0) {
+		size_t i = 20;
+		while (i < size && data[i] == ' ')
+			i++;
+		f->attached = size - i >= 10 &&
+				strncasecmp(data + i, "attachment", 10) == 0;
+		return false;
+	}
+	if (size > 13 && strncasecmp(data, "Content-Type:", 13) == 0)
+		which = 0;
+	else if (size > 15 && strncasecmp(data, "Content-Length:", 15) == 0)
+		which = 1;
+	else
+		return false;
+	free(f->held[which]);
+	f->held[which] = strndup(data, size);
+	if (which == 0 && f->held[0] != NULL)
+		f->media = fetch_curl_media_kind(f->held[0] + 13);
+	return f->held[which] != NULL;
+}
+
+/** all headers are here: send on those that were kept, or a page's */
+static void fetch_curl_held_headers(struct curl_fetch_info *f)
+{
+	long code = 0;
+	int i;
+
+	curl_easy_getinfo(f->curl_handle, CURLINFO_HTTP_CODE, &code);
+	if (code != 200 || f->attached)
+		f->media = 0;
+	if (f->media != 0) {
+		fetch_curl_send_header(f,
+				"Content-Type: text/html; charset=utf-8\r\n");
+		fetch_curl_send_header(f, "Cache-Control: no-store\r\n");
+		return;
+	}
+	for (i = 0; i < 2; i++)
+		if (f->held[i] != NULL)
+			fetch_curl_send_header(f, f->held[i]);
+}
+
+/** add text to a page, safe in HTML text and quoted attributes */
+static size_t fetch_curl_put_text(char *out, size_t o, size_t size,
+		const char *t, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n && o + 8 < size; i++) {
+		unsigned char c = (unsigned char) t[i];
+		if (c < 0x20)
+			continue;
+		if (c == '<' || c == '>' || c == '&' || c == '"' || c == '\'')
+			o += (size_t) sprintf(out + o, "&#%d;", c);
+		else
+			out[o++] = (char) c;
+	}
+	out[o] = 0;
+	return o;
+}
+
+/** the page with the player */
+static void fetch_curl_media_page(struct curl_fetch_info *f)
+{
+	static const char head[] = "<!DOCTYPE html><html><head>"
+		"<meta name=\"viewport\" content=\"width=device-width\">"
+		"<style>body{font:18px sans-serif;text-align:center;"
+		"margin:60px 20px;color:#222;background:#fff}"
+		"h1{font-size:26px;overflow-wrap:break-word}p{color:#666}"
+		"video{width:640px;max-width:100%;height:360px}</style><title>";
+	static const char list[] = "<div id=\"p\"></div><script>"
+		"fetch(location.href).then(function(r){return r.text()})"
+		".then(function(t){var p=document.getElementById('p'),e,m;"
+		"if(/^#EXT-X-/m.test(t)){e=document.createElement('video');"
+		"e.src=location.href}else{"
+		"m=/^\\s*File\\d+\\s*=\\s*(https?:\\S+)/im.exec(t)||"
+		"/^\\s*(https?:\\S+)/im.exec(t);"
+		"if(!m){p.textContent='Nothing to play in this list';return}"
+		"e=document.createElement('audio');e.src=m[1];"
+		"m=/^\\s*Title\\d+\\s*=\\s*(.+)/im.exec(t)||"
+		"/^#EXTINF:[^,\\n]*,\\s*(.+)/m.exec(t);"
+		"if(m)document.title=document.querySelector('h1').textContent="
+		"m[1].trim()}e.controls=true;p.appendChild(e)})</script>";
+	const char *url = nsurl_access(f->url), *name, *end;
+	size_t ul = strlen(url), size, o = 0, nl, title;
+	char *out, *plain = NULL;
+	fetch_msg msg;
+
+	/* its name: the station's, the file's or the site's */
+	name = f->icy_name;
+	if (name != NULL) {
+		while (*name == ' ')
+			name++;
+		nl = strcspn(name, "\r\n");
+	} else {
+		nl = 0;
+	}
+	if (nl == 0) {
+		end = url + strcspn(url, "?#");
+		name = end;
+		while (name > url && name[-1] != '/')
+			name--;
+		nl = (size_t) (end - name);
+		if (nl > 0 && url_unescape(name, nl, &nl, &plain) ==
+				NSERROR_OK)
+			name = plain;
+	}
+	if (nl < 2) {		/* ("/" or Shoutcast's "/;") */
+		name = f->host != NULL ? lwc_string_data(f->host) : "";
+		nl = f->host != NULL ? lwc_string_length(f->host) : 0;
+	}
+	if (nl > 200)
+		nl = 200;
+	size = sizeof head + sizeof list + nl * 12 + ul * 12 + 512;
+	out = malloc(size);
+	if (out == NULL) {
+		free(plain);
+		return;
+	}
+	o = (size_t) sprintf(out, "%s", head);
+	title = o;
+	o = fetch_curl_put_text(out, o, size, name, nl);
+	fprintf(stderr, "media page: %c %s\n", f->media, out + title);
+	o += (size_t) sprintf(out + o, "</title></head><body><h1>");
+	o = fetch_curl_put_text(out, o, size, name, nl);
+	o += (size_t) sprintf(out + o, "</h1>");
+	if (f->media == 'l') {
+		o += (size_t) sprintf(out + o, "%s", list);
+	} else {
+		o += (size_t) sprintf(out + o, f->media == 'v' ?
+				"<video controls src=\"" :
+				"<audio controls src=\"");
+		o = fetch_curl_put_text(out, o, size, url, ul);
+		o += (size_t) sprintf(out + o, f->media == 'v' ?
+				"\"></video>" : "\"></audio>");
+		if (f->held[1] != NULL && atoll(f->held[1] + 15) > 0) {
+			/* (a radio station never ends: nothing to save) */
+			o += (size_t) sprintf(out + o,
+					"<p><a download href=\"");
+			o = fetch_curl_put_text(out, o, size, url, ul);
+			o += (size_t) sprintf(out + o, "\">Save this file</a>");
+		}
+	}
+	free(plain);
+	msg.type = FETCH_DATA;
+	msg.data.header_or_data.buf = (const uint8_t *) out;
+	msg.data.header_or_data.len = o;
+	fetch_send_callback(&msg, f->fetch_handle);
+	free(out);
+}
+#endif
 
 /**
  * Find the status code and content type and inform the caller.
@@ -2117,6 +2358,17 @@ static size_t fetch_curl_data(char *data, size_t size, size_t nmemb, void *_f)
 		return 0;
 	}
 
+#ifdef __webos__
+	if (f->media != 0) {
+		/* the page is all there is: no more is wanted (that ends in
+		 * CURLE_WRITE_ERROR, and as a finished fetch) */
+		fetch_curl_media_page(f);
+		if (f->abort)
+			f->stopped = true;
+		return 0;
+	}
+#endif
+
 	/* send data to the caller */
 	msg.type = FETCH_DATA;
 	msg.data.header_or_data.buf = (const uint8_t *) data;
@@ -2154,10 +2406,17 @@ fetch_curl_header(char *data, size_t size, size_t nmemb, void *_f)
 		fetch_curl_report_certs_upstream(f);
 	}
 
-	msg.type = FETCH_HEADER;
-	msg.data.header_or_data.buf = (const uint8_t *) data;
-	msg.data.header_or_data.len = size;
-	fetch_send_callback(&msg, f->fetch_handle);
+#ifdef __webos__
+	if (f->page && size <= 2 && (data[0] == '\r' || data[0] == '\n'))
+		fetch_curl_held_headers(f);
+	if (!f->page || !fetch_curl_hold_header(f, data, size))
+#endif
+	{
+		msg.type = FETCH_HEADER;
+		msg.data.header_or_data.buf = (const uint8_t *) data;
+		msg.data.header_or_data.len = size;
+		fetch_send_callback(&msg, f->fetch_handle);
+	}
 
 #define SKIP_ST(o) for (i = (o); i < (int) size && (data[i] == ' ' || data[i] == '\t'); i++)
 
@@ -2334,11 +2593,12 @@ nserror fetch_curl_register(void)
 	}
 
 	/* HTTP/1.1 (upstream: older libcurl exploded with HTTP2).  This
-	 * build's curl has nghttp2; HTTP/2 over TLS is opt-in with the
-	 * switch file .netsurf/http2 (measured 2026-12-21: no clear gain on
-	 * the TouchPad, some sites slower) */
+	 * build's curl has nghttp2, so HTTP/2 over TLS, as every current
+	 * browser: sites with Akamai's filter (weather.com) refuse a
+	 * browser's TLS handshake without it.  The switch file
+	 * .netsurf/http1 turns it off */
 #ifdef __webos__
-	if (access("/media/internal/.netsurf/http2", F_OK) == 0) {
+	if (access("/media/internal/.netsurf/http1", F_OK) != 0) {
 		SETOPT(CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
 	} else
 #endif
@@ -2346,6 +2606,15 @@ nserror fetch_curl_register(void)
 
 	SETOPT(CURLOPT_WRITEFUNCTION, fetch_curl_data);
 	SETOPT(CURLOPT_HEADERFUNCTION, fetch_curl_header);
+#ifdef __webos__
+	{
+		/* old radio servers (Shoutcast 1) */
+		static struct curl_slist *icy;
+		if (icy == NULL)
+			icy = curl_slist_append(NULL, "ICY 200 OK");
+		SETOPT(CURLOPT_HTTP200ALIASES, icy);
+	}
+#endif
 	SETOPT(NSCURLOPT_PROGRESS_FUNCTION, fetch_curl_progress);
 	SETOPT(CURLOPT_NOPROGRESS, 0);
 	SETOPT(CURLOPT_USERAGENT, user_agent_string());

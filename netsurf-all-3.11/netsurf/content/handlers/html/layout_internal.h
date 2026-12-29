@@ -671,7 +671,7 @@ static inline int layout_aspect_height(const struct box *box, int width)
 static inline bool layout_aspect_grows(const struct box *box)
 {
 	return box->style != NULL &&
-		css_computed_overflow_y(box->style) == CSS_OVERFLOW_VISIBLE &&
+		box_overflow_y(box) == CSS_OVERFLOW_VISIBLE &&
 		css_computed_min_height_is_auto(box->style) &&
 		layout_aspect_height(box, 1000) != AUTO;
 }

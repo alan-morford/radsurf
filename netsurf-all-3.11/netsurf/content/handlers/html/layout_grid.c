@@ -1456,7 +1456,7 @@ static bool grid_ctx_init(struct gctx *g, struct box *grid,
 					CSS_WIDTH_AUTO &&
 			    css_computed_min_width_keyword(b->style) <= 0 &&
 			    (!css_computed_min_width_is_auto(b->style) ||
-			     css_computed_overflow_x(b->style) !=
+			     box_overflow_x(b) !=
 					CSS_OVERFLOW_VISIBLE)) {
 				int mw = 0;
 				if (!css_computed_min_width_is_auto(b->style) &&

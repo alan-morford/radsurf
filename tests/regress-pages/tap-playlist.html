@@ -1,0 +1,15 @@
+<!DOCTYPE html><title>players that load the playlist themselves</title>
+<!-- A: tap the grey box: the video goes to the Video Player though the page never gives it an address.
+     The video is hidden and gone again once the playlist is there.
+     B: tap the button: the same work, but the tap is not on the video: nothing opens.
+     C: tap the green box: the page gives the address 4 s later and calls play(). -->
+<style>body{margin:0}.b{width:400px;height:220px;background:#888;margin:10px}#c{background:#8c8}video{width:100%;height:100%}</style>
+<div class=b id=a>A</div><button id=b style="display:block;margin:10px;height:40px">B elsewhere</button><div class=b id=c>C</div>
+<script>
+/* (longer than 5 s: a slow page) */
+var T=8000,U='https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8';
+function go(){var v=document.createElement('video');v.style.display='none';a.textContent='';a.appendChild(v);setTimeout(function(){var x=new XMLHttpRequest();x.open('GET',U);x.onload=function(){v.remove();console.log('TP list '+x.status+' '+typeof MediaSource)};x.send()},T)}
+var l=document.createElement('a');l.href='x/y';console.log('TP link '+(l+'').slice(-8)+' '+String(document.createElement('div')));
+a.onclick=go;b.onclick=go;
+c.onclick=function(){var v=document.createElement('video');c.textContent='';c.appendChild(v);setTimeout(function(){v.src=U;v.play().then(function(){console.log('TP play yes')},function(e){console.log('TP play '+e.name)})},4000)};
+</script>

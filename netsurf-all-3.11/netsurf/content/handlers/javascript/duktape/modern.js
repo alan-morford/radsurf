@@ -12,6 +12,12 @@
   /* the real timers, whatever a page puts in their place: Facebook's own
    * setTimeout waits for a MessageChannel, and that is made with ours */
   var setTimeout = win.setTimeout, clearTimeout = win.clearTimeout;
+  /* a property that sets an attribute does not go through the page's own
+   * setAttribute: cookie banners (Osano) replace that with one that sets
+   * the property, and the two would call each other for ever */
+  var ownSet = null, ownRem = null;
+  function setA(e, n, v) { return ownSet && e.nodeType === 1 ? ownSet.call(e, n, v) : e.setAttribute(n, v); }
+  function remA(e, n) { return ownRem && e.nodeType === 1 ? ownRem.call(e, n) : e.removeAttribute(n); }
   /* the platform's functions are named after the property they are
    * installed as ("fetch", "get innerWidth"), as in browsers */
   function nm(f, n) {
@@ -1262,12 +1268,12 @@
     def(EP, 'toggleAttribute', function (n, f) {
       var has = this.hasAttribute(n);
       if (f === undefined) f = !has;
-      if (f && !has) this.setAttribute(n, ''); else if (!f && has) this.removeAttribute(n);
+      if (f && !has) setA(this, n, ''); else if (!f && has) remA(this, n);
       return !!f;
     });
     force(EP, 'getAttributeNS', function (ns, n) { return this.getAttribute(n); });
-    force(EP, 'setAttributeNS', function (ns, n, v) { this.setAttribute(String(n).replace(/^.*:/, ''), v); });
-    force(EP, 'removeAttributeNS', function (ns, n) { this.removeAttribute(n); });
+    force(EP, 'setAttributeNS', function (ns, n, v) { setA(this, String(n).replace(/^.*:/, ''), v); });
+    force(EP, 'removeAttributeNS', function (ns, n) { remA(this, n); });
     force(EP, 'hasAttributeNS', function (ns, n) { return this.hasAttribute(n); });
     getter(EP, 'childElementCount', function () { return elementChildren(this).length; });
   }
@@ -2219,7 +2225,7 @@
       try { var probe = doc.createElement(tagn)[prop]; if (probe && typeof probe.contains === 'function') return; } catch (x) {}
       Object.defineProperty(P, prop, { configurable: true, enumerable: true,
         get: function () { var k = '__nsTL_' + prop; if (!this[k]) Object.defineProperty(this, k, { value: AttrTL(this, attr), configurable: true }); return this[k]; },
-        set: function (v) { this.setAttribute(attr, String(v)); } });
+        set: function (v) { setA(this, attr, String(v)); } });
     }
     tl('Element', 'div', 'part', 'part');
     tl('HTMLIFrameElement', 'iframe', 'sandbox', 'sandbox');
@@ -2425,7 +2431,7 @@
     if (INPUT) {
       Object.defineProperty(INPUT, 'type', { configurable: true,
         get: function () { var t = String(this.getAttribute('type') || '').toLowerCase(); return INPUT_TYPES.test(t) ? t : 'text'; },
-        set: function (v) { this.setAttribute('type', String(v)); } });
+        set: function (v) { setA(this, 'type', String(v)); } });
       /* checking a radio button unchecks the rest of its group */
       var CK = Object.getOwnPropertyDescriptor(protoWith(INPUT, 'checked') || INPUT, 'checked');
       if (CK && CK.set) {
@@ -2446,13 +2452,13 @@
     if (BUTTON) {
       Object.defineProperty(BUTTON, 'type', { configurable: true,
         get: function () { var t = String(this.getAttribute('type') || '').toLowerCase(); return /^(submit|reset|button)$/.test(t) ? t : 'submit'; },
-        set: function (v) { this.setAttribute('type', String(v)); } });
+        set: function (v) { setA(this, 'type', String(v)); } });
       forceGetter(BUTTON, 'form', function () { return formOf(this); });
     }
     var OPTION = ifaceProto('HTMLOptionElement');
     if (OPTION) Object.defineProperty(OPTION, 'defaultSelected', { configurable: true,
       get: function () { return this.hasAttribute('selected'); },
-      set: function (v) { if (v) this.setAttribute('selected', ''); else this.removeAttribute('selected'); } });
+      set: function (v) { if (v) setA(this, 'selected', ''); else remA(this, 'selected'); } });
     if (SELECT) {
       var opts = function (s) { return qsa(s, 'option'); };
       forceGetter(SELECT, 'options', function () {
@@ -2528,7 +2534,11 @@
           try { return new URL(v, (this.ownerDocument || doc).baseURI || win.location.href).href; } catch (x) { return v; }
         },
         /* reflected: some generated native setters are empty stubs */
-        set: function (v) { this.setAttribute(attr, String(v)); } });
+        set: function (v) { setA(this, attr, String(v)); } });
+    });
+    /* a link as text is its address */
+    ['HTMLAnchorElement', 'HTMLAreaElement'].forEach(function (k) {
+      if (win[k] && win[k].prototype) Object.defineProperty(win[k].prototype, 'toString', { configurable: true, enumerable: true, writable: true, value: function toString() { return this.href; } });
     });
   })();
 
@@ -3885,7 +3895,7 @@
       get: function () { return this.__nsNonce !== undefined ? this.__nsNonce : this.getAttribute('nonce') || ''; },
       set: function (v) { Object.defineProperty(this, '__nsNonce', { configurable: true, writable: true, value: String(v) }); } });
     Object.defineProperty(EP, 'slot', { configurable: true, enumerable: true,
-      get: function () { return this.getAttribute('slot') || ''; }, set: function (v) { this.setAttribute('slot', String(v)); } });
+      get: function () { return this.getAttribute('slot') || ''; }, set: function (v) { setA(this, 'slot', String(v)); } });
     force(EP, 'setHTMLUnsafe', unsafe);
     if (win.HTMLTemplateElement && win.HTMLTemplateElement.prototype)
       forceGetter(win.HTMLTemplateElement.prototype, 'shadowRootMode', function () { var m = String(this.getAttribute('shadowrootmode') || '').toLowerCase(); return m === 'open' || m === 'closed' ? m : ''; });
@@ -5790,12 +5800,23 @@
     if (cred === 'omit') return true;
     try { return new URL(absURL(url)).origin !== win.location.origin; } catch (e) { return false; }
   }
+  /* a script was given an HLS playlist (see <video>, below) */
+  var onPlaylist = null;
+  function isPlaylist(b) {
+    if (typeof b === 'string') return b.slice(0, 7) === '#EXTM3U';
+    b = b instanceof ArrayBuffer ? new Uint8Array(b, 0, Math.min(7, b.byteLength)) : b;
+    for (var i = 0; i < 7; i++) if (!b || b[i] !== '#EXTM3U'.charCodeAt(i)) return false;
+    return true;
+  }
   function nsRequest(method, url, body, done, headers, cred) {
     var id = nextId++, lines = [], fields = Array.isArray(body);
     if (headers) headers.forEach(function (v, k) { if (fields && k === 'content-type') return; if (!/^(host|content-length|connection|cookie|x-netsurf-method)$/i.test(k)) lines.push(k + ': ' + String(v).replace(/[\r\n]+/g, ' ')); });
     /* no type is given unless the page gave one */
     if (body && typeof body === 'object' && !fields && !lines.some(function (l) { return /^content-type:/i.test(l); })) lines.push('Content-Type:');
-    pending[id] = done;
+    pending[id] = !onPlaylist ? done : function (status, bytes, ctype, last) {
+      if (status >= 200 && status < 300 && isPlaylist(bytes)) onPlaylist(last || absURL(url));
+      done.apply(this, arguments);
+    };
     if (!win.__nsfetch(id, method, absURL(url), body === undefined || body === null ? null : typeof body === 'object' ? body : String(body), lines.join('\n'), noCookies(url, cred))) {
       delete pending[id];
       setTimeout(function () { done(0, '', '', url, ''); }, 0);
@@ -6571,7 +6592,7 @@
       ['protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'].forEach(function (k) {
         Object.defineProperty(P, k, { configurable: true, enumerable: true,
           get: function () { var u = url(this); return u ? u[k] : (k === 'protocol' ? ':' : ''); },
-          set: function (v) { var u = url(this); if (!u) return; u[k] = v; this.setAttribute('href', u.href); } });
+          set: function (v) { var u = url(this); if (!u) return; u[k] = v; setA(this, 'href', u.href); } });
       });
       Object.defineProperty(P, 'origin', { configurable: true, enumerable: true, get: function () { var u = url(this); return u ? u.origin : ''; } });
     });
@@ -7774,7 +7795,7 @@
       force(FP, 'reportValidity', FP.checkValidity);
       if (!('noValidate' in FP) || FP.noValidate === undefined)
         Object.defineProperty(FP, 'noValidate', { get: function () { return this.hasAttribute('novalidate'); },
-          set: function (v) { if (v) this.setAttribute('novalidate', ''); else this.removeAttribute('novalidate'); }, configurable: true });
+          set: function (v) { if (v) setA(this, 'novalidate', ''); else remA(this, 'novalidate'); }, configurable: true });
       /* form.submit() and the submission requestSubmit() ends in (HTML
        * 4.10.21.3): the form data set from the DOM, then a GET or POST
        * navigation.  The engine's own submission (a tap on a submit
@@ -8027,7 +8048,7 @@
           var o = live(this);
           return (k === 'width' ? o.w : o.h) || 0;
         },
-        set: function (v) { this.setAttribute(k, String(v >>> 0)); } });
+        set: function (v) { setA(this, k, String(v >>> 0)); } });
     });
     forceGetter(IP, 'currentSrc', function () { return this.src; });
     force(IP, 'decode', function () {
@@ -9188,7 +9209,7 @@
     if (SP2 && !('noModule' in SP2))
       Object.defineProperty(SP2, 'noModule', { configurable: true, enumerable: true,
         get: function () { return this.hasAttribute('nomodule'); },
-        set: function (v) { if (v) this.setAttribute('nomodule', ''); else this.removeAttribute('nomodule'); } });
+        set: function (v) { if (v) setA(this, 'nomodule', ''); else remA(this, 'nomodule'); } });
     if (typeof HS === 'function' && typeof HS.supports !== 'function')
       try { Object.defineProperty(HS, 'supports', { configurable: true, writable: true, value: function (t) { t = String(t); return t === 'classic' || t === 'module'; } }); } catch (e) { /* ignore */ }
   })();
@@ -9221,30 +9242,30 @@
       force(win, name, C);
     }
     var openAttr = { get: function () { return this.hasAttribute('open'); },
-      set: function (v) { if (v) this.setAttribute('open', ''); else this.removeAttribute('open'); }, configurable: true, enumerable: true };
+      set: function (v) { if (v) setA(this, 'open', ''); else remA(this, 'open'); }, configurable: true, enumerable: true };
     var isDetails = function (o) { return is(o, 'details'); }, isDialog = function (o) { return is(o, 'dialog'); };
     ctor('HTMLDetailsElement', isDetails, {
       open: openAttr,
-      name: { get: function () { return this.getAttribute('name') || ''; }, set: function (v) { this.setAttribute('name', String(v)); }, configurable: true, enumerable: true }
+      name: { get: function () { return this.getAttribute('name') || ''; }, set: function (v) { setA(this, 'name', String(v)); }, configurable: true, enumerable: true }
     });
     ctor('HTMLDialogElement', isDialog, {
       open: openAttr,
       returnValue: { get: function () { return this.__nsRet === undefined ? '' : this.__nsRet; },
         set: function (v) { Object.defineProperty(this, '__nsRet', { value: String(v), writable: true, configurable: true }); }, configurable: true, enumerable: true },
-      show: function () { if (!this.hasAttribute('open')) this.setAttribute('open', ''); },
+      show: function () { if (!this.hasAttribute('open')) setA(this, 'open', ''); },
       showModal: function () {
         if (this.hasAttribute('open') && this.hasAttribute('data-ns-modal')) return;
         if (this.hasAttribute('open')) throw win.__nsDOMErr ? win.__nsDOMErr('InvalidStateError') : new Error('InvalidStateError');
-        this.setAttribute('data-ns-modal', '');
-        this.setAttribute('open', '');
+        setA(this, 'data-ns-modal', '');
+        setA(this, 'open', '');
         var f = this.querySelector('[autofocus]') || this.querySelector('button,input,select,textarea,a[href],[tabindex]');
         if (f && typeof f.focus === 'function') try { f.focus(); } catch (x) { /* ignore */ }
       },
       close: function (rv) {
         if (!this.hasAttribute('open')) return;
         if (rv !== undefined) this.returnValue = rv;
-        this.removeAttribute('open');
-        this.removeAttribute('data-ns-modal');
+        remA(this, 'open');
+        remA(this, 'data-ns-modal');
         var me = this;
         setTimeout(function () { fire(me, 'close'); }, 0);
       },
@@ -9324,7 +9345,7 @@
     });
     Object.defineProperty(HEp, 'popover', { configurable: true, enumerable: true,
       get: function () { return state(this); },
-      set: function (v) { if (v === null) this.removeAttribute('popover'); else this.setAttribute('popover', String(v)); } });
+      set: function (v) { if (v === null) remA(this, 'popover'); else setA(this, 'popover', String(v)); } });
     ['popoverTargetElement', 'popoverTargetAction'].forEach(function (k) {
       Object.defineProperty(HEp, k, { configurable: true, enumerable: true,
         get: function () {
@@ -9334,7 +9355,7 @@
           return id ? doc.getElementById(id) : null;
         },
         set: function (v) {
-          if (k === 'popoverTargetAction') this.setAttribute('popovertargetaction', String(v));
+          if (k === 'popoverTargetAction') setA(this, 'popovertargetaction', String(v));
           else Object.defineProperty(this, '__nsPopTarget', { value: v, writable: true, configurable: true });
         } });
     });
@@ -9374,8 +9395,8 @@
      * as nothing is loaded until then) */
     function atStart(e) { return !e.currentSrc ? ranges() : { length: 1, start: function () { return 0; }, end: function () { return 0; } }; }
     function ranges() { return { length: 0, start: function () { throw win.__nsDOMErr('IndexSizeError'); }, end: function () { throw win.__nsDOMErr('IndexSizeError'); } }; }
-    function boolAttr(n) { return { get: function () { return this.hasAttribute(n); }, set: function (v) { if (v) this.setAttribute(n, ''); else this.removeAttribute(n); }, configurable: true, enumerable: true }; }
-    function strAttr(n, d) { return { get: function () { var v = this.getAttribute(n); return v === null ? (d || '') : v; }, set: function (v) { this.setAttribute(n, String(v)); }, configurable: true, enumerable: true }; }
+    function boolAttr(n) { return { get: function () { return this.hasAttribute(n); }, set: function (v) { if (v) setA(this, n, ''); else remA(this, n); }, configurable: true, enumerable: true }; }
+    function strAttr(n, d) { return { get: function () { var v = this.getAttribute(n); return v === null ? (d || '') : v; }, set: function (v) { setA(this, n, String(v)); }, configurable: true, enumerable: true }; }
     function st(e) { if (!e.__nsMedia) Object.defineProperty(e, '__nsMedia', { value: { t: 0, vol: 1, rate: 1, muted: null }, configurable: true }); return e.__nsMedia; }
     function fire(e, t) { try { e.dispatchEvent(new win.Event(t)); } catch (x) { /* ignore */ } }
     /* the MP4 nearest 480 lines, 720 at most if there is a choice */
@@ -9403,17 +9424,63 @@
       return { url: out.length ? out[0].url : '', why: other };
     }
     var tapT = 0, now = function () { return win.performance ? win.performance.now() : Date.now(); };
-    win.addEventListener('click', function (e) { if (e.isTrusted !== false) tapT = now(); }, true);
+    /* where the last tap was, on the page.  One in a video's own box is
+     * for that video, however long the page takes to get it ready */
+    var tapped = null, WAIT = 90000;
+    win.addEventListener('click', function (e) {
+      if (e.isTrusted === false) return;
+      tapT = now();
+      tapped = { t: tapT, x: e.clientX + win.pageXOffset, y: e.clientY + win.pageYOffset, list: false,
+        link: e.composedPath().some(function (n) { return /^a$/i.test(n.localName || '') && n.hasAttribute('href'); }) };
+    }, true);
+    function tapIn(e) {
+      if (!tapped || now() - tapped.t > WAIT) return false;
+      if (!e.isConnected) return false;
+      /* (one that is not shown yet: the box it is in) */
+      var r, n = e, i = 0;
+      do { r = n.getBoundingClientRect(); n = n.parentElement || (n.parentNode && n.parentNode.host); }
+      while (!(r.width > 0 && r.height > 0) && n && n !== doc.body && ++i < 12);
+      if (r.height > win.innerHeight * 1.5) return false;
+      var x = tapped.x - win.pageXOffset, y = tapped.y - win.pageYOffset;
+      return r.width > 0 && r.height > 0 && x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+    }
+    /* Players that feed the video themselves (MediaSource) load the
+     * stream's playlist and find they cannot go on.  If the tap was on
+     * their video, the playlist goes to the Video Player instead. */
+    if (win.__nsvideo) onPlaylist = function (url) {
+      var tap = tapped;
+      if (!tap || tap.list || now() - tap.t > WAIT || !/^https?:/i.test(url)) return;
+      tap.list = true;	/* (the first is the one with all sizes) */
+      var e = [].filter.call(doc.getElementsByTagName('video'), function (v) { return !(v.__nsMedia && v.__nsMedia.on) && tapIn(v); }).pop();
+      /* (its player may give it an address yet, or take it away) */
+      if (e) setTimeout(function () {
+        if (tapped !== tap || sources(e).url) return;
+        st(e).list = url;
+        start(e, true);
+      }, 1500);
+    };
+    /* silent ones are mostly decoration or previews: only when it was the
+     * video that was tapped just now, and not a link over it */
+    function mutedTap(e) { return !!tapT && now() - tapT < 1500 && !!tapped && !tapped.link && tapIn(e); }
+    /* is it worth a word that it cannot be played?  (Not for the hidden
+     * ones players try out with a silent sound: ads, autoplay checks) */
+    function seen(e) {
+      var r = e.getBoundingClientRect();
+      return r.width > 1 && r.height > 1 && !/^\s*data:/i.test(e.getAttribute('src') || '');
+    }
     /* starts it: true if the player is asked (it may still say no) */
     function start(e, tell) {
       if (!win.__nsvideo || !isVideo(e)) return false;
       if (win.__nsvideo(null, null, e) === 1) return true;
-      var s = sources(e), title = e.getAttribute('title') || e.getAttribute('aria-label') || doc.title || '';
+      var s = sources(e);
+      if (!s.url && st(e).list) s.url = st(e).list;
+      var title = e.getAttribute('title') || e.getAttribute('aria-label') || doc.title || '';
       if (!s.url) {
         if (tell && s.why) win.__nsvideo(null, s.why === 'format' ? "Can't play this video format" : "Can't play this stream yet", e);
         return false;
       }
       tapT = 0;
+      tapped = null;
       win.__nsvideo(s.url, title, e);
       upgrade(e);
       st(e).on = true;
@@ -9474,6 +9541,7 @@
     }
     function aplay(e) {
       var o = st(e), s = asrc(e), vol = e.muted ? 0 : o.vol;
+      o.soon = false;
       if (o.on) return o.rs ? Promise.resolve() : new Promise(function (r, j) { var a = o.res, b = o.rej; o.res = function () { if (a) a(); r(); }; o.rej = function (x) { if (b) b(x); j(x); }; });
       if (!s || !win.__nsaudio) { o.err = { code: 4, message: 'Not supported' }; later(function () { fire(e, 'error'); }); return Promise.reject(win.__nsDOMErr('NotSupportedError')); }
       if (o.id && o.url === s.url) {
@@ -9490,6 +9558,22 @@
       later(function () { fire(e, 'play'); if (!o.rs) fire(e, 'waiting'); });
       return o.rs ? (o.at = now(), later(function () { fire(e, 'playing'); }), Promise.resolve()) : new Promise(function (r, j) { o.res = r; o.rej = j; });
     }
+    var READY = ['loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough'];
+    function ready(e) { st(e).soon = true; READY.forEach(function (k) { if (st(e).soon) fire(e, k); }); }
+    /* the page has it loaded before it plays it (players that wait for
+     * canplay): only soon after a tap.  There is one sound at a time: if
+     * another is there, it is told it may play, and takes over if it does */
+    function aload(e) {
+      var o = st(e), s = !o.on && !o.id && win.__nsaudio && e.getAttribute('preload') !== 'none' && asrc(e), id, vol, r;
+      vol = e.muted ? 0 : o.vol;
+      if (!s || !vol || o.soon) return;
+      if (cur && cur !== e) { ready(e); return; }
+      id = Math.floor(Math.random() * 4e9) + 1;
+      r = win.__nsaudio(e, id, 'load', s.url, s.pieces, o.start || 0, vol);
+      if (r === 2) ready(e);
+      if (r !== true) return;
+      cur = e; o.id = id; o.url = s.url; o.t = o.start || 0; o.start = 0; o.at = 0; o.rs = 0; o.dur = NaN; o.err = null; o.ended = false;
+    }
     Object.defineProperty(win, '__nsaudioev', { value: function (id, what, t, dur) {
       var e = cur, o = e && st(e);
       if (!o || o.id !== id) return;
@@ -9504,7 +9588,7 @@
         if (o.dur !== dur) { o.dur = dur; fire(e, 'durationchange'); }
       }
       if (what === 'loadedmetadata') {
-        if (!o.rs) { o.rs = 4; ['loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough'].forEach(function (k) { fire(e, k); }); }
+        if (!o.rs) { o.rs = 4; READY.forEach(function (k) { fire(e, k); }); }
       } else if (what === 'playing') {
         if (!o.on) return;
         o.rs = 4; o.at = now(); asettle(o); fire(e, 'playing');
@@ -9535,9 +9619,21 @@
         else n.play().then(null, function (er) { if (er && er.name === 'NotSupportedError') win.__nsvideo(null, "Can't play this sound", n); });
       });
     }, false);
+    /* the lists of tracks: empty, but events can be listened for */
+    function tracks(k) {
+      return { get: function () {
+        var o = st(this), l = o[k], n = null;
+        if (l) return l;
+        l = new win.EventTarget();
+        Object.defineProperties(l, { length: { value: 0 }, getTrackById: { value: function () { return null; } } });
+        l[Symbol.iterator] = [][Symbol.iterator];
+        l.onaddtrack = l.onremovetrack = l.onchange = n;
+        return (o[k] = l);
+      }, configurable: true, enumerable: true };
+    }
     var MP = Object.create(HEp), M = {
       load: { value: function () { var e = this; st(e).t = 0; setTimeout(function () { fire(e, 'emptied'); }, 0); }, writable: true, configurable: true },
-      play: { value: function () { var e = this; if (st(e).on) return Promise.resolve(); if (tapT && now() - tapT < 1500 && !e.muted && start(e, true)) return Promise.resolve(); setTimeout(function () { fire(e, 'pause'); }, 0); return Promise.reject(win.__nsDOMErr('NotAllowedError')); }, writable: true, configurable: true },
+      play: { value: function () { var e = this; if (st(e).on) return Promise.resolve(); if ((e.muted ? mutedTap(e) : (tapT && now() - tapT < 1500) || tapIn(e)) && start(e, seen(e))) return Promise.resolve(); setTimeout(function () { fire(e, 'pause'); }, 0); return Promise.reject(win.__nsDOMErr('NotAllowedError')); }, writable: true, configurable: true },
       pause: { value: function () {}, writable: true, configurable: true },
       canPlayType: { value: function (t) {
         t = String(t).toLowerCase();
@@ -9568,24 +9664,24 @@
       buffered: { get: ranges, configurable: true, enumerable: true },
       played: { get: ranges, configurable: true, enumerable: true },
       seekable: { get: function () { return atStart(this); }, configurable: true, enumerable: true },
-      textTracks: { get: function () { return []; }, configurable: true, enumerable: true },
-      audioTracks: { get: function () { return []; }, configurable: true, enumerable: true },
-      videoTracks: { get: function () { return []; }, configurable: true, enumerable: true },
+      textTracks: tracks('tt'),
+      audioTracks: tracks('at'),
+      videoTracks: tracks('vt'),
       currentSrc: { get: function () { var s = this.getAttribute('src'); if (!s) { var so = this.querySelector('source[src]'); s = so && so.getAttribute('src'); } try { return s ? new URL(s, doc.baseURI).href : ''; } catch (x) { return ''; } }, configurable: true, enumerable: true },
       srcObject: { get: function () { return st(this).obj || null; }, set: function (v) { st(this).obj = v; }, configurable: true, enumerable: true },
       autoplay: boolAttr('autoplay'), loop: boolAttr('loop'), controls: boolAttr('controls'), defaultMuted: boolAttr('muted'),
-      preload: strAttr('preload', 'auto'), crossOrigin: { get: function () { return this.getAttribute('crossorigin'); }, set: function (v) { if (v === null) this.removeAttribute('crossorigin'); else this.setAttribute('crossorigin', String(v)); }, configurable: true, enumerable: true },
+      preload: strAttr('preload', 'auto'), crossOrigin: { get: function () { return this.getAttribute('crossorigin'); }, set: function (v) { if (v === null) remA(this, 'crossorigin'); else setA(this, 'crossorigin', String(v)); }, configurable: true, enumerable: true },
       NETWORK_EMPTY: { value: 0 }, NETWORK_IDLE: { value: 1 }, NETWORK_LOADING: { value: 2 }, NETWORK_NO_SOURCE: { value: 3 },
       HAVE_NOTHING: { value: 0 }, HAVE_METADATA: { value: 1 }, HAVE_CURRENT_DATA: { value: 2 }, HAVE_FUTURE_DATA: { value: 3 }, HAVE_ENOUGH_DATA: { value: 4 }
     };
     Object.defineProperties(MP, M);
     if (!Object.getOwnPropertyDescriptor(HEp, 'src')) M.src = strAttr('src');
-    if (M.src) Object.defineProperty(MP, 'src', { get: function () { var v = this.getAttribute('src'); try { return v ? new URL(v, doc.baseURI).href : ''; } catch (x) { return v || ''; } }, set: function (v) { this.setAttribute('src', String(v)); }, configurable: true, enumerable: true });
+    if (M.src) Object.defineProperty(MP, 'src', { get: function () { var v = this.getAttribute('src'); try { return v ? new URL(v, doc.baseURI).href : ''; } catch (x) { return v || ''; } }, set: function (v) { setA(this, 'src', String(v)); }, configurable: true, enumerable: true });
     var VP = Object.create(MP), AP = Object.create(MP);
     Object.defineProperties(VP, {
       poster: strAttr('poster'), playsInline: boolAttr('playsinline'),
-      width: { get: function () { return parseInt(this.getAttribute('width'), 10) || 0; }, set: function (v) { this.setAttribute('width', String(v >>> 0)); }, configurable: true, enumerable: true },
-      height: { get: function () { return parseInt(this.getAttribute('height'), 10) || 0; }, set: function (v) { this.setAttribute('height', String(v >>> 0)); }, configurable: true, enumerable: true },
+      width: { get: function () { return parseInt(this.getAttribute('width'), 10) || 0; }, set: function (v) { setA(this, 'width', String(v >>> 0)); }, configurable: true, enumerable: true },
+      height: { get: function () { return parseInt(this.getAttribute('height'), 10) || 0; }, set: function (v) { setA(this, 'height', String(v >>> 0)); }, configurable: true, enumerable: true },
       videoWidth: { get: function () { return 0; }, configurable: true, enumerable: true },
       videoHeight: { get: function () { return 0; }, configurable: true, enumerable: true },
       getVideoPlaybackQuality: { value: function () { return { totalVideoFrames: 0, droppedVideoFrames: 0, corruptedVideoFrames: 0, creationTime: 0 }; }, writable: true, configurable: true },
@@ -9597,9 +9693,9 @@
     Object.defineProperties(AP, {
       play: { value: function () { return aplay(this); }, writable: true, configurable: true },
       pause: { value: function () { var e = this, o = st(e); if (!o.on) return; o.t = apos(e); o.at = 0; o.on = false; aset(e, 'pause', 0); if (!o.rs) asettle(o, win.__nsDOMErr('AbortError')); later(function () { fire(e, 'timeupdate'); fire(e, 'pause'); }); }, writable: true, configurable: true },
-      load: { value: function () { var e = this, o = st(e); if (o.id) adrop(e, true); o.t = 0; o.start = 0; o.url = ''; o.dur = NaN; o.ended = false; o.err = null; later(function () { fire(e, 'emptied'); }); }, writable: true, configurable: true },
+      load: { value: function () { var e = this, o = st(e); if (o.id) adrop(e, true); o.t = 0; o.start = 0; o.url = ''; o.dur = NaN; o.ended = false; o.err = null; o.soon = false; later(function () { fire(e, 'emptied'); aload(e); }); }, writable: true, configurable: true },
       ended: prop(function () { return !!st(this).ended; }),
-      readyState: prop(function () { return st(this).rs || 0; }),
+      readyState: prop(function () { return st(this).rs || (st(this).soon ? 4 : 0); }),
       networkState: prop(function () { var o = st(this); return o.err ? 3 : o.on && !o.rs ? 2 : asrc(this) ? 1 : 0; }),
       error: prop(function () { return st(this).err || null; }),
       duration: prop(function () { var d = st(this).dur; return d === undefined ? NaN : d; }),
@@ -9611,7 +9707,7 @@
       muted: prop(function () { var m = st(this).muted; return m === null ? this.hasAttribute('muted') : m; }, function (v) { var e = this; st(e).muted = !!v; aset(e, 'volume', v ? 0 : st(e).vol); later(function () { fire(e, 'volumechange'); }); }),
       buffered: prop(function () { return one(this); }), seekable: prop(function () { return st(this).rs ? one(this) : atStart(this); }), played: prop(function () { return one(this); })
     });
-    if (M.src) Object.defineProperty(AP, 'src', prop(function () { var v = this.getAttribute('src'); try { return v ? new URL(v, doc.baseURI).href : ''; } catch (x) { return v || ''; } }, function (v) { this.setAttribute('src', String(v)); this.load(); }));
+    if (M.src) Object.defineProperty(AP, 'src', prop(function () { var v = this.getAttribute('src'); try { return v ? new URL(v, doc.baseURI).href : ''; } catch (x) { return v || ''; } }, function (v) { setA(this, 'src', String(v)); this.load(); }));
     /* a <video> with only sound in it (players use one for both) */
     function sounds(e) {
       var s = e.getAttribute('src'), so = s === null && e.querySelector('source[src]');
@@ -10346,16 +10442,16 @@
 
     function put(P, k, get, set) { if (P) Object.defineProperty(P, k, { configurable: true, enumerable: true, get: get, set: set }); }
     function url(el, v) { try { return new URL(v, (el.ownerDocument || doc).baseURI || win.location.href).href; } catch (e) { return v; } }
-    function str(P, k, a, dv) { put(P, k, function () { var v = this.getAttribute(a); return v === null ? dv : v; }, function (v) { this.setAttribute(a, String(v)); }); }
-    function bool(P, k, a) { put(P, k, function () { return this.hasAttribute(a); }, function (v) { if (v) this.setAttribute(a, ''); else this.removeAttribute(a); }); }
+    function str(P, k, a, dv) { put(P, k, function () { var v = this.getAttribute(a); return v === null ? dv : v; }, function (v) { setA(this, a, String(v)); }); }
+    function bool(P, k, a) { put(P, k, function () { return this.hasAttribute(a); }, function (v) { if (v) setA(this, a, ''); else remA(this, a); }); }
     function int(P, k, a, dv) {
       put(P, k, function () { var v = parseInt(this.getAttribute(a), 10); return isNaN(v) || (v < 0 && dv >= 0 && a !== 'start' && a !== 'value') ? dv : v; },
-        function (v) { this.setAttribute(a, String(v | 0)); });
+        function (v) { setA(this, a, String(v | 0)); });
     }
-    function href(P, k, a, dv) { put(P, k, function () { var v = this.getAttribute(a); return v === null || v === '' ? (dv ? String((this.ownerDocument || doc).URL) : '') : url(this, v); }, function (v) { this.setAttribute(a, String(v)); }); }
+    function href(P, k, a, dv) { put(P, k, function () { var v = this.getAttribute(a); return v === null || v === '' ? (dv ? String((this.ownerDocument || doc).URL) : '') : url(this, v); }, function (v) { setA(this, a, String(v)); }); }
     /* one of a list of words, the first for a wrong one, dv for none */
     function word(P, k, a, list, dv) {
-      put(P, k, function () { var v = this.getAttribute(a); if (v === null) return dv; v = v.toLowerCase(); return list.indexOf(v) >= 0 ? v : list[0]; }, function (v) { if (v === null && dv === null) this.removeAttribute(a); else this.setAttribute(a, String(v)); });
+      put(P, k, function () { var v = this.getAttribute(a); if (v === null) return dv; v = v.toLowerCase(); return list.indexOf(v) >= 0 ? v : list[0]; }, function (v) { if (v === null && dv === null) remA(this, a); else setA(this, a, String(v)); });
     }
     function proto(n) { var C = win['HTML' + n + 'Element']; return C && C.prototype; }
     var A = { acceptCharset: 'accept-charset', htmlFor: 'for', httpEquiv: 'http-equiv' };
@@ -10398,31 +10494,31 @@
     /* script.async: a script made here runs as soon as it arrives, unless
      * async was set to false: then in the order the scripts were added */
     if (win.__nsordered) put(proto('Script'), 'async', function () { return this.hasAttribute('async') || (!this.isConnected && !win.__nsordered(this)); },
-      function (v) { win.__nsordered(this, !v); if (v) this.setAttribute('async', ''); else this.removeAttribute('async'); });
+      function (v) { win.__nsordered(this, !v); if (v) setA(this, 'async', ''); else remA(this, 'async'); });
     ['Image', 'IFrame'].forEach(function (c) { word(proto(c), 'loading', 'loading', ['eager', 'lazy'], 'eager'); });
     word(proto('Track'), 'kind', 'kind', ['metadata', 'subtitles', 'captions', 'descriptions', 'chapters'], 'subtitles');
     put(HEp, 'hidden', function () { var v = this.getAttribute('hidden'); return v === null ? false : v.toLowerCase() === 'until-found' ? 'until-found' : true; },
-      function (v) { if (v === 'until-found') this.setAttribute('hidden', v); else if (v) this.setAttribute('hidden', ''); else this.removeAttribute('hidden'); });
+      function (v) { if (v === 'until-found') setA(this, 'hidden', v); else if (v) setA(this, 'hidden', ''); else remA(this, 'hidden'); });
     put(HEp, 'tabIndex', function () {
       var v = parseInt(this.getAttribute('tabindex'), 10);
       if (!isNaN(v)) return v;
       return /^(input|select|textarea|button|iframe|object|summary|video|audio)$/i.test(this.nodeName) || (/^(a|area)$/i.test(this.nodeName) && this.hasAttribute('href')) || this.isContentEditable ? 0 : -1;
-    }, function (v) { this.setAttribute('tabindex', String(v | 0)); });
+    }, function (v) { setA(this, 'tabindex', String(v | 0)); });
     put(HEp, 'draggable', function () {
       var v = String(this.getAttribute('draggable') || '').toLowerCase();
       return v === 'true' || (v !== 'false' && (/^img$/i.test(this.nodeName) || (/^a$/i.test(this.nodeName) && this.hasAttribute('href'))));
-    }, function (v) { this.setAttribute('draggable', v ? 'true' : 'false'); });
+    }, function (v) { setA(this, 'draggable', v ? 'true' : 'false'); });
     function up(el, a, yes, no) {
       for (; el && el.nodeType === 1; el = el.parentNode) { var v = el.getAttribute(a); if (v !== null) { v = v.toLowerCase(); if (yes.indexOf(v) >= 0) return true; if (no.indexOf(v) >= 0) return false; } }
       return undefined;
     }
-    put(HEp, 'spellcheck', function () { return up(this, 'spellcheck', ['', 'true'], ['false']) !== false; }, function (v) { this.setAttribute('spellcheck', v ? 'true' : 'false'); });
-    put(HEp, 'translate', function () { return up(this, 'translate', ['', 'yes'], ['no']) !== false; }, function (v) { this.setAttribute('translate', v ? 'yes' : 'no'); });
+    put(HEp, 'spellcheck', function () { return up(this, 'spellcheck', ['', 'true'], ['false']) !== false; }, function (v) { setA(this, 'spellcheck', v ? 'true' : 'false'); });
+    put(HEp, 'translate', function () { return up(this, 'translate', ['', 'yes'], ['no']) !== false; }, function (v) { setA(this, 'translate', v ? 'yes' : 'no'); });
     put(HEp, 'contentEditable', function () { var v = this.getAttribute('contenteditable'); if (v === null) return 'inherit'; v = v.toLowerCase(); return v === '' ? 'true' : /^(true|false|plaintext-only)$/.test(v) ? v : 'inherit'; },
-      function (v) { v = String(v).toLowerCase(); if (v === 'inherit') this.removeAttribute('contenteditable'); else if (/^(true|false|plaintext-only)$/.test(v)) this.setAttribute('contenteditable', v); else throw new win.DOMException("The value provided ('" + v + "') is not one of 'true', 'false', 'plaintext-only', or 'inherit'.", 'SyntaxError'); });
+      function (v) { v = String(v).toLowerCase(); if (v === 'inherit') remA(this, 'contenteditable'); else if (/^(true|false|plaintext-only)$/.test(v)) setA(this, 'contenteditable', v); else throw new win.DOMException("The value provided ('" + v + "') is not one of 'true', 'false', 'plaintext-only', or 'inherit'.", 'SyntaxError'); });
     put(HEp, 'isContentEditable', function () { return up(this, 'contenteditable', ['', 'true', 'plaintext-only'], ['false']) === true; });
     /* ARIAMixin */
-    function nullable(k, a) { put(EP, k, function () { return this.getAttribute(a); }, function (v) { if (v === null || v === undefined) this.removeAttribute(a); else this.setAttribute(a, String(v)); }); }
+    function nullable(k, a) { put(EP, k, function () { return this.getAttribute(a); }, function (v) { if (v === null || v === undefined) remA(this, a); else setA(this, a, String(v)); }); }
     nullable('role', 'role');
     ('Atomic AutoComplete BrailleLabel BrailleRoleDescription Busy Checked ColCount ColIndex ColIndexText ColSpan Current Description Disabled Expanded HasPopup Hidden Invalid KeyShortcuts Label Level Live ' +
      'Modal MultiLine MultiSelectable Orientation Placeholder PosInSet Pressed ReadOnly Relevant Required RoleDescription RowCount RowIndex RowIndexText RowSpan Selected SetSize Sort ValueMax ValueMin ValueNow ValueText')
@@ -10446,7 +10542,7 @@
     put(proto('Label'), 'form', function () { var c = this.control; return c ? c.form || null : null; });
     put(proto('Input'), 'list', function () { var id = this.getAttribute('list'), e = id ? (this.ownerDocument || doc).getElementById(id) : null; return e && /^datalist$/i.test(e.nodeName) ? e : null; });
     ['width', 'height'].forEach(function (k) {
-      put(proto('Input'), k, function () { return this.type === 'image' ? Math.round(this.getBoundingClientRect()[k]) : 0; }, function (v) { this.setAttribute(k, String(v | 0)); });
+      put(proto('Input'), k, function () { return this.type === 'image' ? Math.round(this.getBoundingClientRect()[k]) : 0; }, function (v) { setA(this, k, String(v | 0)); });
     });
     put(proto('Anchor'), 'text', function () { return this.textContent; }, function (v) { this.textContent = v; });
     put(proto('FieldSet'), 'type', function () { return 'fieldset'; });
@@ -10455,7 +10551,7 @@
     put(proto('Output'), 'value', function () { return this.textContent; }, function (v) { this.textContent = String(v); });
     put(proto('Output'), 'defaultValue', function () { return this.textContent; }, function (v) { this.textContent = String(v); });
     function num(el, a, dv) { var v = parseFloat(el.getAttribute(a)); return isFinite(v) ? v : dv; }
-    function setNum(a) { return function (v) { this.setAttribute(a, String(+v)); }; }
+    function setNum(a) { return function (v) { setA(this, a, String(+v)); }; }
     var PP = proto('Progress'), MT = proto('Meter');
     put(PP, 'max', function () { var m = num(this, 'max', 1); return m > 0 ? m : 1; }, setNum('max'));
     put(PP, 'value', function () { return Math.min(this.max, Math.max(0, num(this, 'value', 0))); }, setNum('value'));
@@ -11077,6 +11173,7 @@
       if (up && up !== Object.prototype && typeof up.constructor === 'function' && Object.getPrototypeOf(C) === Function.prototype) Object.setPrototypeOf(C, up.constructor);
     } catch (e) { /* ignore */ }
   });
+  if (win.Element) { ownSet = win.Element.prototype.setAttribute; ownRem = win.Element.prototype.removeAttribute; }
   /* developer hook: /media/internal/.netsurf/debug-early.js, before page scripts */
   try {
     var dbgE = typeof win.__nsdebug_script === 'function' ? win.__nsdebug_script(true) : null;

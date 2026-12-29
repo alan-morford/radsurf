@@ -108,6 +108,9 @@ typedef enum {
 	NO_VSCROLL  = 1 << 21,	/* absolute boxes placed by a box further out:
 				 * nothing to scroll to */
 	PLAY_BUTTON = 1 << 22,	/* <video> that a tap can play */
+	VIEWPORT_OVERFLOW = 1 << 23, /* <body> whose overflow is the window's
+				 * (CSS Overflow 3.3): the box itself cuts
+				 * nothing off and does not scroll */
 	FLOAT_IN_LAYER = 1 << 16 /* float painted by a positioned box between
 				  * it and its float_container (in that box's
 				  * layer_floats), not by the container */
@@ -503,5 +506,18 @@ struct box {
 
 };
 
+
+/** the overflow a box has in the layout: see VIEWPORT_OVERFLOW */
+static inline uint8_t box_overflow_x(const struct box *b)
+{
+	return (b->flags & VIEWPORT_OVERFLOW) ? CSS_OVERFLOW_VISIBLE :
+			css_computed_overflow_x(b->style);
+}
+
+static inline uint8_t box_overflow_y(const struct box *b)
+{
+	return (b->flags & VIEWPORT_OVERFLOW) ? CSS_OVERFLOW_VISIBLE :
+			css_computed_overflow_y(b->style);
+}
 
 #endif

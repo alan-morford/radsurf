@@ -875,8 +875,8 @@ bool html_webos_box_scroll(html_content *c, struct box *box, const int *x,
 	if (box->style == NULL || box->parent == NULL || box->gadget != NULL ||
 	    box->object != NULL || box->iframe != NULL)
 		return false;
-	ox = css_computed_overflow_x(box->style);
-	oy = css_computed_overflow_y(box->style);
+	ox = box_overflow_x(box);
+	oy = box_overflow_y(box);
 	if (ox == CSS_OVERFLOW_VISIBLE && oy == CSS_OVERFLOW_VISIBLE)
 		return true;	/* it stays at 0, 0 */
 	/* (layout does not keep how much is in one that hides it all) */
@@ -898,6 +898,22 @@ bool html_webos_box_scroll(html_content *c, struct box *box, const int *x,
 	*rx = scrollbar_get_offset(box->scroll_x);
 	*ry = scrollbar_get_offset(box->scroll_y);
 	return true;
+}
+
+/* put the scrolled boxes of a rebuilt tree back in place before it is drawn:
+ * scrollbars are otherwise made after a box's contents are drawn, and these
+ * would be seen at the top for a moment, at every rebuild */
+static void html_webos_scroll_replace(html_content *c)
+{
+	unsigned int i;
+	int x, y;
+
+	for (i = 0; i < c->webos_scroll_n; i++) {
+		struct box *box = box_for_node(c->webos_scroll[i].node);
+		if (box != NULL && box->scroll_x == NULL &&
+		    box->scroll_y == NULL)
+			html_webos_box_scroll(c, box, NULL, NULL, &x, &y);
+	}
 }
 
 /* tell the elements that were scrolled, once they have come to rest */
@@ -2486,6 +2502,30 @@ void html_webos_scrolled(struct hlcache_handle *h, int x, int y, int w, int ht)
 }
 #endif
 
+/**
+ * The overflow of <body> is the window's if <html> has none of its own (CSS
+ * Overflow 3.3): with "body { height: 100%; overflow: auto }" the window
+ * scrolls, not a box in it.
+ */
+static void html_viewport_overflow(struct box *root)
+{
+	struct box *b;
+
+	if (root == NULL || root->style == NULL)
+		return;
+	for (b = root->children; b != NULL; b = b->next)
+		if (b->type == BOX_BLOCK && b->style != NULL)
+			break;
+	if (b == NULL)
+		return;
+	b->flags &= ~VIEWPORT_OVERFLOW;
+	if (css_computed_overflow_x(root->style) == CSS_OVERFLOW_VISIBLE &&
+	    css_computed_overflow_y(root->style) == CSS_OVERFLOW_VISIBLE &&
+	    (css_computed_overflow_y(b->style) == CSS_OVERFLOW_AUTO ||
+	     css_computed_overflow_y(b->style) == CSS_OVERFLOW_SCROLL))
+		b->flags |= VIEWPORT_OVERFLOW;
+}
+
 static void html_reformat(struct content *c, int width, int height)
 {
 	html_content *htmlc = (html_content *) c;
@@ -2513,8 +2553,12 @@ static void html_reformat(struct content *c, int width, int height)
 #ifdef __webos__
 	html_webos_fixed_apply(htmlc, 0, 0, false);
 #endif
+	html_viewport_overflow(htmlc->layout);
 	layout_document(htmlc, width, height);
 	layout = htmlc->layout;
+#ifdef __webos__
+	html_webos_scroll_replace(htmlc);
+#endif
 
 	/* width and height are at least margin box of document */
 	c->width = layout->x + layout->padding[LEFT] + layout->width +

@@ -360,6 +360,8 @@ browser_window_download(struct browser_window *bw,
 
 	fetch_flags |= LLCACHE_RETRIEVE_FORCE_FETCH;
 	fetch_flags |= LLCACHE_RETRIEVE_STREAM_DATA;
+	/* not a page (sound opened as one gets a player) */
+	fetch_flags &= ~LLCACHE_DEST_MASK;
 
 	error = llcache_handle_retrieve(url, fetch_flags, nsref,
 					fetch_is_post ? post : NULL,
@@ -638,6 +640,23 @@ browser_window_update_favicon(hlcache_handle *c,
 	return res;
 }
 
+
+/* exported interface documented in browser_private.h */
+nserror browser_window_replace(struct browser_window *bw, struct nsurl *url,
+		struct content *from)
+{
+	/* (a page that is still loading has no entry in the history yet:
+	 * the new one gets the entry it would have had) */
+	bool add = bw->history_add && bw->loading_content != NULL &&
+			hlcache_handle_get_content(bw->loading_content) == from;
+	nserror err = browser_window_navigate(bw, url, NULL,
+			add ? BW_NAVIGATE_HISTORY : BW_NAVIGATE_NONE,
+			NULL, NULL, NULL);
+
+	if (err == NSERROR_OK && !add && bw->loading_content != NULL)
+		bw->history_replace = true;
+	return err;
+}
 
 /**
  * Handle meta http-equiv refresh time elapsing by loading a new page.
@@ -988,7 +1007,24 @@ static nserror browser_window_content_ready(struct browser_window *bw)
 		 *  content_reformat.
 		 */
 		browser_window_history_add(bw, bw->current_content, bw->frag_id);
+	} else if (bw->history_replace && !bw->internal_nav &&
+		   bw->history != NULL && bw->history->current != NULL) {
+		struct history_page *pg = &bw->history->current->page;
+		char *title = strdup(content_get_title(bw->current_content));
+
+		if (title != NULL) {
+			free(pg->title);
+			pg->title = title;
+		}
+		nsurl_unref(pg->url);
+		pg->url = nsurl_ref(hlcache_handle_get_url(bw->current_content));
+		if (pg->frag_id != NULL)
+			lwc_string_unref(pg->frag_id);
+		pg->frag_id = bw->frag_id != NULL ?
+				lwc_string_ref(bw->frag_id) : NULL;
+		pg->scroll_x = pg->scroll_y = 0;
 	}
+	bw->history_replace = false;
 
 	browser_window_remove_caret(bw, false);
 
@@ -3733,6 +3769,7 @@ navigate_internal_real(struct browser_window *bw,
 
 	browser_window_set_status(bw, messages_get("Loading"));
 	bw->history_add = (params->flags & BW_NAVIGATE_HISTORY);
+	bw->history_replace = false;
 
 	/* Verifiable fetches may trigger a download */
 	if (!(params->flags & BW_NAVIGATE_UNVERIFIABLE)) {

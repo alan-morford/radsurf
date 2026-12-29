@@ -1484,7 +1484,7 @@ enyo.kind({
 		} catch (e) {
 			return;
 		}
-		if (c.cmd == "play") {
+		if (c.cmd == "play" || c.cmd == "load") {
 			this.audioEnd();
 			this.audioStart(c);
 			return;
@@ -1497,11 +1497,7 @@ enyo.kind({
 			this.audioEnd();
 		} else if (c.cmd == "pause") {
 			a.pause();
-			/* what it takes is given back after a while */
-			this.soundRest = setTimeout(enyo.bind(this, function() {
-				this.audioSay(c.id, "stopped");
-				this.audioEnd();
-			}), 600000);
+			this.audioRest(c.id);
 		} else if (c.cmd == "resume") {
 			if (c.at >= 0) {
 				a.currentTime = c.at;
@@ -1512,6 +1508,13 @@ enyo.kind({
 		} else if (c.cmd == "volume") {
 			a.volume = c.vol;
 		}
+	},
+	/* not playing: what it takes is given back after a while */
+	audioRest: function(inId) {
+		this.soundRest = setTimeout(enyo.bind(this, function() {
+			this.audioSay(inId, "stopped");
+			this.audioEnd();
+		}), 600000);
 	},
 	audioStart: function(c) {
 		var a = document.createElement("audio"), self = this, said = 0, begun = false;
@@ -1550,7 +1553,11 @@ enyo.kind({
 		a.src = c.url;
 		a.volume = c.vol;
 		a.load();
-		a.play();
+		if (c.cmd == "load") {
+			this.audioRest(c.id);
+		} else {
+			a.play();
+		}
 	},
 	audioSay: function(inId, inWhat) {
 		var a = this.sound, d = a.duration;

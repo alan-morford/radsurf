@@ -148,9 +148,17 @@ const char *webos_video_unplayable(const uint8_t *b, size_t n)
 {
 	static const char *const other[] = { "hvc1", "hev1", "av01", "vp09",
 		"encv", NULL };
-	const uint8_t *e = find4(b, n, "avc1"), *c;
+	const uint8_t *e, *c;
 	int i;
 
+	/* (the file's first box may name "avc1" too, as what it is
+	 * compatible with: only the description of the streams counts) */
+	e = find4(b, n, "stsd");
+	if (e != NULL) {
+		n -= (size_t) (e - b);
+		b = e;
+	}
+	e = find4(b, n, "avc1");
 	if (e == NULL)
 		e = find4(b, n, "avc3");
 	if (e == NULL) {

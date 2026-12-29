@@ -40,6 +40,7 @@ static struct {
 	double t, dur;		/* dur < 0: not known */
 	double start, volume;	/* asked for, while a stream is opened */
 	bool relayed;
+	bool hold;		/* loaded, to be played later */
 } snd;
 
 static void audio_send(const char *cmd, const char *url, double at,
@@ -102,7 +103,7 @@ static void audio_relayed(const char *url, const char *why)
 		audio_drop("error");
 		return;
 	}
-	audio_send("play", url, 0, snd.volume);
+	audio_send(snd.hold ? "load" : "play", url, 0, snd.volume);
 }
 
 /* exported interface documented in webos.h */
@@ -112,9 +113,15 @@ bool webos_audio_owned(struct html_content *c)
 }
 
 /* exported interface documented in webos.h */
+bool webos_audio_busy(struct html_content *c)
+{
+	return snd.id != 0 && snd.owner != c;
+}
+
+/* exported interface documented in webos.h */
 void webos_audio_play(struct html_content *c, struct dom_node *node,
 		unsigned int id, const char *url, const char *referer,
-		bool pieces, double at, double volume)
+		bool pieces, double at, double volume, bool hold)
 {
 	nsurl *u, *r = NULL;
 	struct dom_node *last;
@@ -132,13 +139,14 @@ void webos_audio_play(struct html_content *c, struct dom_node *node,
 	snd.owner = c;
 	snd.node = node != NULL ? dom_node_ref(node) : NULL;
 	snd.id = id;
-	snd.state = WEBOS_AUDIO_LOADING;
+	snd.state = hold ? WEBOS_AUDIO_PAUSED : WEBOS_AUDIO_LOADING;
+	snd.hold = hold;
 	snd.t = at;
 	snd.dur = -1;
 	snd.volume = volume;
 	audio_redraw();
 	if (!pieces) {
-		audio_send("play", url, at, volume);
+		audio_send(hold ? "load" : "play", url, at, volume);
 		return;
 	}
 	if (nsurl_create(url, &u) != NSERROR_OK) {
@@ -175,8 +183,10 @@ void webos_audio_command(struct html_content *c, unsigned int id,
 		snd.volume = value;
 	else if (strcmp(cmd, "pause") == 0)
 		snd.state = WEBOS_AUDIO_PAUSED;
-	else if (strcmp(cmd, "resume") == 0)
+	else if (strcmp(cmd, "resume") == 0) {
+		snd.hold = false;
 		snd.state = WEBOS_AUDIO_PLAYING;
+	}
 	else if (strcmp(cmd, "seek") == 0)
 		snd.t = value;
 	else

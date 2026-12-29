@@ -167,6 +167,12 @@ struct browser_window {
 	bool throbbing;
 	/** Add loading_content to the window history when it loads. */
 	bool history_add;
+
+	/**
+	 * the page being loaded takes the place of the current history
+	 * entry (location.replace)
+	 */
+	bool history_replace;
 	/** Internal navigation, do not update URL etc */
 	bool internal_nav;
 	/** the current page's own history entries (pushState) behind and
@@ -443,5 +449,14 @@ typedef nserror (*browser_window_query_callback)(bool proceed, void *pw);
  * \param bw The browser window to cause to navigate
  */
 nserror browser_window__reload_current_parameters(struct browser_window *bw);
+
+/**
+ * Go to a page that takes the place of the one that asks for it
+ * (location.replace): Back does not return to that one.
+ *
+ * \param from the content that asks
+ */
+nserror browser_window_replace(struct browser_window *bw, struct nsurl *url,
+		struct content *from);
 
 #endif

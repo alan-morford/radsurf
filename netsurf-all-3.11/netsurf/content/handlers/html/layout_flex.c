@@ -356,7 +356,7 @@ static inline int layout_flex__content_min_width(
 	const struct box *b = item->box;
 
 	if (b->style != NULL &&
-	    css_computed_overflow_x(b->style) != CSS_OVERFLOW_VISIBLE)
+	    box_overflow_x(b) != CSS_OVERFLOW_VISIBLE)
 		return 0;
 	/* only min-width: auto has an automatic minimum; an explicit
 	 * min-width (min-width: 0 lets an item shrink below its content) is
@@ -537,7 +537,7 @@ static inline bool layout_flex__base_and_main_sizes(
 		    (css_computed_min_height_is_auto(b->style) ||
 		     css_computed_min_height_keyword(b->style) !=
 				CSS_SIZE_NO_KEYWORD) &&
-		    css_computed_overflow_y(b->style) ==
+		    box_overflow_y(b) ==
 				CSS_OVERFLOW_VISIBLE)
 			item->auto_min_h = b->height;
 	}
@@ -1845,7 +1845,7 @@ bool layout_flex(struct box *flex, int available_width,
 			flex->height = h;
 			/* unless it scrolls or clips, it still grows to
 			 * hold its content (css-sizing-4 5.2) */
-			ratio_height = css_computed_overflow_y(flex->style) ==
+			ratio_height = box_overflow_y(flex) ==
 					CSS_OVERFLOW_VISIBLE;
 		}
 	}
