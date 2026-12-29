@@ -222,6 +222,9 @@ void html_file_input_set(struct dom_node *node, const char *paths, bool events);
 /** Whether the page of a file input is still there. */
 bool html_file_input_alive(struct dom_node *node);
 
+/** The file picker of a file input was closed with nothing picked */
+void html_file_input_cancelled(struct dom_node *node);
+
 /** The type of a file to upload, by its name. */
 const char *html_file_type(const char *path);
 

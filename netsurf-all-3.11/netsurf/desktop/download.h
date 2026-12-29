@@ -101,4 +101,12 @@ unsigned long long int download_context_get_total_length(const download_context 
  */
 const char *download_context_get_filename(const download_context *ctx);
 
+/**
+ * The name for downloads started from now on whose server gives none, as
+ * <a download="name"> does.
+ *
+ * \param name  the name, or NULL or "" for the one in the address
+ */
+void download_suggest_name(const char *name);
+
 #endif

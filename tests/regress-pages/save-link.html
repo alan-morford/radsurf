@@ -1,0 +1,29 @@
+<!DOCTYPE html><meta charset=utf-8><title>save-link</title>
+<style>body{margin:0;font:16px sans-serif}button,a.b{display:block;width:300px;height:50px;margin:10px;line-height:50px;background:#cde}</style>
+<!-- <a download>, showPicker() and click events a page makes itself.
+     Tap the three boxes; results go to the console as SL ... -->
+<button id=b1>save by script (3 files)</button>
+<a class=b id=l1 download="tapped.txt" href="data:text/plain,tapped%20link">tapped link</a>
+<button id=b2>showPicker</button>
+<input type=file hidden id=f><input type=checkbox id=c><details id=d><summary id=s>x</summary>y</details>
+<script>
+var log=function(){console.log('SL '+[].slice.call(arguments).join(' '))},$=function(i){return document.getElementById(i)};
+function save(b,n){var u=URL.createObjectURL(b),a=document.createElement('a');a.href=u;a.download=n;document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(u)}
+b1.onclick=function(){
+ save(new Blob(['hello blob'],{type:'text/plain'}),'sl-one.txt');
+ save(new Blob([new Uint8Array([137,80,78,71,0,1,2,255])],{type:'image/png'}),'sl-two');
+ var a=document.createElement('a');a.href='data:text/csv;base64,YSxiCjEsMg==';a.download='sl-three.csv';a.dispatchEvent(new MouseEvent('click'));
+ log('page still here',location.pathname.slice(-14));
+};
+b2.onclick=function(){try{f.showPicker();log('picker asked')}catch(e){log('picker',e.name)}};
+f.addEventListener('cancel',function(){log('cancel event')});
+f.addEventListener('change',function(){var x=f.files[0];log('picked',x.name,x.size>0);f.value='';x.arrayBuffer().then(function(b){log('read',b.byteLength==x.size)})});
+try{f.showPicker();log('picker without tap BAD')}catch(e){log('without tap',e.name)}
+var n=0;c.addEventListener('change',function(){n++});
+c.dispatchEvent(new MouseEvent('click',{bubbles:true}));log('checkbox',c.checked,n);
+c.dispatchEvent(new Event('click'));log('plain event',c.checked,n);
+c.onclick=function(e){e.preventDefault()};log('cancelled',c.dispatchEvent(new MouseEvent('click',{cancelable:true})),c.checked);
+s.dispatchEvent(new MouseEvent('click',{bubbles:true}));log('details',d.open);
+var k=0;b2.addEventListener('click',function(){k++});var bb=document.createElement('button');bb.onclick=function(){k+=10;bb.click()};bb.click();log('nested',k);
+log('DONE');
+</script>

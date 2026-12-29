@@ -34,6 +34,16 @@
 #include "netsurf/download.h"
 #include "desktop/gui_internal.h"
 
+/** name for the next download, or NULL */
+static char *download_next_name;
+
+/* See download.h for documentation */
+void download_suggest_name(const char *name)
+{
+	free(download_next_name);
+	download_next_name = name != NULL && *name != 0 ? strdup(name) : NULL;
+}
+
 /**
  * A context for a download
  */
@@ -131,6 +141,7 @@ static nserror download_context_process_headers(download_context *ctx)
 		error = http_parameter_list_find_item(disposition->parameters, 
 				corestring_lwc_filename, &filename_value);
 		if (error == NSERROR_OK) {
+			free(ctx->filename);
 			ctx->filename = download_parse_filename(
 					lwc_string_data(filename_value));
 			lwc_string_unref(filename_value);
@@ -258,7 +269,8 @@ nserror download_context_create(llcache_handle *llcache,
 	ctx->parent = parent;
 	ctx->mime_type = NULL;
 	ctx->total_length = 0;
-	ctx->filename = NULL;
+	ctx->filename = download_next_name != NULL ?
+			strdup(download_next_name) : NULL;
 	ctx->window = NULL;
 
 	llcache_handle_change_callback(llcache, download_callback, ctx);

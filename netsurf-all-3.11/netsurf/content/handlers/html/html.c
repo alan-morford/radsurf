@@ -3292,6 +3292,18 @@ void html_file_input_set(struct dom_node *node, const char *paths, bool events)
 }
 
 /* exported interface documented in html/html.h */
+void html_file_input_cancelled(struct dom_node *node)
+{
+	dom_string *type = NULL;
+
+	if (dom_string_create((const uint8_t *) "cancel", 6, &type) !=
+			DOM_NO_ERR)
+		return;
+	fire_generic_dom_event(type, node, true, false);
+	dom_string_unref(type);
+}
+
+/* exported interface documented in html/html.h */
 bool html_file_input_alive(struct dom_node *node)
 {
 	html_content *c = NULL;

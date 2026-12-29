@@ -1542,7 +1542,8 @@ enyo.kind({
 	},
 	pickDone: function(inSender, inPaths) {
 		this.refocus();
-		if (this.picking && inPaths.length) {
+		if (this.picking) {
+			/* (none: the page is told it was cancelled) */
 			this.command("filesChosen", String(this.picking), inPaths.join("\n"));
 		}
 		this.picking = 0;

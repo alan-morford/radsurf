@@ -47,6 +47,7 @@
 #include "netsurf/content.h"
 #include "netsurf/misc.h"
 #include "desktop/gui_internal.h"
+#include "desktop/download.h"
 
 #include <dom/dom.h>
 #include <dom/bindings/hubbub/parser.h>
@@ -569,6 +570,56 @@ static duk_ret_t nsweb_blob_url(duk_context *ctx)
 	return 0;
 }
 
+/* was there a tap or key in the last ms? */
+static bool nsweb_recent_input(const html_content *c, unsigned int ms)
+{
+	uint64_t now;
+
+	nsu_getmonotonic_ms(&now);
+	return (c->webos_tap_ms != 0 && now - c->webos_tap_ms < ms) ||
+		(c->webos_key_ms != 0 && now - c->webos_key_ms < ms);
+}
+
+static struct browser_window *nsweb_ctx_win(duk_context *ctx,
+		html_content **hc);
+
+/* __nstapped(): did the user just do something on the page? */
+static duk_ret_t nsweb_tapped(duk_context *ctx)
+{
+	html_content *c = NULL;
+
+	(void) nsweb_ctx_win(ctx, &c);
+	duk_push_boolean(ctx, c != NULL && nsweb_recent_input(c, 5000));
+	return 1;
+}
+
+/* __nsdownload(url, name): save it as a file; only on a page the user is
+ * using, and only what the page could read itself */
+static duk_ret_t nsweb_download(duk_context *ctx)
+{
+	html_content *c = NULL;
+	struct browser_window *bw = nsweb_ctx_win(ctx, &c);
+	const char *s;
+	nsurl *u;
+
+	if (bw == NULL || c == NULL || c->webos_closed ||
+	    !nsweb_recent_input(c, 60000) ||
+	    nsurl_create(duk_safe_to_string(ctx, 0), &u) != NSERROR_OK)
+		return 0;
+	s = nsurl_access(u);
+	if (strncmp(s, "blob:", 5) == 0 || strncmp(s, "data:", 5) == 0 ||
+	    (strncmp(s, "http", 4) == 0 &&
+	     nsurl_compare(u, content_get_url(&c->base),
+			NSURL_SCHEME | NSURL_HOST | NSURL_PORT))) {
+		download_suggest_name(duk_safe_to_string(ctx, 1));
+		browser_window_navigate(bw, u, content_get_url(&c->base),
+				BW_NAVIGATE_DOWNLOAD, NULL, NULL, NULL);
+		download_suggest_name(NULL);
+	}
+	nsurl_unref(u);
+	return 0;
+}
+
 /* __nspickfiles(input): show the file picker, soon after a tap or key */
 static duk_ret_t nsweb_pick_files(duk_context *ctx)
 {
@@ -576,12 +627,8 @@ static duk_ret_t nsweb_pick_files(duk_context *ctx)
 	extern void webos_pick_files(struct dom_node *input);
 	dom_node *n = nsweb_file_input(ctx, 0);
 	html_content *c = n != NULL ? nsweb_node_html(n) : NULL;
-	uint64_t now;
 
-	nsu_getmonotonic_ms(&now);
-	if (c != NULL && !c->webos_closed &&
-	    ((c->webos_tap_ms != 0 && now - c->webos_tap_ms < 5000) ||
-	     (c->webos_key_ms != 0 && now - c->webos_key_ms < 5000)))
+	if (c != NULL && !c->webos_closed && nsweb_recent_input(c, 5000))
 		webos_pick_files(n);
 #endif
 	return 0;
@@ -6838,6 +6885,14 @@ void nsweb_install(duk_context *ctx)
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 	duk_push_string(ctx, "__nsbloburl");
 	duk_push_c_function(ctx, nsweb_blob_url, 5);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsdownload");
+	duk_push_c_function(ctx, nsweb_download, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nstapped");
+	duk_push_c_function(ctx, nsweb_tapped, 0);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 	duk_push_string(ctx, "__nspickfiles");

@@ -2468,8 +2468,12 @@ static void webos_files_chosen(int id, const char *paths)
 	if (n == NULL || id != pick_id)
 		return;
 	pick_node = NULL;
-	if (paths[0] != 0 && html_file_input_alive(n))
-		html_file_input_set(n, paths, true);
+	if (html_file_input_alive(n)) {
+		if (paths[0] != 0)
+			html_file_input_set(n, paths, true);
+		else
+			html_file_input_cancelled(n);
+	}
 	dom_node_unref(n);
 }
 

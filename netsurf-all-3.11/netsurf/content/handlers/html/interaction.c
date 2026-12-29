@@ -1367,6 +1367,51 @@ link_mouse_action(html_content *html,
 
 
 
+#ifdef __webos__
+static bool summary_node_named(dom_node *n, const char *name);
+
+/* was the link around n one that saves (<a download>)? */
+static bool html_link_saved(html_content *html, dom_node *n, nsurl *url)
+{
+	dom_node *up;
+	bool saved = false;
+
+	n = n != NULL ? dom_node_ref(n) : NULL;
+	while (n != NULL && !summary_node_named(n, "a") &&
+	       !summary_node_named(n, "area")) {
+		up = NULL;
+		if (dom_node_get_parent_node(n, &up) != DOM_NO_ERR)
+			up = NULL;
+		dom_node_unref(n);
+		n = up;
+	}
+	if (n == NULL)
+		return false;
+	if (html->jsthread != NULL) {
+		saved = js_call_with_node(html->jsthread, "__nsSaveLink", n);
+	} else {
+		/* (without scripts, by the name in the address) */
+		dom_string *name = NULL;
+		bool has = false;
+		if (dom_string_create((const uint8_t *) "download", 8,
+				&name) == DOM_NO_ERR) {
+			dom_element_has_attribute(n, name, &has);
+			dom_string_unref(name);
+		}
+		if (has && nsurl_compare(url, content_get_url(&html->base),
+				NSURL_SCHEME | NSURL_HOST | NSURL_PORT)) {
+			browser_window_navigate(html->bw, url,
+					content_get_url(&html->base),
+					BW_NAVIGATE_DOWNLOAD, NULL, NULL,
+					NULL);
+			saved = true;
+		}
+	}
+	dom_node_unref(n);
+	return saved;
+}
+#endif
+
 /* is n an element called name (case-insensitive)? */
 static bool summary_node_named(dom_node *n, const char *name)
 {
@@ -2656,6 +2701,10 @@ mouse_action_drag_none(html_content *html,
 		break;
 
 	case ACTION_GO:
+#ifdef __webos__
+		if (html_link_saved(html, mas.node, mas.link.url))
+			break;
+#endif
 		res = browser_window_navigate(
 				browser_window_find_target(bw,
 							   mas.link.target,

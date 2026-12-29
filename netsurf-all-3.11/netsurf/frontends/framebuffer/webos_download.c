@@ -84,6 +84,9 @@ static void download_notify(struct gui_download_window *dw,
 		if (u[i] != '"' && u[i] != '\\' && (unsigned char) u[i] >= 0x20)
 			uesc[n++] = u[i];
 	uesc[n] = '\0';
+	/* (there is no getting what a page made again) */
+	if (strncmp(uesc, "blob:", 5) == 0)
+		uesc[0] = '\0';
 	snprintf(json, sizeof json,
 		 "{\"id\":%d,\"state\":\"%s\",\"name\":\"%s\","
 		 "\"path\":\"%s/%s\",\"url\":\"%s\",\"got\":%llu,\"total\":%llu}",
@@ -195,7 +198,7 @@ webos_download_create(download_context *ctx, struct gui_window *parent)
 	}
 	dw->name = strrchr(dw->path, '/') + 1;
 
-	fprintf(stderr, "DOWNLOAD start %s (%llu bytes) from %s\n", dw->path,
+	fprintf(stderr, "DOWNLOAD start %s (%llu bytes) from %.300s\n", dw->path,
 		dw->total, nsurl_access(download_context_get_url(ctx)));
 	download_notify(dw, "start", NULL);
 	nsu_getmonotonic_ms(&dw->last_note);

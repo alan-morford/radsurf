@@ -4134,6 +4134,41 @@
     }
     return id;
   };
+  /* <a download> was followed: save where it points (HTML "download the
+   * hyperlink").  False: an ordinary link after all, as one to another
+   * site is */
+  var SAVEEXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/svg+xml': 'svg',
+    'application/pdf': 'pdf', 'application/zip': 'zip', 'application/json': 'json', 'text/plain': 'txt', 'text/csv': 'csv', 'text/html': 'html',
+    'audio/mpeg': 'mp3', 'video/mp4': 'mp4' };
+  function saveLink(a, href) {
+    var name = a.getAttribute('download'), type = '', b, id, m;
+    if (name === null || !win.__nsdownload) return false;
+    if (/^blob:/i.test(href)) {
+      b = blobs[href.replace(/#.*$/, '')];
+      if (!(b instanceof Blob)) return true;
+      type = b.type;
+      if (!name && b.name) name = b.name;
+      /* the page may take its address back at once: one of our own */
+      id = href.replace(/#.*$/, '') + '-save' + (++blobN);
+      if (b._d) win.__nsbloburl(id, type || 'application/octet-stream', b._d.id, b._d.a, b._d.e);
+      else win.__nsbloburl(id, type || 'application/octet-stream', b._b);
+      href = id;
+      setTimeout(function () { win.__nsbloburl(id); }, 30000);
+    } else if ((m = /^data:([^;,]*)/i.exec(href))) type = m[1];
+    else {
+      try { if (new URLc(href).origin !== win.location.origin) return false; } catch (e) { return false; }
+      win.__nsdownload(href, name);
+      return true;
+    }
+    type = type.toLowerCase().replace(/\s*;.*$/, '');
+    if (!name) name = 'download';
+    if (!/\.[a-z0-9]{1,8}$/i.test(name) && SAVEEXT[type]) name += '.' + SAVEEXT[type];
+    win.__nsdownload(href, name);
+    return true;
+  }
+  Object.defineProperty(win, '__nsSaveLink', { configurable: true, value: function (a) {
+    try { return saveLink(a, new URLc(a.getAttribute('href'), doc.baseURI || String(win.location.href)).href); } catch (e) { return false; }
+  } });
   URLc.revokeObjectURL = function (id) { delete blobs[id]; if (win.__nsbloburl) win.__nsbloburl(String(id)); };
   try { Object.defineProperty(URLc, 'name', { value: 'URL' }); } catch (e) { /* ignore */ }
   force(win, 'URL', URLc);
@@ -6196,12 +6231,26 @@
   (function () {
     var HEP = win.HTMLElement && win.HTMLElement.prototype;
     if (!HEP) return;
-    var busy = false;
+    var dispatch = HEP.dispatchEvent;
     function tag(el) { return String(el.localName || el.nodeName || '').toLowerCase(); }
     force(HEP, 'click', function () {
       var el = this, t = tag(el), type = String(el.type || '').toLowerCase();
-      if (busy && el.__nsClicking) return;
+      if (el.__nsClicking) return;
       if (/^(button|input|select|textarea|optgroup|option|fieldset)$/.test(t) && el.disabled) return;
+      var e;
+      try { e = new win.MouseEvent('click', { bubbles: true, cancelable: true, composed: true, detail: 1, view: win }); }
+      catch (x) { e = doc.createEvent('Event'); e.initEvent('click', true, true); }
+      activate(el, e);
+    });
+    /* a page's own click event does what a click does (DOM 2.9) */
+    force(HEP, 'dispatchEvent', function (e) {
+      if (e && e.type === 'click' && !this.__nsClicking && win.MouseEvent && e instanceof win.MouseEvent) return activate(this, e);
+      return dispatch.call(this, e);
+    });
+    /* fire a click at el, then what it is there for; false if cancelled */
+    function activate(el, e) {
+      var t = tag(el), type = String(el.type || '').toLowerCase();
+      if (el.disabled && /^(button|input|select|textarea)$/.test(t)) return dispatch.call(el, e);
       var chk = t === 'input' && (type === 'checkbox' || type === 'radio'), was = chk ? el.checked : null, prevRadio = null;
       if (chk) {
         if (type === 'radio') {
@@ -6209,16 +6258,17 @@
           el.checked = true;
         } else el.checked = !was;
       }
-      var e;
-      try { e = new win.MouseEvent('click', { bubbles: true, cancelable: true, composed: true, detail: 1, view: win }); }
-      catch (x) { e = doc.createEvent('Event'); e.initEvent('click', true, true); }
-      el.__nsClicking = true; busy = true;
+      el.__nsClicking = true;
       var ok;
-      try { ok = el.dispatchEvent(e); } finally { el.__nsClicking = false; busy = false; }
+      try { ok = dispatch.call(el, e); } finally { el.__nsClicking = false; }
       if (!ok || e.defaultPrevented) {
         if (chk) { el.checked = was; if (prevRadio) prevRadio.checked = true; }
-        return;
+        return ok;
       }
+      follow(el, e, chk, was);
+      return ok;
+    }
+    function follow(el, e, chk, was) {
       if (chk) {
         if (was !== el.checked) {
           try { el.dispatchEvent(new win.Event('input', { bubbles: true })); el.dispatchEvent(new win.Event('change', { bubbles: true })); } catch (x) { /* ignore */ }
@@ -6233,6 +6283,7 @@
           /* (n.href may lack an empty fragment: a "#" link stays on the page) */
           var href = n.getAttribute('href');
           try { href = new URL(href, doc.baseURI || String(win.location.href)).href; } catch (x) { href = n.href || href; }
+          if (saveLink(n, href)) return;
           if (/^javascript:/i.test(href)) { try { (0, eval)(decodeURIComponent(href.slice(11))); } catch (x) { if (win.console) console.error(x); } }
           else if (n.getAttribute('target') === '_blank' && typeof win.open === 'function') win.open(href);
           else win.location.assign(href);
@@ -6259,6 +6310,15 @@
           return;
         }
       }
+    }
+    /* showPicker(): of the kinds with one of their own only files have one
+     * here; the others get the focus, and the keyboard or list with it */
+    var INP = win.HTMLInputElement && win.HTMLInputElement.prototype;
+    if (INP) force(INP, 'showPicker', function () {
+      if (this.disabled || this.readOnly) throw win.__nsDOMErr('InvalidStateError');
+      if (win.__nstapped && !win.__nstapped()) throw win.__nsDOMErr('NotAllowedError');
+      if (String(this.type).toLowerCase() === 'file') { if (win.__nspickfiles) win.__nspickfiles(this); }
+      else this.focus();
     });
   })();
 
