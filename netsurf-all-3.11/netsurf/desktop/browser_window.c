@@ -3165,6 +3165,7 @@ browser_window_get_features(struct browser_window *bw,
 	data->object = NULL;
 	data->main = NULL;
 	data->form_features = CTX_FORM_NONE;
+	data->text_lines = data->text_secret = data->text_empty = false;
 
 	return browser_window__get_contextual_content(bw,
 						      x / bw->scale,

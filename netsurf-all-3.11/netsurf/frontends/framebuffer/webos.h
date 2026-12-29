@@ -208,6 +208,10 @@ bool webos_gui_url_focused(void);
 /** raise or lower the keyboard as last wanted (a scheduled callback) */
 void webos_keyboard_apply(void *p);
 void webos_gui_paste(const char *text);
+
+/** the card looks whether the clipboard has anything ("pasteLook"): the key
+ * the system pastes with is not for the page */
+void webos_gui_paste_look(void);
 void webos_gui_reload(bool all);
 void webos_gui_toggle_site_js(void);
 /** ask the site showing for its mobile pages, or no longer */

@@ -166,6 +166,10 @@ struct browser_window_features {
 		CTX_FORM_TEXT,
 		CTX_FORM_FILE
 	} form_features;
+
+	/** for CTX_FORM_TEXT: has more than one line, is a password, has
+	 * nothing in it */
+	bool text_lines, text_secret, text_empty;
 };
 
 /**

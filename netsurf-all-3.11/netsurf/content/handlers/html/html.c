@@ -3065,6 +3065,15 @@ html_get_contextual_content(struct content *c, int x, int y,
 			case GADGET_TEXTAREA:
 			case GADGET_PASSWORD:
 				data->form_features = CTX_FORM_TEXT;
+				data->text_lines = box->gadget->type ==
+						GADGET_TEXTAREA;
+				data->text_secret = box->gadget->type ==
+						GADGET_PASSWORD;
+				data->text_empty =
+					box->gadget->data.text.ta == NULL ||
+					textarea_get_text(
+						box->gadget->data.text.ta,
+						NULL, 0) <= 1;
 				break;
 
 			case GADGET_FILE:

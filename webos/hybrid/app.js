@@ -1007,14 +1007,37 @@ enyo.kind({
 	 * at y.  It does not take the touches around it, so a finger can go
 	 * straight to the page (a selection arrow); the plugin closes it. */
 	editMenu: function(inJson) {
-		var t, k = 0, names = {cut: $L("Cut"), copy: $L("Copy"), paste: $L("Paste"),
-			selectAll: $L("Select All"), copyLink: $L("Copy Link")};
-		var bar = this.$.editItems, pop = this.$.editMenu, n, w, left;
+		var t, items, self = this, ask;
 		try {
 			t = enyo.json.parse(inJson);
 		} catch (e) {
 			return;
 		}
+		ask = this.menuAsk = (this.menuAsk || 0) + 1;
+		items = t.items || [];
+		if (this.clipFull || items.indexOf("paste") < 0) {
+			this.showEditMenu(t);
+			return;
+		}
+		/* Paste only if there is something to paste.  Nothing can be
+		 * asked about the clipboard but its text */
+		this.command("pasteLook");
+		this.readClipboard(function(v, done) {
+			self.clipFull = !!v;
+			if (self.menuAsk != ask) {
+				return true;	/* the finger went on: no menu */
+			}
+			t.items = v ? items : items.filter(function(i) { return i != "paste"; });
+			/* (once more with Paste, if it comes late) */
+			if (v || !done) {
+				self.showEditMenu(t);
+			}
+		});
+	},
+	showEditMenu: function(t) {
+		var k = 0, names = {cut: $L("Cut"), copy: $L("Copy"), paste: $L("Paste"),
+			selectAll: $L("Select All"), copyLink: $L("Copy Link")};
+		var bar = this.$.editItems, pop = this.$.editMenu;
 		if (!bar && pop.validateComponents) {
 			pop.validateComponents();
 			bar = this.$.editItems;
@@ -1036,24 +1059,31 @@ enyo.kind({
 		}
 		pop.openAt({left: t.x, top: t.y});
 		bar.render();
-		n = pop.hasNode();
-		if (n) {
-			/* as wide as its buttons */
-			w = 0;
-			bar.getControls().forEach(function(c) {
-				var cn = c.hasNode();
-				if (cn) {
-					cn.style.display = "inline-block";
-					w += cn.offsetWidth;
-				}
-			});
-			if (w > 0) {
-				n.style.width = w + "px";
-				n.style.minWidth = "0";
+		this.fitEditMenu(t.x, 5);
+	},
+	/* as wide as its buttons, centred on inX (they may not have a size
+	 * yet: again soon) */
+	fitEditMenu: function(inX, inTries) {
+		var pop = this.$.editMenu, n = pop.hasNode(), w = 0, left;
+		if (!n || !pop.isOpen) {
+			return;
+		}
+		this.$.editItems.getControls().forEach(function(c) {
+			var cn = c.hasNode();
+			if (cn) {
+				cn.style.display = "inline-block";
+				w += cn.offsetWidth;
 			}
-			w = n.offsetWidth;
-			left = Math.max(4, Math.min(t.x - Math.round(w / 2), window.innerWidth - w - 4));
-			n.style.left = left + "px";
+		});
+		if (w > 0) {
+			n.style.width = w + "px";
+			n.style.minWidth = "0";
+		}
+		w = n.offsetWidth;
+		left = Math.max(4, Math.min(inX - Math.round(w / 2), window.innerWidth - w - 4));
+		n.style.left = left + "px";
+		if (inTries > 0) {
+			setTimeout(enyo.bind(this, "fitEditMenu", inX, inTries - 1), 40);
 		}
 	},
 	/* {x, w, y, items: [{t: title, u: url}]}, or "" to close */
@@ -1109,6 +1139,7 @@ enyo.kind({
 		}
 	},
 	closeMenus: function() {
+		this.menuAsk = (this.menuAsk || 0) + 1;
 		this.$.urlList.close();
 		this.$.editMenu.close();
 		this.$.contextMenu.close();
@@ -1126,6 +1157,7 @@ enyo.kind({
 	},
 	/* plugin -> system clipboard */
 	setClipboard: function(inText) {
+		this.clipFull = !!inText;
 		enyo.dom.setClipboard(inText);
 		this.refocus();
 	},
@@ -1135,6 +1167,18 @@ enyo.kind({
 	 * plain "v"), so refocus() waits.  Asked again once if nothing came;
 	 * then the clipboard is empty. */
 	requestPaste: function() {
+		var self = this;
+		this.readClipboard(function(v, done) {
+			if (v) {
+				self.command("paste", v);
+			} else if (done) {
+				self.clipFull = false;
+			}
+		});
+	},
+	/* inThen(text, done): when there is text; without any after the first
+	 * try (return true to leave it at that) and after the last */
+	readClipboard: function(inThen) {
 		var t, tries = 0, self = this;
 		if (this.pasting) {
 			return;
@@ -1152,20 +1196,20 @@ enyo.kind({
 				if (document.activeElement !== t || tries == 16) {
 					t.select();
 				}
-				if (tries == 16) {
-					PalmSystem.paste();
+				if (tries != 16 || !inThen("", false)) {
+					if (tries == 16) {
+						PalmSystem.paste();
+					}
+					setTimeout(look, 25);
+					return;
 				}
-				setTimeout(look, 25);
-				return;
 			}
 			t.blur();
 			enyo.keyboard.resume();
 			document.body.removeChild(t);
 			self.pasting = false;
 			self.refocus();
-			if (v) {
-				self.command("paste", v);
-			}
+			inThen(v, true);
 		}
 		setTimeout(look, 10);
 	},

@@ -2567,6 +2567,8 @@ static void webos_run_command(char **a)
 	} else if (strcmp(a[0], "key") == 0) {
 		/* a hardware keyboard key the card caught (SDL keysym, char) */
 		inject_key(atoi(a[1]), atoi(a[2]));
+	} else if (strcmp(a[0], "pasteLook") == 0) {
+		webos_gui_paste_look();
 	} else if (strcmp(a[0], "paste") == 0) {
 		webos_gui_paste(a[1]);
 	} else if (strcmp(a[0], "editMenu") == 0) {

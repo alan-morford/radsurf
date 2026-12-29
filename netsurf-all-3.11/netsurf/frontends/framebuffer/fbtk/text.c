@@ -867,6 +867,24 @@ text_input_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 }
 
 /* exported function documented in fbtk.h */
+bool fbtk_text_select_all(fbtk_widget_t *widget)
+{
+	if (widget == NULL || widget->type != FB_WIDGET_TYPE_TEXT ||
+	    widget->u.text.text == NULL || widget->u.text.len <= 0)
+		return false;
+	widget->u.text.select_all = true;
+	widget->u.text.handles = true;
+	widget->u.text.drag = -1;
+	widget->u.text.menu_wanted = false;
+	widget->u.text.sel_s = 0;
+	widget->u.text.sel_e = widget->u.text.len;
+	widget->u.text.idx = widget->u.text.len;
+	text_place_caret(widget);
+	fbtk_request_redraw(widget);
+	return true;
+}
+
+/* exported function documented in fbtk.h */
 bool fbtk_text_take_menu(fbtk_widget_t *widget)
 {
 	bool m;

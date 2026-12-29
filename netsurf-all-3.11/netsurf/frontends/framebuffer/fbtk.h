@@ -588,6 +588,8 @@ void fbtk_writable_text(fbtk_widget_t *widget, fbtk_enter_t enter, void *pw);
 void fbtk_set_text(fbtk_widget_t *widget, const char *text);
 
 #ifdef __webos__
+/** select all of a writable text, with arrows; false if it is empty */
+bool fbtk_text_select_all(fbtk_widget_t *widget);
 /** the edit menu should show for a writable text's selection (once) */
 bool fbtk_text_take_menu(fbtk_widget_t *widget);
 /** a writable text's selected text (to free), or NULL */

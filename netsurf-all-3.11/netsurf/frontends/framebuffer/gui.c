@@ -1607,6 +1607,12 @@ static bool webos_is_paste_key(const nsfb_event_t *ev)
 }
 
 /* exported interface documented in webos.h */
+void webos_gui_paste_look(void)
+{
+	nsu_getmonotonic_ms(&paste_asked_ms);
+}
+
+/* exported interface documented in webos.h */
 void webos_gui_paste(const char *text)
 {
 	paste_asked_ms = 0;
@@ -2334,6 +2340,9 @@ static struct {
 	struct gui_window *gw;
 	nsurl *link;            /* link under the long press, if any */
 	bool editable;          /* the long press was in a text field */
+	bool empty;             /* ... with nothing in it */
+	bool all;               /* ... all of which is selected */
+	bool secret;            /* ... for a password: not copied */
 	bool url;               /* the menu is for the address bar */
 	bool paste_url;         /* a requested paste goes to the address bar */
 	bool copy_only;         /* page text with arrows: just Copy */
@@ -2526,6 +2535,7 @@ static void selmenu_do(enum selmenu_item item)
 	case SM_SELECT_ALL:
 		browser_window_key_press(gw->bw, NS_KEY_SELECT_ALL);
 		/* offer copy for what is now selected */
+		selmenu.all = true;
 		framebuffer_schedule(50, selmenu_reshow, NULL);
 		break;
 	case SM_COPY_LINK:
@@ -2559,13 +2569,15 @@ static void selmenu_show(struct gui_window *gw, int fx, int fy)
 
 	if (selmenu.url) {
 		want[SM_CUT] = selmenu.url_sel;
-		want[SM_COPY] = true;
-		want[SM_PASTE] = true;
+		want[SM_COPY] = selmenu.url_sel;
+		want[SM_PASTE] = true;	/* (the card knows if there is any) */
 		want[SM_SELECT_ALL] = false;
 		want[SM_COPY_LINK] = false;
 	} else {
 		want[SM_CUT] = (ef & BW_EDITOR_CAN_CUT) != 0;
 		want[SM_COPY] = (ef & BW_EDITOR_CAN_COPY) != 0;
+		if (selmenu.editable && (selmenu.empty || selmenu.secret))
+			want[SM_CUT] = want[SM_COPY] = false;
 		if (selmenu.copy_only) {
 			want[SM_CUT] = false;
 			want[SM_PASTE] = false;
@@ -2574,7 +2586,8 @@ static void selmenu_show(struct gui_window *gw, int fx, int fy)
 		}
 		want[SM_PASTE] = selmenu.editable &&
 			(ef & BW_EDITOR_CAN_PASTE) != 0 && !selmenu.copy_only;
-		want[SM_SELECT_ALL] = !selmenu.copy_only;
+		want[SM_SELECT_ALL] = !selmenu.copy_only &&
+			!(selmenu.editable && (selmenu.empty || selmenu.all));
 		want[SM_COPY_LINK] = selmenu.link != NULL &&
 			!selmenu.copy_only;
 	}
@@ -2673,7 +2686,8 @@ static void selh_menu(struct gui_window *gw)
 }
 
 /*
- * Tap and hold in the address bar offers Copy / Paste.
+ * Tap and hold in the address bar selects all of it and offers Cut / Copy /
+ * Paste; just Paste when it is empty.
  */
 static fbtk_callback url_text_click;
 static struct gui_window *url_lp_gw;
@@ -2694,7 +2708,7 @@ static void url_longpress(void *p)
 	selmenu.editable = false;
 	selmenu.copy_only = false;
 	selmenu.url = true;
-	selmenu.url_sel = false;
+	selmenu.url_sel = fbtk_text_select_all(gw->url);
 	selmenu_show(gw, fbtk_get_absx(gw->url) + url_lp_x - bx,
 		     WEBOS_TOOLBAR_HEIGHT + 4 - by);
 }
@@ -2900,6 +2914,34 @@ void webos_gui_save_image(const char *dir, const char *op)
 	webos_js_call("imageSaved", json);
 }
 
+/* the menu is about to be for this place in the page: is it a text field */
+static void selmenu_field(const struct browser_window_features *feat)
+{
+	selmenu.editable = feat->form_features == CTX_FORM_TEXT;
+	selmenu.empty = feat->text_empty;
+	selmenu.secret = feat->text_secret;
+	selmenu.all = false;
+}
+
+/* a word of a text field was selected by tapping it twice: the menu */
+static void double_tap_menu(struct gui_window *gw, int x, int y,
+		int fx, int fy)
+{
+	struct browser_window_features feat;
+
+	memset(&feat, 0, sizeof(feat));
+	browser_window_get_features(gw->bw, x, y, &feat);
+	if (feat.form_features != CTX_FORM_TEXT || feat.text_empty ||
+	    !(browser_window_get_editor_flags(gw->bw) & BW_EDITOR_CAN_COPY))
+		return;
+	selmenu_hide();
+	selmenu_forget_link();
+	selmenu.url = false;
+	selmenu.copy_only = false;
+	selmenu_field(&feat);
+	selmenu_show(gw, fx, fy);
+}
+
 static void touch_longpress(void *p)
 {
 	struct gui_window *gw = touch.gw;
@@ -2932,7 +2974,7 @@ static void touch_longpress(void *p)
 	selmenu.copy_only = false;
 	memset(&feat, 0, sizeof(feat));
 	browser_window_get_features(gw->bw, x, y, &feat);
-	selmenu.editable = (feat.form_features == CTX_FORM_TEXT);
+	selmenu_field(&feat);
 	if (!selmenu.editable &&
 	    ctx_menu_open(gw, x, y, fbtk_get_absx(touch.widget) + touch.sx,
 			  fbtk_get_absy(touch.widget) + touch.sy, &feat)) {
@@ -2948,8 +2990,11 @@ static void touch_longpress(void *p)
 		browser_window_mouse_click(gw->bw, BROWSER_MOUSE_PRESS_1, x, y);
 		browser_window_mouse_click(gw->bw, BROWSER_MOUSE_CLICK_1, x, y);
 	}
-	/* select the word under the finger */
-	browser_window_mouse_click(gw->bw, BROWSER_MOUSE_DOUBLE_CLICK, x, y);
+	/* all of a one line field, else the word under the finger */
+	selmenu.all = selmenu.editable && !feat.text_lines;
+	browser_window_mouse_click(gw->bw, selmenu.all ?
+			BROWSER_MOUSE_TRIPLE_CLICK :
+			BROWSER_MOUSE_DOUBLE_CLICK, x, y);
 
 	/* moving the finger now adjusts the selection */
 	gui_drag.state = GUI_DRAG_PRESSED;
@@ -3227,6 +3272,9 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	static struct {
 		enum { CLICK_SINGLE, CLICK_DOUBLE, CLICK_TRIPLE } type;
 		uint64_t time;
+#ifdef __webos__
+		int x, y;
+#endif
 	} last_click;
 
 	if (cbi->event->type != NSFB_EVENT_KEY_DOWN &&
@@ -3486,6 +3534,11 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		 * 0.5 seconds (500ms) between clicks
 		 */
 		if ((time_now < (last_click.time + 500)) &&
+#ifdef __webos__
+		    /* (quick taps on two things are not one double tap) */
+		    abs(cbi->x - last_click.x) < 40 &&
+		    abs(cbi->y - last_click.y) < 40 &&
+#endif
 		    (cbi->event->value.keycode != NSFB_KEY_MOUSE_4) &&
 		    (cbi->event->value.keycode != NSFB_KEY_MOUSE_5)) {
 			if (last_click.type == CLICK_SINGLE) {
@@ -3508,6 +3561,13 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		if (mouse) {
 			browser_window_mouse_click(gw->bw, mouse, x, y);
 		}
+#ifdef __webos__
+		if (last_click.type == CLICK_DOUBLE &&
+		    (mouse & BROWSER_MOUSE_CLICK_1))
+			double_tap_menu(gw, x, y, cbi->x, cbi->y);
+		last_click.x = cbi->x;
+		last_click.y = cbi->y;
+#endif
 
 		last_click.time = time_now;
 
