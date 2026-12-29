@@ -107,6 +107,7 @@ typedef enum {
 	NO_HSCROLL  = 1 << 20,	/* what hangs out to the right, or down, are only */
 	NO_VSCROLL  = 1 << 21,	/* absolute boxes placed by a box further out:
 				 * nothing to scroll to */
+	PLAY_BUTTON = 1 << 22,	/* <video> that a tap can play */
 	FLOAT_IN_LAYER = 1 << 16 /* float painted by a positioned box between
 				  * it and its float_container (in that box's
 				  * layer_floats), not by the container */
@@ -209,7 +210,7 @@ struct box {
 	/** for a box without a stacking context of its own: the highest
 	 * positive z-index among its descendants, painted with its parent's
 	 * stacking context (valid with HOIST_Z_DONE) */
-	short hoist_z;
+	int hoist_z;
 
 	/**
 	 * DOM node that generated this box or NULL
@@ -356,6 +357,9 @@ struct box {
 	unsigned int measured_layout;
 	int measured_width;
 	int measured_height;
+	/** The run over a line container it was laid out in (inline-blocks
+	 * and floats, see layout_inline_run) */
+	unsigned int laid_run;
 
 	/**
 	 * Margin: TOP, RIGHT, BOTTOM, LEFT.

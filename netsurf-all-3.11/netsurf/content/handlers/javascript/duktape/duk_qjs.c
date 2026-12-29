@@ -749,7 +749,7 @@ static char *dq_mod_normalize(JSContext *q, const char *base,
 /* 3: function source kept for obfuscated scripts (dq_keep_source) */
 /* 5: the script's text follows the bytecode; functions stripped of their
  * source read it from there when Function.prototype.toString asks */
-#define DQ_CACHE_FORMAT 5u
+#define DQ_CACHE_FORMAT 6u
 #define DQ_STR2(x) #x
 #define DQ_STR(x) DQ_STR2(x)
 #define QJS_VERSION_STR DQ_STR(QJS_VERSION_MAJOR) "." \
@@ -1073,20 +1073,14 @@ static bool dq_dynimport(JSContext *q, const char *base, const char *spec,
 {
 	struct dq_heap *h = JS_GetRuntimeOpaque(JS_GetRuntime(q));
 	JSValue g, f, args[2], r;
-	char *url;
-	struct dq_mod *m;
 
 	if (h == NULL || h->active == NULL)
 		return false;
-	url = dq_mod_normalize(q, base, spec, h);
-	if (url == NULL) {
-		JS_FreeValue(q, JS_GetException(q));
+	/* modern.js asks once it has defined the graph: the engine loads that.
+	 * (A module defined by another page is no reason not to ask it: its
+	 * text is let go once that page has compiled it) */
+	if (base != NULL && strcmp(base, "modern.js") == 0)
 		return false;
-	}
-	m = dq_mod_find(h, url);
-	js_free(q, url);
-	if (m != NULL)
-		return false;	/* defined: the engine loads it */
 	g = h->active->global;
 	f = JS_GetPropertyStr(q, g, "__nsimport");
 	if (!JS_IsFunction(q, f)) {

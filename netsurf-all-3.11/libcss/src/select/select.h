@@ -82,6 +82,8 @@ struct css_node_data {
 	uint32_t asked[4];		/* names rules wanted around it */
 	uint8_t client[2];		/* css_node_data_client() */
 	bool asked_nested;		/* and in :is() or :not() */
+	uint8_t sides;			/* start and end sides were used, in
+					 * 1: ltr, 2: rtl text; 0: none */
 	bool replay_overflow;
 	uint32_t taint_count;		/* tainting tests seen so far */
 	uint32_t replay_ctx;		/* serial of the context it is from */
@@ -98,6 +100,7 @@ struct revert_data {
  */
 typedef struct css_select_state {
 	void *node;			/* Node we're selecting for */
+	bool rtl;			/* which way its text goes, so far */
 	const css_media *media;		/* Currently active media spec */
 	const css_unit_ctx *unit_ctx;	/* Unit conversion context. */
 	css_select_results *results;	/* Result set to populate */

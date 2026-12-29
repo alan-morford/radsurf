@@ -25932,7 +25932,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             if (next_token(s))
                 return -1;
         } else if (s->token.val == '[') {
-            int prev_op;
+            int prev_op, key_pos;
 
         parse_array_access:
             prev_op = get_prev_opcode(fd);
@@ -25941,12 +25941,19 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             }
             if (next_token(s))
                 return -1;
+            key_pos = fd->byte_code.size;
             if (js_parse_expr(s))
                 return -1;
             if (js_parse_expect(s, ']'))
                 return -1;
             if (prev_op == OP_get_super) {
                 emit_op(s, OP_get_super_value);
+            } else if (fd->last_opcode_pos == key_pos &&
+                       fd->byte_code.size == key_pos + 5 &&
+                       fd->byte_code.buf[key_pos] == OP_push_atom_value) {
+                /* NetSurf: a["name"] is a.name (scripts made hard to
+                   read have it all over) */
+                fd->byte_code.buf[key_pos] = OP_get_field;
             } else {
                 emit_op(s, OP_get_array_el);
             }
@@ -43771,11 +43778,10 @@ static int string_indexof_char(JSString *p, int c, int from)
                 return i;
         }
     } else {
-        if ((c & ~0xff) == 0) {
-            for (i = from; i < len; i++) {
-                if (str8(p)[i] == (uint8_t)c)
-                    return i;
-            }
+        if ((c & ~0xff) == 0 && from < len) {
+            const uint8_t *q = memchr(str8(p) + from, c, len - from);
+            if (q != NULL)
+                return q - str8(p);
         }
     }
     return -1;
@@ -43791,8 +43797,12 @@ static int string_indexof(JSString *p1, JSString *p2, int from)
         j = string_indexof_char(p1, c, i);
         if (j < 0 || j + len2 > len1)
             break;
-        if (!string_cmp(p1, p2, j + 1, 1, len2 - 1))
+        if (!p1->is_wide_char && !p2->is_wide_char) {
+            if (!memcmp(str8(p1) + j + 1, str8(p2) + 1, len2 - 1))
+                return j;
+        } else if (!string_cmp(p1, p2, j + 1, 1, len2 - 1)) {
             return j;
+        }
     }
     return -1;
 }
@@ -43929,7 +43939,9 @@ static JSValue js_string_indexOf(JSContext *ctx, JSValueConst this_val,
         inc = 1;
     }
     ret = -1;
-    if (len >= v_len && inc * (stop - start) >= 0) {
+    if (!lastIndexOf) {
+        ret = string_indexof(p, p1, start);
+    } else if (len >= v_len && inc * (stop - start) >= 0) {
         for (i = start;; i += inc) {
             if (!string_cmp(p, p1, i, 0, v_len)) {
                 ret = i;
@@ -43995,7 +44007,9 @@ static JSValue js_string_includes(JSContext *ctx, JSValueConst this_val,
         }
         start = stop = pos;
     }
-    if (start >= 0 && start <= stop) {
+    if (magic == 0) {
+        ret = string_indexof(p, p1, start) >= 0;
+    } else if (start >= 0 && start <= stop) {
         for (i = start;; i++) {
             if (!string_cmp(p, p1, i, 0, v_len)) {
                 ret = 1;
@@ -44283,6 +44297,10 @@ static JSValue js_string_replace(JSContext *ctx, JSValueConst this_val,
             args[1] = js_int32(pos);
             args[2] = str;
             repl_str = JS_ToStringFree(ctx, JS_Call(ctx, replaceValue, JS_UNDEFINED, 3, args));
+        } else if (string_indexof_char(JS_VALUE_GET_STRING(replaceValue_str),
+                                       '$', 0) < 0) {
+            /* nothing in it to substitute */
+            repl_str = js_dup(replaceValue_str);
         } else {
             args[0] = search_str;
             args[1] = str;

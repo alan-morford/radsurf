@@ -19,14 +19,18 @@
 struct svgtiny_gradient_stop {
 	float offset;
 	svgtiny_colour color;
+	float alpha;
 };
 
-#define svgtiny_MAX_STOPS 10
 #define svgtiny_LINEAR_GRADIENT 0x2000000
 
 struct svgtiny_parse_state_gradient {
 	unsigned int linear_gradient_stop_count;
+	/* (of a radial one: cx, cy and r) */
 	dom_string *gradient_x1, *gradient_y1, *gradient_x2, *gradient_y2;
+	dom_string *gradient_fx, *gradient_fy;	/* or NULL: at the centre */
+	bool radial;
+	unsigned char spread;
 	struct svgtiny_gradient_stop gradient_stop[svgtiny_MAX_STOPS];
 	bool gradient_user_space_on_use;
 	struct {
@@ -58,6 +62,7 @@ struct svgtiny_parse_state {
 	bool evenodd;
 	float opacity;		/* of this and all it is in */
 	float fill_opacity, stroke_opacity;
+	float fill_colour_a, stroke_colour_a;	/* the alpha of rgba() */
 
 	/* gradients */
 	struct svgtiny_parse_state_gradient fill_grad;
@@ -95,8 +100,11 @@ char *svgtiny_strndup(const char *s, size_t n);
 void svgtiny_find_gradient(const char *id,
 		struct svgtiny_parse_state_gradient *grad,
 		struct svgtiny_parse_state *state);
-svgtiny_code svgtiny_add_path_linear_gradient(float *p, unsigned int n,
-		struct svgtiny_parse_state *state);
+struct svgtiny_gradient *svgtiny_make_gradient(const float *p, unsigned int n,
+		const struct svgtiny_parse_state_gradient *grad,
+		struct svgtiny_parse_state *state, svgtiny_colour *flat);
+void svgtiny_grad_defaults(struct svgtiny_parse_state_gradient *grad,
+		struct svgtiny_parse_state *state, bool radial);
 
 /* svgtiny_list.c */
 struct svgtiny_list *svgtiny_list_create(size_t item_size);

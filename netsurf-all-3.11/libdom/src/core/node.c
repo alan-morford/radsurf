@@ -2688,6 +2688,7 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 	}
 
 	if (evt->type == NULL || dom_string_byte_length(evt->type) == 0) {
+		evt->in_dispatch = false;
 		return DOM_UNSPECIFIED_EVENT_TYPE_ERR;
 	}
 
@@ -2776,6 +2777,10 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 			cb(evt, pw);
 		}
 	}
+
+	/* stopped before it was sent: no listener is called */
+	if (evt->stop_now == true || evt->stop == true)
+		goto cleanup;
 
 	/* The capture phase */
 	for (targetnr = ntargets; targetnr > 0; targetnr -= 2) {
@@ -2872,6 +2877,10 @@ cleanup:
 	evt->phase = 0;
 	evt->origin = NULL;
 	evt->in_dispatch = false;
+	/* stopping only counts for one dispatch: a page can hold an event
+	 * back and send the same one again later */
+	evt->stop = false;
+	evt->stop_now = false;
 	/* outside, a node of a shadow tree is known as the host */
 	if (_dom_shadow_used && !mutation && evt->target != NULL) {
 		dom_document_fragment *root;
@@ -2929,3 +2938,78 @@ dom_exception _dom_node_dispatch_node_change_event(dom_document *doc,
 	return DOM_NO_ERR;
 }
 
+
+/******************************************************************************
+ * Moving nodes between documents                                             *
+ ******************************************************************************/
+
+/* the tree under top, and top, belong to doc from now on */
+static void node_set_owner(dom_node_internal *top, struct dom_document *doc)
+{
+	dom_node_internal *n = top;
+
+	while (n != NULL) {
+		n->owner = doc;
+		if (n->type == DOM_ELEMENT_NODE) {
+			struct dom_element *e = (struct dom_element *) n;
+
+			_dom_element_set_owner(e, doc);
+			if (e->shadow != NULL) {
+				dom_node_internal *s =
+					(dom_node_internal *) e->shadow;
+				bool wait = s->pending_list.prev !=
+						&s->pending_list;
+				if (wait) {
+					list_del(&s->pending_list);
+					list_append(&doc->pending_nodes,
+							&s->pending_list);
+				}
+				node_set_owner(s, doc);
+			}
+		}
+		if (n->first_child != NULL) {
+			n = n->first_child;
+			continue;
+		}
+		while (n != top && n->next == NULL)
+			n = n->parent;
+		if (n == top)
+			break;
+		n = n->next;
+	}
+}
+
+/* exported function documented in dom/core/node.h */
+dom_exception dom_node_adopt_to(struct dom_node *node,
+		struct dom_document *doc)
+{
+	dom_node_internal *n = (dom_node_internal *) node, *was = NULL;
+	struct dom_document *old = n->owner;
+	dom_exception err;
+
+	if (n->type == DOM_DOCUMENT_NODE || n->type == DOM_DOCUMENT_TYPE_NODE ||
+	    n->type == DOM_ATTRIBUTE_NODE || old == NULL)
+		return DOM_NOT_SUPPORTED_ERR;
+	if (old == doc)
+		return DOM_NO_ERR;
+	dom_node_ref(node);
+	if (n->parent != NULL) {
+		err = dom_node_remove_child(n->parent, n, &was);
+		if (was != NULL)
+			dom_node_unref(was);
+		if (err != DOM_NO_ERR) {
+			dom_node_unref(node);
+			return err;
+		}
+	}
+	if (n->pending_list.prev != &n->pending_list) {
+		list_del(&n->pending_list);
+		list_append(&doc->pending_nodes, &n->pending_list);
+	}
+	node_set_owner(n, doc);
+	_dom_tree_changed();
+	dom_node_unref(node);
+	/* (it may have waited for this node only) */
+	_dom_document_try_destroy(old);
+	return DOM_NO_ERR;
+}

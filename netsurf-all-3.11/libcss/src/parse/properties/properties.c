@@ -214,7 +214,11 @@ const css_prop_handler property_handlers[LAST_PROP + 1 - FIRST_PROP] =
 	css__parse_animation_name,
 	css__parse_animation_fill_mode,
 	css__parse_animation_fill_mode,
-	css__parse_scrollbar_width
+	css__parse_scrollbar_width,
+	css__parse_text_shadow,
+	css__parse_color_scheme,
+	css__parse_outline_offset,
+	css__parse_object_position
 };
 
 /** Mapping from property bytecode index to bytecode unit class mask. */
@@ -370,6 +374,10 @@ const uint32_t property_unit_mask[CSS_N_PROPERTIES] = {
 	[CSS_PROP_NS_GRADIENT] = 0,
 	[CSS_PROP_NS_SHADOW] = 0,
 	[CSS_PROP_NS_CLIP] = 0,
+	[CSS_PROP_NS_TSHADOW] = 0,
+	[CSS_PROP_NS_OUTLINE_OFFSET] = UNIT_LENGTH,
+	[CSS_PROP_NS_OBJPOS_X] = UNIT_LENGTH | UNIT_PCT,
+	[CSS_PROP_NS_OBJPOS_Y] = UNIT_LENGTH | UNIT_PCT,
 	[CSS_PROP_NS_ANIM_NAME] = 0,
 	[CSS_PROP_NS_ANIM_FILL] = 0,
 	[CSS_PROP_NS_TRANSLATE_Y] = UNIT_LENGTH | UNIT_PCT,

@@ -2542,3 +2542,18 @@ bool attributes_equal(void *p1, void *p2)
 }
 /*------------------ End of namednodemap functions -----------------------*/
 
+
+/* see core/element.h */
+void _dom_element_set_owner(struct dom_element *ele, struct dom_document *doc)
+{
+	dom_attr_list *l = ele->attributes;
+
+	if (l != NULL) do {
+		dom_node_internal *a = (dom_node_internal *) l->attr, *t;
+
+		a->owner = doc;
+		for (t = a->first_child; t != NULL; t = t->next)
+			t->owner = doc;
+		l = (dom_attr_list *) l->list.next;
+	} while (l != ele->attributes);
+}

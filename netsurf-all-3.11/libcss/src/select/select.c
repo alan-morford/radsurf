@@ -167,6 +167,9 @@ typedef struct css_select_rule_source {
 } css_select_rule_source;
 
 
+/* set by css_select_parent_rtl() */
+static bool css__parent_rtl;
+
 static css_error set_hint(css_select_state *state, css_hint *hint);
 static css_error set_initial(css_select_state *state,
 		uint32_t prop, css_pseudo_element pseudo,
@@ -853,6 +856,11 @@ static css_error css_select_style__get_sharable_node_data_for_candidate(
 	if (node_data->replay_ctx != ctx->serial)
 		return CSS_OK;
 
+	/* its start side was another one */
+	if (node_data->sides != 0 &&
+	    node_data->sides != (css__parent_rtl ? 2 : 1))
+		return CSS_OK;
+
 	/* a cousin may be in another container, of another size */
 	if (type == CANDIDATE_COUSIN &&
 	    (node_data->flags & CSS_NODE_FLAGS_TAINT_CONTAINER))
@@ -1211,6 +1219,7 @@ static css_error css_select__initialise_selection_state(
 	state->cust_alloc = CSS_VAR_CUSTOM_MAX;
 	state->node = node;
 	state->is_root = (parent == NULL);
+	state->rtl = css__parent_rtl;
 	state->media = media;
 	state->unit_ctx = unit_ctx;
 	state->handler = handler;
@@ -1734,6 +1743,7 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 		memcpy(state.node_data->asked, share->asked,
 				sizeof(share->asked));
 		state.node_data->asked_nested = share->asked_nested;
+		state.node_data->sides = share->sides;
 		state.node_data->vars_any = share->vars_any;
 		memcpy(state.node_data->client, share->client,
 				sizeof(share->client));
@@ -3186,6 +3196,10 @@ css_select_results *css_select_results_again(const void *libcss_node_data,
 	    (!nd->vars_any &&
 	     nd->vars_base != (parent != NULL ? parent->i.vars : NULL)))
 		return NULL;
+	if (nd->sides != 0 && nd->sides != (parent != NULL &&
+			css_computed_direction(parent) == CSS_DIRECTION_RTL ?
+			2 : 1))
+		return NULL;
 	r = calloc(1, sizeof(*r));
 	if (r == NULL)
 		return NULL;
@@ -3258,6 +3272,9 @@ bool css_node_data_same_styles(const void *a, const void *b)
 
 	if (x == NULL || y == NULL)
 		return x == y;
+	/* (made for its bloom filter alone, no style to be outdated) */
+	if (x->partial.styles[0] == NULL || y->partial.styles[0] == NULL)
+		return true;
 	/* (partial styles are interned) */
 	return memcmp(x->partial.styles, y->partial.styles,
 			sizeof(x->partial.styles)) == 0;
@@ -4021,6 +4038,36 @@ css_error match_detail(css_select_ctx *ctx, void *node,
 	return error;
 }
 
+/* exported function documented in libcss/select.h */
+void css_select_parent_rtl(bool rtl)
+{
+	css__parent_rtl = rtl;
+}
+
+/* the property for the side opposite, left or right */
+static opcode_t opposite_side(opcode_t op)
+{
+	static const uint16_t pair[][2] = {
+		{ CSS_PROP_LEFT, CSS_PROP_RIGHT },
+		{ CSS_PROP_MARGIN_LEFT, CSS_PROP_MARGIN_RIGHT },
+		{ CSS_PROP_PADDING_LEFT, CSS_PROP_PADDING_RIGHT },
+		{ CSS_PROP_BORDER_LEFT_WIDTH, CSS_PROP_BORDER_RIGHT_WIDTH },
+		{ CSS_PROP_BORDER_LEFT_STYLE, CSS_PROP_BORDER_RIGHT_STYLE },
+		{ CSS_PROP_BORDER_LEFT_COLOR, CSS_PROP_BORDER_RIGHT_COLOR },
+		{ CSS_PROP_NS_RADIUS_TL, CSS_PROP_NS_RADIUS_TR },
+		{ CSS_PROP_NS_RADIUS_BL, CSS_PROP_NS_RADIUS_BR },
+	};
+	size_t i;
+
+	for (i = 0; i < N_ELEMENTS(pair); i++) {
+		if (op == pair[i][0])
+			return pair[i][1];
+		if (op == pair[i][1])
+			return pair[i][0];
+	}
+	return op;
+}
+
 css_error cascade_style(const css_style *style, css_select_state *state)
 {
 	css_style s = *style;
@@ -4034,9 +4081,26 @@ css_error cascade_style(const css_style *style, css_select_state *state)
 
 		op = getOpcode(opv);
 
+		if (getFlags(opv) & FLAG_START_SIDE) {
+			state->node_data->sides = css__parent_rtl ? 2 : 1;
+			/* (a var() declaration has claimed the side it is
+			 * written for) */
+			if (state->rtl && state->applying == NULL) {
+				op = opposite_side(op);
+				opv = buildOPV(op, getFlags(opv),
+						getValue(opv));
+			}
+		}
+
 		error = prop_dispatch[op].cascade(opv, &s, state);
 		if (error != CSS_OK)
 			return error;
+		if (op == CSS_PROP_DIRECTION &&
+		    state->current_pseudo == CSS_PSEUDO_ELEMENT_NONE) {
+			uint8_t dir = css_computed_direction(state->computed);
+			if (dir != CSS_DIRECTION_INHERIT)
+				state->rtl = dir == CSS_DIRECTION_RTL;
+		}
 	}
 
 	return CSS_OK;

@@ -189,6 +189,7 @@ glyph8(nsfb_t *nsfb,
        nsfb_colour_t c)
 {
         PLOT_TYPE *pvideo;
+        unsigned int op;
         nsfb_colour_t fgcol;
         nsfb_colour_t abpixel; /* alphablended pixel */
         int xloop, yloop;
@@ -210,10 +211,14 @@ glyph8(nsfb_t *nsfb,
         pvideo = get_xy_loc(nsfb, loc->x0, loc->y0);
 
         fgcol = c & 0xFFFFFF;
+        /* the top byte is how transparent the text is */
+        op = 256 - (c >> 24);
 
         for (yloop = 0; yloop < height; yloop++) {
                 for (xloop = 0; xloop < width; xloop++) {
                         abpixel = ((unsigned)pixel[((yoff + yloop) * pitch) + xloop + xoff] << 24) | fgcol;
+                        if (op != 256)
+                                abpixel = (((abpixel >> 24) * op) >> 8 << 24) | fgcol;
                         if ((abpixel & 0xFF000000) != 0) {
                                 /* pixel is not transparent */
                                 if ((abpixel & 0xFF000000) != 0xFF000000) {

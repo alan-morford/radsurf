@@ -127,13 +127,7 @@ css_error css__parse_column_rule(css_language *c,
 	if (color) {
 		error = css__stylesheet_style_appendOPV(color_style,
 				CSS_PROP_COLUMN_RULE_COLOR, 0,
-				COLUMN_RULE_COLOR_SET);
-		if (error != CSS_OK)
-			goto css__parse_column_rule_cleanup;
-
-		/** TODO: initial colour should be the UA-defined initial
-		 *        value of the "color" property, not "0" */
-		error = css__stylesheet_style_append(color_style, 0x00000000);
+				COLUMN_RULE_COLOR_CURRENT_COLOR);
 		if (error != CSS_OK)
 			goto css__parse_column_rule_cleanup;
 	}

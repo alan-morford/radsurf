@@ -25,6 +25,7 @@
 #include <stdbool.h>
 #include <strings.h>
 #include <ctype.h>
+#include "javascript/js.h"
 #include "modscan.h"
 #include <stdio.h>
 #include <sys/stat.h>
@@ -35,6 +36,8 @@
 #include "utils/utf8.h"
 #include "utils/nsurl.h"
 #include "content/llcache.h"
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
 #include <openssl/sha.h>
 #include "content/fetch.h"
 #include "utils/useragent.h"
@@ -584,6 +587,115 @@ static duk_ret_t nsweb_pick_files(duk_context *ctx)
 	return 0;
 }
 
+#ifdef __webos__
+/* (framebuffer/webos.h) */
+void webos_video_play(const char *url, const char *title,
+		const char *referer);
+void webos_video_message(const char *text);
+int webos_video_status(void);
+
+/* a page's sound is told of by the card (webos_audio.c) */
+void nsweb_audio_event(struct html_content *c, unsigned int id,
+		const char *what, double t, double dur)
+{
+	struct jsthread *th;
+	duk_context *ctx;
+
+	if (c == NULL || c->webos_closed || c->jsthread == NULL)
+		return;
+	th = c->jsthread;
+	ctx = dukky_thread_enter(th);
+	if (ctx == NULL)
+		return;
+	duk_push_global_object(ctx);
+	duk_get_prop_string(ctx, -1, "__nsaudioev");
+	if (duk_is_function(ctx, -1)) {
+		duk_push_number(ctx, id);
+		duk_push_string(ctx, what);
+		duk_push_number(ctx, t);
+		duk_push_number(ctx, dur);
+		(void) dukky_pcall(ctx, 4, true);
+	}
+	duk_pop_2(ctx);
+	dukky_thread_leave(th);
+}
+
+/* its bar on the page */
+void html_webos_redraw_node(struct html_content *c, struct dom_node *n)
+{
+	extern volatile int dukky_page_hidden;
+	extern struct box *box_for_node(struct dom_node *node);
+	struct box *b;
+
+	if (dukky_page_hidden || c->webos_closed || c->layout == NULL)
+		return;
+	b = box_for_node(n);
+	if (b != NULL && (b->flags & PLAY_BUTTON))
+		html__redraw_a_box(c, b);
+}
+
+/* __nsaudio(node, id, "play", url, pieces, at, volume): soon after a tap, or
+ * if the last sound was this page's; (node, id, what, value).  Whether it
+ * was done. */
+static duk_ret_t nsweb_audio(duk_context *ctx)
+{
+	extern bool webos_audio_owned(struct html_content *c);
+	extern void webos_audio_play(struct html_content *c,
+			struct dom_node *node, unsigned int id,
+			const char *url, const char *referer, bool pieces,
+			double at, double volume);
+	extern void webos_audio_command(struct html_content *c,
+			unsigned int id, const char *cmd, double value);
+	dom_node *n = nsweb_node_arg(ctx, 0);
+	html_content *c = n != NULL ? nsweb_node_html(n) : NULL;
+	unsigned int id = duk_to_uint32(ctx, 1);
+	const char *cmd = duk_to_string(ctx, 2);
+	uint64_t now;
+
+	duk_push_boolean(ctx, false);
+	if (c == NULL || c->webos_closed)
+		return 1;
+	if (strcmp(cmd, "play") != 0) {
+		webos_audio_command(c, id, cmd, duk_to_number(ctx, 3));
+	} else {
+		nsu_getmonotonic_ms(&now);
+		if (!webos_audio_owned(c) && (c->webos_tap_ms == 0 ||
+				now - c->webos_tap_ms > 8000))
+			return 1;
+		webos_audio_play(c, n, id, duk_to_string(ctx, 3),
+				nsurl_access(content_get_url(&c->base)),
+				duk_to_boolean(ctx, 4), duk_to_number(ctx, 5),
+				duk_to_number(ctx, 6));
+	}
+	duk_push_boolean(ctx, true);
+	return 1;
+}
+
+/* __nsvideo(url, title): play it in the Video Player, soon after a tap;
+ * (null, text): tell the user text; (): the state, 0 none or over,
+ * 1 being checked, 2 playing, 3 it could not be played */
+static duk_ret_t nsweb_video(duk_context *ctx)
+{
+	dom_node *n = nsweb_node_arg(ctx, 2);
+	html_content *c = n != NULL ? nsweb_node_html(n) : NULL;
+	uint64_t now;
+
+	nsu_getmonotonic_ms(&now);
+	if (duk_is_string(ctx, 1) && c != NULL && !c->webos_closed &&
+	    c->webos_tap_ms != 0 && now - c->webos_tap_ms < 5000) {
+		if (duk_is_string(ctx, 0))
+			webos_video_play(duk_get_string(ctx, 0),
+					duk_get_string(ctx, 1),
+					nsurl_access(content_get_url(
+							&c->base)));
+		else
+			webos_video_message(duk_get_string(ctx, 1));
+	}
+	duk_push_int(ctx, webos_video_status());
+	return 1;
+}
+#endif
+
 /* A request body from script: bytes, or an array of form fields
  * [name, value, file name, type], the value being text, a file's number or
  * bytes.  NULL if it is neither or on failure. */
@@ -991,6 +1103,129 @@ static duk_ret_t nsweb_digest(duk_context *ctx)
 	}
 	duk_qjs_push_bytes(ctx, md, bits == 1 ? 20 : bits / 8);
 	return 1;
+}
+
+static const EVP_MD *nsweb_md(int bits)
+{
+	switch (bits) {
+	case 1: return EVP_sha1();
+	case 256: return EVP_sha256();
+	case 384: return EVP_sha384();
+	case 512: return EVP_sha512();
+	}
+	return NULL;
+}
+
+/* __nsaes(encrypt, mode, key, iv, data, aad, tag bytes): AES in mode "gcm"
+ * (the tag follows the encrypted bytes), "cbc" or "ctr"; undefined if that
+ * fails, as when what is decrypted was tampered with */
+static duk_ret_t nsweb_aes(duk_context *ctx)
+{
+	int enc = duk_to_boolean(ctx, 0), n = 0, m = 0, ok;
+	const char *mode = duk_to_string(ctx, 1);
+	size_t klen = 0, ivlen = 0, len = 0, alen = 0;
+	const uint8_t *key = duk_qjs_get_bytes(ctx, 2, &klen);
+	const uint8_t *iv = duk_qjs_get_bytes(ctx, 3, &ivlen);
+	const uint8_t *in = duk_qjs_get_bytes(ctx, 4, &len);
+	const uint8_t *aad = duk_qjs_get_bytes(ctx, 5, &alen);
+	int tag = duk_to_int(ctx, 6);
+	bool gcm = strcmp(mode, "gcm") == 0, cbc = strcmp(mode, "cbc") == 0;
+	const EVP_CIPHER *ci;
+	EVP_CIPHER_CTX *c;
+	uint8_t *out, none = 0;
+
+	if (key == NULL || iv == NULL || ivlen == 0 ||
+	    (klen != 16 && klen != 24 && klen != 32) ||
+	    (!gcm && ivlen != 16) || len > 0x10000000 || alen > 0x10000000 ||
+	    (gcm && (tag < 4 || tag > 16)))
+		return 0;
+	if (in == NULL) {
+		in = &none;
+		len = 0;
+	}
+	if (gcm && !enc) {
+		if (len < (size_t) tag)
+			return 0;
+		len -= tag;
+	}
+	if (gcm)
+		ci = klen == 16 ? EVP_aes_128_gcm() :
+			klen == 24 ? EVP_aes_192_gcm() : EVP_aes_256_gcm();
+	else if (cbc)
+		ci = klen == 16 ? EVP_aes_128_cbc() :
+			klen == 24 ? EVP_aes_192_cbc() : EVP_aes_256_cbc();
+	else
+		ci = klen == 16 ? EVP_aes_128_ctr() :
+			klen == 24 ? EVP_aes_192_ctr() : EVP_aes_256_ctr();
+	out = malloc(len + 32);
+	c = EVP_CIPHER_CTX_new();
+	ok = out != NULL && c != NULL &&
+		EVP_CipherInit_ex(c, ci, NULL, NULL, NULL, enc) == 1 &&
+		(!gcm || EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_GCM_SET_IVLEN,
+				(int) ivlen, NULL) == 1) &&
+		EVP_CipherInit_ex(c, NULL, NULL, key, iv, enc) == 1 &&
+		(!gcm || enc || EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_GCM_SET_TAG,
+				tag, (void *) (in + len)) == 1) &&
+		(!gcm || aad == NULL || alen == 0 ||
+		 EVP_CipherUpdate(c, NULL, &n, aad, (int) alen) == 1);
+	n = 0;
+	ok = ok && (len == 0 ||
+			EVP_CipherUpdate(c, out, &n, in, (int) len) == 1) &&
+		EVP_CipherFinal_ex(c, out + n, &m) == 1;
+	n += m;
+	if (ok && gcm && enc) {
+		ok = EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_GCM_GET_TAG, tag,
+				out + n) == 1;
+		n += tag;
+	}
+	if (ok)
+		duk_qjs_push_bytes(ctx, out, n);
+	EVP_CIPHER_CTX_free(c);
+	free(out);
+	return ok ? 1 : 0;
+}
+
+/* __nshmac(bits, key, bytes) */
+static duk_ret_t nsweb_hmac(duk_context *ctx)
+{
+	const EVP_MD *md = nsweb_md(duk_to_int(ctx, 0));
+	size_t klen = 0, len = 0;
+	const uint8_t *key = duk_qjs_get_bytes(ctx, 1, &klen);
+	const uint8_t *in = duk_qjs_get_bytes(ctx, 2, &len);
+	unsigned char out[EVP_MAX_MD_SIZE], none = 0;
+	unsigned int n = 0;
+
+	if (md == NULL || klen > 0x10000000 ||
+	    HMAC(md, key != NULL ? key : &none, (int) klen,
+			in != NULL ? in : &none, len, out, &n) == NULL)
+		return 0;
+	duk_qjs_push_bytes(ctx, out, n);
+	return 1;
+}
+
+/* __nspbkdf2(bits, password, salt, iterations, bytes wanted) */
+static duk_ret_t nsweb_pbkdf2(duk_context *ctx)
+{
+	const EVP_MD *md = nsweb_md(duk_to_int(ctx, 0));
+	size_t plen = 0, slen = 0;
+	const uint8_t *pw = duk_qjs_get_bytes(ctx, 1, &plen);
+	const uint8_t *salt = duk_qjs_get_bytes(ctx, 2, &slen);
+	int iter = duk_to_int(ctx, 3), want = duk_to_int(ctx, 4);
+	unsigned char *out, none = 0;
+	bool ok;
+
+	if (md == NULL || iter < 1 || want < 1 || want > 65536 ||
+	    plen > 0x10000000 || slen > 0x10000000 ||
+	    (out = malloc(want)) == NULL)
+		return 0;
+	ok = PKCS5_PBKDF2_HMAC(pw != NULL ? (const char *) pw :
+			(const char *) &none, (int) plen,
+			salt != NULL ? salt : &none, (int) slen,
+			iter, md, want, out) == 1;
+	if (ok)
+		duk_qjs_push_bytes(ctx, out, want);
+	free(out);
+	return ok ? 1 : 0;
 }
 
 /* __nsads(): whether the user allowed adverts on this site */
@@ -3244,6 +3479,58 @@ static void nsweb_ser_children(struct nsweb_sb *b, dom_node *n, bool raw,
 
 static html_content *nsweb_node_html(dom_node *n);
 
+/* before n goes under parent: nodes are adopted when one of the two documents
+ * is not shown (DOMParser, createHTMLDocument); between two pages, each with
+ * its own scripts, they are not */
+void nsweb_adopt_for(dom_node *parent, dom_node *n)
+{
+	dom_document *to = NULL, *from = NULL;
+	dom_node_type t;
+	html_content *a, *b;
+
+	if (dom_node_get_node_type(parent, &t) != DOM_NO_ERR)
+		return;
+	if (t == DOM_DOCUMENT_NODE)
+		to = (dom_document *) dom_node_ref(parent);
+	else if (dom_node_get_owner_document(parent, &to) != DOM_NO_ERR)
+		to = NULL;
+	if (dom_node_get_node_type(n, &t) != DOM_NO_ERR ||
+	    t == DOM_DOCUMENT_NODE || t == DOM_DOCUMENT_TYPE_NODE ||
+	    t == DOM_ATTRIBUTE_NODE ||
+	    dom_node_get_owner_document(n, &from) != DOM_NO_ERR)
+		from = NULL;
+	if (to != NULL && from != NULL && to != from) {
+		dom_node *up = dom_node_ref(parent), *next;
+		/* (not into itself: the insertion refuses that) */
+		while (up != NULL && up != n) {
+			next = NULL;
+			(void) dom_node_get_parent_node(up, &next);
+			dom_node_unref(up);
+			up = next;
+		}
+		a = nsweb_node_html((dom_node *) to);
+		b = nsweb_node_html((dom_node *) from);
+		if (up == NULL && (a == NULL || b == NULL || a == b))
+			(void) dom_node_adopt_to((struct dom_node *) n, to);
+		if (up != NULL)
+			dom_node_unref(up);
+	}
+	if (to != NULL)
+		dom_node_unref(to);
+	if (from != NULL)
+		dom_node_unref(from);
+}
+
+/* __nsadoptnode(document, node) */
+static duk_ret_t nsweb_adopt_node(duk_context *ctx)
+{
+	dom_node *d = nsweb_node_arg(ctx, 0), *n = nsweb_node_arg(ctx, 1);
+
+	if (d != NULL && n != NULL)
+		nsweb_adopt_for(d, n);
+	return 0;
+}
+
 /* __nsgen(node): the page's DOM change counter (bumped on insertions and
  * on changes that may alter rendering), for caches kept in JavaScript */
 static duk_ret_t nsweb_gen(duk_context *ctx)
@@ -3616,26 +3903,20 @@ static void nsweb_viewport(html_content *c, int *w, int *h)
 	}
 }
 
-/* __nsmedia(document, query): does it match, as @media would have it? */
-static duk_ret_t nsweb_media(duk_context *ctx)
+static bool nsweb_media_matches(html_content *c, const char *q, size_t l)
 {
-	html_content *c = nsweb_node_html(nsweb_node_arg(ctx, 0));
-	duk_size_t l;
-	const char *q = duk_safe_to_lstring(ctx, 1, &l);
 	css_media media;
 	bool match = false;
 	char *f;
 	int w, h;
 
-	if (c == NULL)
-		return 0;
 	nsweb_viewport(c, &w, &h);
 	media = c->media;
 	media.width = INTTOFIX(w);
 	media.height = INTTOFIX(h);
 	f = css_flatten_media_query(q, l);
 	if (f == NULL)
-		return 0;
+		return false;
 	/* em and rem here are the initial font size, not the root's */
 	const css_unit_ctx unit = {
 		.viewport_width = media.width,
@@ -3652,7 +3933,27 @@ static duk_ret_t nsweb_media(duk_context *ctx)
 	else
 		css_media_query_matches(f, strlen(f), &unit, &media, &match);
 	free(f);
-	duk_push_boolean(ctx, match);
+	return match;
+}
+
+/* exported interface documented in html/box_special.h */
+bool html_media_matches(dom_node *node, const char *query)
+{
+	html_content *c = nsweb_node_html(node);
+
+	return c == NULL || nsweb_media_matches(c, query, strlen(query));
+}
+
+/* __nsmedia(document, query): does it match, as @media would have it? */
+static duk_ret_t nsweb_media(duk_context *ctx)
+{
+	html_content *c = nsweb_node_html(nsweb_node_arg(ctx, 0));
+	duk_size_t l;
+	const char *q = duk_safe_to_lstring(ctx, 1, &l);
+
+	if (c == NULL)
+		return 0;
+	duk_push_boolean(ctx, nsweb_media_matches(c, q, l));
 	return 1;
 }
 
@@ -3796,7 +4097,7 @@ static duk_ret_t nsweb_shadow(duk_context *ctx)
 	c = nsweb_node_html(n);
 	if (c != NULL) {
 		c->webos_shadow = true;
-		html_webos_document_changed(c);
+		html_webos_tree_changed(c);
 	}
 	duk_push_true(ctx);
 	return 1;
@@ -3833,7 +4134,7 @@ static duk_ret_t nsweb_adopt(duk_context *ctx)
 	}
 	html_shadow_adopt(c, (dom_document_fragment *) f, a, n);
 	free(a);
-	html_webos_document_changed(c);
+	html_webos_tree_changed(c);
 	return 0;
 }
 
@@ -4144,12 +4445,14 @@ static void nsweb_dump_more(FILE *f, html_content *c,
 {
 	static const char *const acont[] = { "", "normal", "flex-start",
 		"flex-end", "center", "space-between", "space-around",
-		"space-evenly" };
+		"space-evenly", "safe flex-end", "safe center" };
 	static const char *const aitem[] = { "", "normal", "flex-start",
-		"flex-end", "center", "baseline", "auto" };
+		"flex-end", "center", "baseline", "auto", "",
+		"safe flex-end", "safe center" };
 	static const char *const just[] = { "", "normal", "flex-end",
 		"center", "space-between", "space-around", "space-evenly",
-		"start", "end", "left", "right" };
+		"start", "end", "left", "right", "safe flex-end",
+		"safe center" };
 	static const char *const fdir[] = { "", "row", "row-reverse",
 		"column", "column-reverse" };
 	static const char *const fwrap[] = { "", "nowrap", "wrap",
@@ -4200,6 +4503,8 @@ static void nsweb_dump_more(FILE *f, html_content *c,
 #undef KW
 	fprintf(f, "box-sizing: %s ", css_computed_box_sizing(s) ==
 			CSS_BOX_SIZING_BORDER_BOX ? "border-box" : "content-box");
+	fprintf(f, "color-scheme: %s ", css_computed_color_scheme(s) ==
+			CSS_COLOR_SCHEME_DARK ? "dark" : "normal");
 	fprintf(f, "scrollbar-width: %s ", css_computed_scrollbar_width(s) ==
 			CSS_SCROLLBAR_WIDTH_NONE ? "none" : "auto");
 	fprintf(f, "pointer-events: %s ", css_computed_pointer_events(s) ==
@@ -4249,14 +4554,15 @@ static bool nsweb_box_current(html_content *c, const struct box *b)
 
 /* __nsrect(element, fresh): the element's border box in the current layout,
  * relative to the viewport: [left, top, width, height, border-left, -top,
- * -right, -bottom, scrollWidth, scrollHeight]; null when it has no box */
+ * -right, -bottom, scrollWidth, scrollHeight, inline, padding-left, -top,
+ * -right, -bottom]; null when it has no box */
 static duk_ret_t nsweb_rect(duk_context *ctx)
 {
 	dom_node *n = nsweb_node_arg(ctx, 0);
 	html_content *c = nsweb_node_html(n);
 	struct box *b = NULL;
 	int x0 = 0, y0 = 0, x1 = 0, y1 = 0, sx, sy;
-	int vals[11];
+	int vals[15];
 	duk_idx_t a;
 	int i;
 
@@ -4287,8 +4593,12 @@ static duk_ret_t nsweb_rect(duk_context *ctx)
 	vals[9] = b->padding[TOP] + b->height + b->padding[BOTTOM];
 	nsweb_scroll_extent(b, &vals[8], &vals[9]);
 	vals[10] = (b->type == BOX_INLINE) ? 1 : 0;
+	vals[11] = b->padding[LEFT];
+	vals[12] = b->padding[TOP];
+	vals[13] = b->padding[RIGHT];
+	vals[14] = b->padding[BOTTOM];
 	a = duk_push_array(ctx);
-	for (i = 0; i < 11; i++) {
+	for (i = 0; i < 15; i++) {
 		duk_push_int(ctx, vals[i]);
 		duk_put_prop_index(ctx, a, i);
 	}
@@ -4954,9 +5264,10 @@ static void nsweb_css_put(FILE *f, const char *p, const char *e)
 	}
 }
 
-/* the transition declarations of one sheet: for each
+/* the transition declarations of one sheet (anim: the animation ones, and the
+ * names of its keyframes, with "@keyframes" for the selector): for each
  * media (\035 media)* \037 selector \037 property \037 value \036 */
-static void nsweb_trans_scan(FILE *f, const char *p, size_t len)
+static void nsweb_trans_scan(FILE *f, const char *p, size_t len, bool anim)
 {
 	const char *e = p + len, *s = p, *at[16], *atend[16];
 	const char *sel = NULL, *selend = NULL;
@@ -4994,7 +5305,14 @@ static void nsweb_trans_scan(FILE *f, const char *p, size_t len)
 					at[depth] = s + 6;
 					atend[depth] = p;
 				} else if (memmem(s, p - s, "keyframes", 9)) {
+					const char *k = (const char *) memmem(s,
+							p - s, "keyframes", 9);
 					keyframes[depth + 1] = true;
+					if (anim) {
+						fputs("\037@keyframes\037", f);
+						nsweb_css_put(f, k + 9, p);
+						fputs("\037\036", f);
+					}
 				}
 				sel = NULL;
 			} else {
@@ -5011,7 +5329,9 @@ static void nsweb_trans_scan(FILE *f, const char *p, size_t len)
 			if (p - q > 8 && strncasecmp(q, "-webkit-", 8) == 0)
 				q += 8;
 			if (sel != NULL && depth > 0 && !keyframes[depth] &&
-			    p - q > 11 && strncasecmp(q, "transition", 10) == 0 &&
+			    p - q > 10 && (anim ?
+				strncasecmp(q, "animation", 9) == 0 :
+				strncasecmp(q, "transition", 10) == 0) &&
 			    (v = memchr(q, ':', p - q)) != NULL &&
 			    memmem(q, v - q, "timing", 6) == NULL &&
 			    memmem(q, v - q, "behavior", 8) == NULL) {
@@ -5038,7 +5358,8 @@ static void nsweb_trans_scan(FILE *f, const char *p, size_t len)
 	}
 }
 
-/* __nstransrules(document, sig): the transition declarations in the page's
+/* __nstransrules(document, sig, animations): the transition (or animation)
+ * declarations in the page's
  * sheets, after "sig\n"; undefined when sig says they are the same */
 static duk_ret_t nsweb_transrules(duk_context *ctx)
 {
@@ -5074,7 +5395,8 @@ static duk_ret_t nsweb_transrules(duk_context *ctx)
 			continue;
 		d = content_get_source_data(h->sheet, &dl);
 		if (d != NULL && dl > 0)
-			nsweb_trans_scan(f, (const char *) d, dl);
+			nsweb_trans_scan(f, (const char *) d, dl,
+					duk_to_boolean(ctx, 2));
 	}
 	fclose(f);
 	duk_push_lstring(ctx, buf, len);
@@ -5469,9 +5791,11 @@ bool nsweb_popup_close(struct browser_window *bw)
 }
 
 /* exported: a browser window is being destroyed */
+void nsweb_formnav_cancel(struct browser_window *bw, html_content *c);
 void nsweb_window_gone(struct browser_window *bw)
 {
 	struct nsweb_popup *p, *next;
+	nsweb_formnav_cancel(bw, NULL);
 	for (p = nsweb_popups; p != NULL; p = next) {
 		next = p->next;
 		if (p->opener == bw)
@@ -5893,11 +6217,26 @@ static bool nsweb_pua_at(const uint8_t *d, size_t len, size_t i)
 	return false;
 }
 
+/* "content" at d[i] is one letter or digit, content: "k" */
+static bool nsweb_one_letter_at(const uint8_t *d, size_t len, size_t i)
+{
+	uint8_t q;
+	if (i + 11 > len || strncasecmp((const char *)d + i, "content", 7) != 0)
+		return false;
+	for (i += 7; i < len && (d[i] == ' ' || d[i] == ':'); i++)
+		;
+	if (i + 2 >= len || (d[i] != '"' && d[i] != '\''))
+		return false;
+	q = d[i];
+	return isalnum(d[i + 1]) && d[i + 2] == q;
+}
+
 /* is family fam (len fl) an icon font in this sheet: named in a rule that
  * shows private-use characters, or in a ::before / ::after rule of a
- * sheet that has them (icon kits split the two) */
+ * sheet that has them (icon kits split the two), sheet_pua, or in one that
+ * shows a single letter (older icon fonts draw their pictures on those) */
 static bool nsweb_family_is_icon(const uint8_t *d, size_t len,
-		const char *fam, size_t fl)
+		const char *fam, size_t fl, bool sheet_pua)
 {
 	size_t i = 0, sel = 0;
 	bool in_pseudo = false;
@@ -5905,7 +6244,7 @@ static bool nsweb_family_is_icon(const uint8_t *d, size_t len,
 		return false;
 	for (i = 0; i < len; i++) {
 		size_t e, k;
-		bool pua = false, named = false;
+		bool pua = false, named = false, letter = false;
 		if (d[i] == '}') {
 			sel = i + 1;
 			continue;
@@ -5924,11 +6263,13 @@ static bool nsweb_family_is_icon(const uint8_t *d, size_t len,
 		for (e = i + 1; e < len && d[e] != '}' && d[e] != '{'; e++) {
 			if (!pua && nsweb_pua_at(d, len, e))
 				pua = true;
+			if (in_pseudo && !letter && (d[e] | 32) == 'c')
+				letter = nsweb_one_letter_at(d, len, e);
 			if (!named && e + fl <= len &&
 			    strncasecmp((const char *)d + e, fam, fl) == 0)
 				named = true;
 		}
-		if (named && (pua || in_pseudo))
+		if (named && (pua || letter || (in_pseudo && sheet_pua)))
 			return true;
 		sel = e < len && d[e] == '}' ? e + 1 : e;
 		i = e < len && d[e] == '{' ? e - 1 : e;
@@ -5995,13 +6336,14 @@ static void nsweb_fontfaces_sheet(duk_context *ctx, struct hlcache_handle *h,
 							break;
 						}
 				}
-				if (sheet_pua && fe - fs >= 2 && fe - fs < 80) {
+				if (fe - fs >= 2 && fe - fs < 80) {
 					char fam[80];
 					memcpy(fam, d + fs, fe - fs);
 					fam[fe - fs] = '\0';
 					/* names after the face itself */
 					icon = nsweb_family_is_icon(d + e,
-							len - e, fam, fe - fs);
+							len - e, fam, fe - fs,
+							sheet_pua == 1);
 				}
 			}
 			duk_push_boolean(ctx, icon);
@@ -6017,17 +6359,29 @@ static void nsweb_fontfaces_sheet(duk_context *ctx, struct hlcache_handle *h,
 	}
 }
 
-/* __nsfontfaces(): [[sheet URL, @font-face body]...] from the page's
- * style sheets, linked ones included */
+/* __nsfontfaces(seen): [[sheet URL, @font-face body]...] from the page's
+ * style sheets, linked ones included, with how many sheets have come as
+ * .ready; undefined when that is what the caller has seen already */
 static duk_ret_t nsweb_fontfaces(duk_context *ctx)
 {
 	html_content *c = NULL;
 	duk_uarridx_t n = 0;
 	unsigned int i;
+	unsigned int ready = 0;
+	size_t len;
 	(void) nsweb_ctx_win(ctx, &c);
+	for (i = 0; c != NULL && i < c->stylesheet_count; i++)
+		if (c->stylesheets[i].sheet != NULL &&
+		    content_get_source_data(c->stylesheets[i].sheet,
+				&len) != NULL)
+			ready++;
+	if (duk_is_number(ctx, 0) && duk_to_int(ctx, 0) == (int) ready)
+		return 0;
 	duk_push_array(ctx);
 	for (i = 0; c != NULL && i < c->stylesheet_count; i++)
 		nsweb_fontfaces_sheet(ctx, c->stylesheets[i].sheet, &n, 0);
+	duk_push_number(ctx, ready);
+	duk_put_prop_string(ctx, -2, "ready");
 	return 1;
 }
 #endif
@@ -6063,41 +6417,209 @@ static duk_ret_t nsweb_decode_enc(duk_context *ctx)
 }
 #endif
 
-/* __nsformnav(url, post, body): navigate this window for a form
- * submission made by script (form.submit(), requestSubmit()).  url is
- * absolute (for GET it already carries the query); post false = GET,
- * true with a string body = application/x-www-form-urlencoded (or
- * text/plain), true with an array of [name, value] = multipart. */
+/** a form submission by script on its way: only the last one goes (HTML,
+ * "plan to navigate"), and any other navigation of the window goes instead */
+static struct nsweb_fnav {
+	struct nsweb_fnav *next;
+	struct browser_window *bw;	/**< the window to navigate */
+	html_content *c;		/**< the page with the form */
+	nsurl *url, *ref;
+	char *body;
+	struct fetch_multipart_data *mp;
+} *nsweb_fnavs;
+
+static void nsweb_fnav_go(void *p);
+
+static void nsweb_fnav_free(struct nsweb_fnav *f)
+{
+	guit->misc->schedule(-1, nsweb_fnav_go, f);
+	nsurl_unref(f->url);
+	if (f->ref != NULL)
+		nsurl_unref(f->ref);
+	free(f->body);
+	fetch_multipart_data_destroy(f->mp);
+	free(f);
+}
+
+/** forget those for a window (gone or navigated) or of a page */
+void nsweb_formnav_cancel(struct browser_window *bw, html_content *c)
+{
+	struct nsweb_fnav **p = &nsweb_fnavs, *f;
+
+	while ((f = *p) != NULL) {
+		if ((bw != NULL && f->bw == bw) || (c != NULL && f->c == c)) {
+			*p = f->next;
+			nsweb_fnav_free(f);
+		} else {
+			p = &f->next;
+		}
+	}
+}
+
+static void nsweb_fnav_go(void *p)
+{
+	struct nsweb_fnav **q = &nsweb_fnavs, *f = p;
+
+	while (*q != NULL && *q != f)
+		q = &(*q)->next;
+	if (*q == NULL)
+		return;
+	*q = f->next;
+	browser_window_navigate(f->bw, f->url, f->ref, BW_NAVIGATE_HISTORY,
+			f->body, f->mp, NULL);
+	nsweb_fnav_free(f);
+}
+
+/* __nsframeurl(iframe): the address of the page in it; undefined without a
+ * window or page yet, false if it is another origin's */
+static duk_ret_t nsweb_frameurl(duk_context *ctx)
+{
+	html_content *c = NULL;
+	struct browser_window *bw = nsweb_ctx_win(ctx, &c);
+	struct nsurl *u, *mine;
+	const char *s;
+
+	bw = nsweb_iframe_bw(bw, nsweb_node_arg(ctx, 0));
+	if (bw == NULL || c == NULL || bw->current_content == NULL)
+		return 0;
+	u = hlcache_handle_get_url(bw->current_content);
+	mine = content_get_url(&c->base);
+	s = nsurl_access(u);
+	/* (blob: ones are of this page's making) */
+	if (strncmp(s, "about:", 6) == 0 || strncmp(s, "blob:", 5) == 0 ||
+	    nsurl_compare(mine, u, NSURL_SCHEME | NSURL_HOST | NSURL_PORT))
+		duk_push_string(ctx, s);
+	else
+		duk_push_false(ctx);
+	return 1;
+}
+
+/* __nsformnav(url, post, body[, target[, iframe, own]]): navigate for a form
+ * submission made by script (form.submit(), requestSubmit()).  With iframe,
+ * that frame of this page is navigated; own: by a form in it.  url is absolute (for GET
+ * it already carries the query); post false = GET, true with a string body =
+ * application/x-www-form-urlencoded (or text/plain), true with an array of
+ * [name, value] = multipart. */
 static duk_ret_t nsweb_formnav(duk_context *ctx)
 {
 	html_content *c = NULL;
 	struct browser_window *bw = nsweb_ctx_win(ctx, &c);
-	nsurl *url = NULL, *ref = NULL;
+	struct nsweb_fnav *f;
 	bool post = duk_to_boolean(ctx, 1);
-	char *body = NULL;
-	static char empty[] = "";
-	struct fetch_multipart_data *mp = NULL;
 
-	if (bw == NULL ||
-	    nsurl_create(duk_safe_to_string(ctx, 0), &url) != NSERROR_OK) {
-		duk_push_false(ctx);
+	duk_push_false(ctx);
+	if (bw == NULL || (f = calloc(1, sizeof *f)) == NULL)
+		return 1;
+	if (nsurl_create(duk_safe_to_string(ctx, 0), &f->url) != NSERROR_OK) {
+		free(f);
 		return 1;
 	}
-	if (post && duk_is_object(ctx, 2)) {
-		mp = nsweb_items(ctx, 2);
-	} else if (post) {
-		body = strdup(duk_safe_to_string(ctx, 2));
-	}
+	if (post && duk_is_object(ctx, 2))
+		f->mp = nsweb_items(ctx, 2);
+	else if (post)
+		f->body = strdup(duk_safe_to_string(ctx, 2));
+	if (post && f->mp == NULL && f->body == NULL)
+		f->body = strdup("");
 	if (c != NULL)
-		ref = content_get_url((struct content *)c);
-	browser_window_navigate(bw, url, ref, BW_NAVIGATE_HISTORY,
-			post ? (body != NULL ? body : (mp == NULL ? empty : NULL)) : NULL,
-			post ? mp : NULL, NULL);
-	free(body);
-	fetch_multipart_data_destroy(mp);
-	nsurl_unref(url);
+		f->ref = nsurl_ref(content_get_url((struct content *)c));
+	if (duk_is_object(ctx, 4)) {
+		struct browser_window *t = nsweb_iframe_bw(bw,
+				nsweb_node_arg(ctx, 4));
+		if (t == NULL) {
+			nsweb_fnav_free(f);
+			return 1;
+		}
+		bw = t;
+		/* (this page may send several of its frames somewhere) */
+		c = nsweb_h_html(t->current_content);
+		if (c != NULL && duk_to_boolean(ctx, 5)) {
+			if (f->ref != NULL)
+				nsurl_unref(f->ref);
+			f->ref = nsurl_ref(content_get_url(&c->base));
+		}
+	}
+	if (duk_is_string(ctx, 3) && duk_get_string(ctx, 3)[0] != '\0') {
+		struct browser_window *t = browser_window_find_target(bw,
+				duk_get_string(ctx, 3), BROWSER_MOUSE_CLICK_1);
+		if (t != NULL)
+			bw = t;
+	}
+	f->bw = bw;
+	f->c = c;
+	nsweb_formnav_cancel(bw, c);
+	f->next = nsweb_fnavs;
+	nsweb_fnavs = f;
+	guit->misc->schedule(0, nsweb_fnav_go, f);
 	duk_push_true(ctx);
 	return 1;
+}
+
+/** the button of the submit event being dispatched */
+struct dom_node *html_form_submitter;
+
+/* __nssubmitter(): that button, or null */
+static duk_ret_t nsweb_submitter(duk_context *ctx)
+{
+	if (html_form_submitter == NULL ||
+	    !dukky_push_node(ctx, html_form_submitter))
+		duk_push_null(ctx);
+	return 1;
+}
+
+/** whether custom elements may be in or below a node */
+static bool nsweb_custom_in(dom_node *root)
+{
+	dom_node *n = dom_node_ref(root);
+
+	while (n != NULL) {
+		dom_node_type t = DOM_TEXT_NODE;
+		dom_string *s = NULL;
+		dom_node *sr;
+
+		dom_node_get_node_type(n, &t);
+		if (t == DOM_ELEMENT_NODE &&
+		    dom_node_get_node_name(n, &s) == DOM_NO_ERR && s != NULL) {
+			bool ok = memchr(dom_string_data(s), '-',
+					dom_string_byte_length(s)) != NULL;
+			dom_string_unref(s);
+			if (!ok)
+				dom_element_has_attribute((dom_element *) n,
+						corestring_dom_is, &ok);
+			if (ok) {
+				dom_node_unref(n);
+				return true;
+			}
+		}
+		sr = (dom_node *) dom_node_shadow_root(n);
+		if (sr != NULL && nsweb_custom_in(sr)) {
+			dom_node_unref(n);
+			return true;
+		}
+		n = nsweb_next(root, n, true);
+	}
+	return false;
+}
+
+/* __nswatchcustom(): the page has custom elements: __nsCustomIn(node) is
+ * called when one may have been inserted (asking script about every node a
+ * page is made of cost ten seconds on a long one) */
+static duk_ret_t nsweb_watch_custom(duk_context *ctx)
+{
+	html_content *c = NULL;
+
+	(void) nsweb_ctx_win(ctx, &c);
+	if (c != NULL)
+		c->webos_custom = true;
+	duk_push_boolean(ctx, c != NULL);
+	return 1;
+}
+
+/** a node was inserted in a page with custom elements */
+void nsweb_custom_inserted(html_content *c, struct dom_node *node);
+void nsweb_custom_inserted(html_content *c, struct dom_node *node)
+{
+	if (c->jsthread != NULL && nsweb_custom_in(node))
+		js_call_with_node(c->jsthread, "__nsCustomIn", node);
 }
 
 #ifdef __webos__
@@ -6234,12 +6756,72 @@ static duk_ret_t nsweb_active(duk_context *ctx)
 }
 #endif
 
+/* __nsAttrOwner(attr) -> the element an attribute node is on, or null */
+static duk_ret_t nsweb_attr_owner(duk_context *ctx)
+{
+	dom_node *n = nsweb_node_arg(ctx, 0);
+	dom_node_type type;
+	struct dom_element *owner = NULL;
+
+	if (n == NULL || dom_node_get_node_type(n, &type) != DOM_NO_ERR ||
+	    type != DOM_ATTRIBUTE_NODE ||
+	    dom_attr_get_owner_element((struct dom_attr *) n, &owner) !=
+			DOM_NO_ERR || owner == NULL) {
+		duk_push_null(ctx);
+		return 1;
+	}
+	if (!dukky_push_node(ctx, (dom_node *) owner))
+		duk_push_null(ctx);
+	dom_node_unref(owner);
+	return 1;
+}
+
+/* __nsAttrRemove(element, attr): take an attribute that has a namespace
+ * (SVG's xlink:href) off its element; false for one that has none, which
+ * removeAttribute() finds by name */
+static duk_ret_t nsweb_attr_remove(duk_context *ctx)
+{
+	dom_node *el = nsweb_node_arg(ctx, 0), *n = nsweb_node_arg(ctx, 1);
+	dom_node_type et, at;
+	dom_string *ns = NULL, *local = NULL;
+	bool done = false;
+
+	if (el != NULL && n != NULL &&
+	    dom_node_get_node_type(el, &et) == DOM_NO_ERR &&
+	    et == DOM_ELEMENT_NODE &&
+	    dom_node_get_node_type(n, &at) == DOM_NO_ERR &&
+	    at == DOM_ATTRIBUTE_NODE &&
+	    dom_node_get_namespace(n, &ns) == DOM_NO_ERR && ns != NULL &&
+	    dom_node_get_local_name(n, &local) == DOM_NO_ERR && local != NULL)
+		done = dom_element_remove_attribute_ns(
+				(struct dom_element *) el, ns, local) ==
+				DOM_NO_ERR;
+	if (ns != NULL)
+		dom_string_unref(ns);
+	if (local != NULL)
+		dom_string_unref(local);
+	duk_push_boolean(ctx, done);
+	return 1;
+}
+
 /* exported interface documented in ns_web.h */
 void nsweb_install(duk_context *ctx)
 {
 	duk_qjs_wasm_install(ctx);
 	duk_push_string(ctx, "__nsformnav");
-	duk_push_c_function(ctx, nsweb_formnav, 3);
+	duk_push_c_function(ctx, nsweb_formnav, 6);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsframeurl");
+	duk_push_c_function(ctx, nsweb_frameurl, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nssubmitter");
+	duk_push_c_function(ctx, nsweb_submitter, 0);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nswatchcustom");
+	duk_push_c_function(ctx, nsweb_watch_custom, 0);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 	duk_push_string(ctx, "__nsfiles");
@@ -6263,6 +6845,14 @@ void nsweb_install(duk_context *ctx)
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 #ifdef __webos__
+	duk_push_string(ctx, "__nsaudio");
+	duk_push_c_function(ctx, nsweb_audio, 7);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsvideo");
+	duk_push_c_function(ctx, nsweb_video, 3);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 	duk_push_string(ctx, "__nsloginsubmit");
 	duk_push_c_function(ctx, nsweb_login_submit, 1);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
@@ -6289,7 +6879,7 @@ void nsweb_install(duk_context *ctx)
 #endif
 #ifdef __webos__
 	duk_push_string(ctx, "__nsfontfaces");
-	duk_push_c_function(ctx, nsweb_fontfaces, 0);
+	duk_push_c_function(ctx, nsweb_fontfaces, 1);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 #endif
@@ -6355,12 +6945,24 @@ void nsweb_install(duk_context *ctx)
 	duk_push_c_function(ctx, nsweb_digest, 2);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsaes");
+	duk_push_c_function(ctx, nsweb_aes, 7);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nshmac");
+	duk_push_c_function(ctx, nsweb_hmac, 3);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nspbkdf2");
+	duk_push_c_function(ctx, nsweb_pbkdf2, 5);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 	duk_push_string(ctx, "__nsoldcss");
 	duk_push_c_function(ctx, nsweb_oldcss, 2);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 	duk_push_string(ctx, "__nstransrules");
-	duk_push_c_function(ctx, nsweb_transrules, 2);
+	duk_push_c_function(ctx, nsweb_transrules, 3);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 	duk_push_string(ctx, "__nsordered");
@@ -6468,6 +7070,10 @@ void nsweb_install(duk_context *ctx)
 	duk_push_c_function(ctx, nsweb_composed, 1);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsadoptnode");
+	duk_push_c_function(ctx, nsweb_adopt_node, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 	duk_push_string(ctx, "__nsgen");
 	duk_push_c_function(ctx, nsweb_gen, 1);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
@@ -6554,6 +7160,14 @@ void nsweb_install(duk_context *ctx)
 	duk_push_c_function(ctx, nsweb_quirks, 1);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsAttrOwner");
+	duk_push_c_function(ctx, nsweb_attr_owner, 1);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
+	duk_push_string(ctx, "__nsAttrRemove");
+	duk_push_c_function(ctx, nsweb_attr_remove, 2);
+	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
+		     DUK_DEFPROP_HAVE_CONFIGURABLE);
 	duk_push_string(ctx, "__nsidx");
 	duk_push_c_function(ctx, nsweb_idx, 1);
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_WRITABLE |
@@ -6590,6 +7204,7 @@ void nsweb_install(duk_context *ctx)
 /* a page is being destroyed: drop the requests it made */
 void nsweb_html_gone(html_content *c)
 {
+	nsweb_formnav_cancel(NULL, c);
 	nsweb_frames_gone(c);
 	nsws_gone(NULL, c);
 	struct nsweb_dreq **dp = &nsweb_dreqs;

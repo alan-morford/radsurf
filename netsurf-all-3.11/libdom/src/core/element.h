@@ -53,6 +53,9 @@ dom_exception _dom_element_initialise(struct dom_document *doc,
 
 void _dom_element_finalise(struct dom_element *ele);
 
+/* give the attributes to another document (dom_node_adopt_to) */
+void _dom_element_set_owner(struct dom_element *ele, struct dom_document *doc);
+
 void _dom_element_destroy(struct dom_element *element);
 
 

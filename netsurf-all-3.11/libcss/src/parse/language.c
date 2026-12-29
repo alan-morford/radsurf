@@ -1698,7 +1698,7 @@ static css_error cssvar_emit(css_language *c, css_rule *rule,
 	while (end > 0 && pt[end - 1]->type == CSS_TOKEN_S)
 		end--;
 	if (end >= 2 && pt[end - 1]->type == CSS_TOKEN_IDENT &&
-	    lwc_string_length(pt[end - 1]->idata) == 8 &&
+	    lwc_string_length(pt[end - 1]->idata) == 9 &&
 	    strncasecmp(lwc_string_data(pt[end - 1]->idata),
 			"important", 9) == 0) {
 		int32_t bang = end - 2;
@@ -2282,7 +2282,8 @@ static bool calc_exact_prop(const lwc_string *name)
 		"max-width", "min-height", "max-height", "left", "right",
 		"top", "bottom", "flex", "flex-basis", "inline-size",
 		"block-size", "min-inline-size", "max-inline-size",
-		"min-block-size", "max-block-size", "translate" };
+		"min-block-size", "max-block-size", "translate",
+		"object-position", "background-position" };
 	const char *n = lwc_string_data(name);
 	size_t l = lwc_string_length(name), i;
 
@@ -3316,7 +3317,7 @@ static bool at_slotted(const parserutils_vector *vector, int32_t i)
  * node_has_state handler knows, or that never match */
 static bool state_pseudo_class(lwc_string *name)
 {
-	static const char *const names[] = { "placeholder-shown", "required",
+	static const char *const names[] = { "ns-dark", "placeholder-shown", "required",
 		"optional", "read-only", "read-write", "valid", "invalid",
 		"user-valid", "user-invalid", "in-range", "out-of-range",
 		"indeterminate", "default", "autofill", "-webkit-autofill",
@@ -4227,10 +4228,14 @@ fail:
 /******************************************************************************
  * Logical properties (padding-inline, margin-block, inset, inline-size, ...) *
  *                                                                            *
- * Mapped to the physical ones for horizontal, left-to-right text: a        *
+ * Mapped to the physical ones for horizontal, left-to-right text, with a   *
+ * flag by which left and right change places in text that goes the other   *
+ * way (cascade_style): a                                                    *
  * longhand is parsed under its physical name; a shorthand's one or two (or *
  * for inset, one to four) values are handed to each physical longhand.     *
  ******************************************************************************/
+
+uint8_t css__side_flag;
 
 struct logical_map {
 	const char *name;
@@ -4371,6 +4376,7 @@ static css_error parseLogical(css_language *c, const css_token *property,
 	bool important = false, inws = true;
 	const css_token *t;
 	css_error error = CSS_OK;
+	uint8_t side;
 	size_t k;
 
 	*handled = false;
@@ -4390,13 +4396,17 @@ static css_error parseLogical(css_language *c, const css_token *property,
 	if (m == NULL)
 		return CSS_INVALID;
 	*handled = true;
+	/* (inset names physical sides, for all that it is in this table) */
+	side = m->kind != 3 ? FLAG_START_SIDE : 0;
 
 	if (m->kind == 0) {
 		css_token phys = *property;
 		if (lwc_intern_string(m->phys[0], strlen(m->phys[0]),
 				&phys.idata) != lwc_error_ok)
 			return CSS_NOMEM;
+		css__side_flag = side;
 		error = parseProperty(c, &phys, vector, ctx, rule);
+		css__side_flag = 0;
 		lwc_string_unref(phys.idata);
 		return error;
 	}
@@ -4449,19 +4459,23 @@ static css_error parseLogical(css_language *c, const css_token *property,
 
 	if (m->kind == 2) {
 		/* border-inline: the whole value to both sides */
+		css__side_flag = side;
 		for (i = 0; i < 2 && error == CSS_OK; i++)
 			error = logical_one(c, m->phys[i], toks, 0, n,
 					important, rule);
+		css__side_flag = 0;
 		return error;
 	}
 	if (m->kind == 1) {
 		if (ncomp > 2)
 			goto invalid;
+		css__side_flag = side;
 		for (i = 0; i < 2 && error == CSS_OK; i++) {
 			int ci = ncomp == 2 ? i : 0;
 			error = logical_one(c, m->phys[i], toks, start[ci],
 					end[ci], important, rule);
 		}
+		css__side_flag = 0;
 		return error;
 	}
 	/* inset: top right bottom left, as margin */
@@ -4511,20 +4525,41 @@ static int32_t function_end(const parserutils_vector *vector, int32_t f)
 }
 
 
-/* is this FUNCTION token a linear gradient we can draw (not repeating)? */
-static bool token_is_linear_gradient(const css_token *t)
+/* the kind of gradient a FUNCTION token is, of those we can draw: 'l'inear,
+ * 'r'adial or 'c'onic, or 0; whether it repeats */
+static char gradient_kind(const css_token *t, bool *repeats)
 {
 	const char *d;
 	size_t l;
+
+	*repeats = false;
 	if (!token_is_gradient(t))
-		return false;
+		return 0;
 	d = lwc_string_data(t->idata);
 	l = lwc_string_length(t->idata);
-	if (l < 15 || strncasecmp(d + l - 15, "linear-gradient", 15) != 0)
-		return false;
-	if (l >= 25 && strncasecmp(d + l - 25, "repeating-", 10) == 0)
-		return false;
-	return true;
+	if (l >= 15 && strncasecmp(d + l - 15, "linear-gradient", 15) == 0) {
+		*repeats = l >= 25 &&
+				strncasecmp(d + l - 25, "repeating-", 10) == 0;
+		return 'l';
+	}
+	/* (the prefixed radial ones are written another way) */
+	if (l > 10 && strncasecmp(d, "repeating-", 10) == 0) {
+		*repeats = true;
+		d += 10;
+		l -= 10;
+	}
+	if (l == 15 && strncasecmp(d, "radial-gradient", 15) == 0)
+		return 'r';
+	if (l == 14 && strncasecmp(d, "conic-gradient", 14) == 0)
+		return 'c';
+	return 0;
+}
+
+/* is this FUNCTION token a gradient we can draw? */
+static bool token_is_linear_gradient(const css_token *t)
+{
+	bool repeats;
+	return gradient_kind(t, &repeats) != 0;
 }
 
 static bool tok_ident_is(const css_token *t, const char *w)
@@ -4572,10 +4607,176 @@ static int opposite_sides(int s)
 }
 
 /**
- * Compact text of a linear gradient (FUNCTION token at f, ')' at e):
- * "<flag><dir>;<aarrggbb>@<pos>;..." where dir is degrees (CSS angle,
+ * What comes before the stops of a radial-gradient():
+ * [ circle | ellipse || <extent> | <size>{1,2} ]? [ at <position> ]? ,
+ * As text: "r<shape><extent>,<w>,<h>,<x>,<y>" with shape c or e, extent s or
+ * f for the closest or farthest and S or C for side or corner, or L with the
+ * sizes; lengths are <n>% or <n>p.
+ */
+static bool radial_compact(css_language *c, const parserutils_vector *vector,
+		int32_t *posp, int32_t e, char *out, size_t len)
+{
+	int32_t pos = *posp;
+	char shape = 0, ext[3] = "fC";
+	char sz[2][20] = { "0p", "0p" }, at[2][20] = { "50%", "50%" };
+	int nsz = 0, nat = 0;
+	bool in_at = false, any = false, second_x = false;
+
+	for (; pos < e; pos++) {
+		const css_token *t = parserutils_vector_peek(vector, pos);
+		css_fixed v = 0;
+		uint32_t unit = UNIT_PX;
+		int32_t p2 = pos;
+		int side;
+		char *to;
+
+		if (t->type == CSS_TOKEN_S)
+			continue;
+		if (tokenIsChar(t, ',') && any)
+			break;
+		if (!in_at && tok_ident_is(t, "circle")) {
+			shape = 'c';
+		} else if (!in_at && tok_ident_is(t, "ellipse")) {
+			shape = 'e';
+		} else if (!in_at && tok_ident_is(t, "closest-side")) {
+			memcpy(ext, "sS", 2);
+		} else if (!in_at && tok_ident_is(t, "closest-corner")) {
+			memcpy(ext, "sC", 2);
+		} else if (!in_at && tok_ident_is(t, "farthest-side")) {
+			memcpy(ext, "fS", 2);
+		} else if (!in_at && tok_ident_is(t, "farthest-corner")) {
+			memcpy(ext, "fC", 2);
+		} else if (!in_at && tok_ident_is(t, "at")) {
+			in_at = true;
+		} else if (in_at && (side = tok_side(t)) != 0) {
+			/* (top and bottom are for y wherever they come) */
+			if (side & (1 | 4)) {
+				if (nat == 1 && !second_x)
+					nat = 1;
+				else if (nat == 0)
+					second_x = true;
+				strcpy(at[1], side == 1 ? "0%" : "100%");
+			} else {
+				strcpy(at[0], side == 8 ? "0%" : "100%");
+			}
+			if (++nat > 2)
+				return false;
+		} else if (in_at && tok_ident_is(t, "center")) {
+			if (++nat > 2)
+				return false;
+		} else if (t->type == CSS_TOKEN_PERCENTAGE ||
+				t->type == CSS_TOKEN_DIMENSION ||
+				t->type == CSS_TOKEN_NUMBER) {
+			if (css__parse_unit_specifier(c, vector, &p2, UNIT_PX,
+					&v, &unit) != CSS_OK ||
+			    (unit != UNIT_PCT && !(unit & UNIT_LENGTH)))
+				return false;
+			if (in_at) {
+				if (nat >= 2)
+					return false;
+				to = at[second_x ? 0 : nat];
+				nat++;
+			} else {
+				if (nsz >= 2 || v < 0)
+					return false;
+				to = sz[nsz++];
+			}
+			snprintf(to, 20, unit == UNIT_PCT ? "%g%%" : "%gp",
+					FIXTOFLT(v) * (unit == UNIT_PCT ||
+						unit == UNIT_PX ? 1 : 16));
+			pos = p2 - 1;
+		} else if (any) {
+			return false;
+		} else {
+			/* the stops: all is as it is by default */
+			snprintf(out, len, "refC,0p,0p,50%%,50%%");
+			return true;
+		}
+		any = true;
+	}
+	if (pos >= e || (in_at && nat == 0))
+		return false;
+	if (nsz == 1) {
+		if (shape == 'e' || strchr(sz[0], '%') != NULL)
+			return false;
+		shape = 'c';
+		strcpy(sz[1], sz[0]);
+	} else if (nsz == 2) {
+		if (shape == 'c')
+			return false;
+		shape = 'e';
+	}
+	if (nsz > 0)
+		memcpy(ext, "LL", 2);
+	if (shape == 0)
+		shape = 'e';
+	snprintf(out, len, "r%c%s,%s,%s,%s,%s", shape, ext, sz[0], sz[1],
+			at[0], at[1]);
+	*posp = pos + 1;
+	return true;
+}
+
+/**
+ * What comes before the stops of a conic-gradient():
+ * [ from <angle> ]? [ at <position> ]? ,
+ * As text: "k<degrees>,<x>,<y>".
+ */
+static bool conic_compact(css_language *c, const parserutils_vector *vector,
+		int32_t *posp, int32_t e, char *out, size_t len)
+{
+	int32_t pos = *posp;
+	float from = 0;
+	char at[112] = "refC,0p,0p,50%,50%";
+	const char *p = at;
+	const css_token *t = parserutils_vector_peek(vector, pos);
+	bool any = false;
+	int i;
+
+	if (tok_ident_is(t, "from")) {
+		css_fixed v = 0;
+		uint32_t unit = 0;
+		pos++;
+		while (pos < e && ((const css_token *) parserutils_vector_peek(
+				vector, pos))->type == CSS_TOKEN_S)
+			pos++;
+		if (css__parse_unit_specifier(c, vector, &pos, UNIT_DEG, &v,
+				&unit) != CSS_OK)
+			return false;
+		from = FIXTOFLT(v);
+		if (unit == UNIT_GRAD) from *= 0.9f;
+		else if (unit == UNIT_RAD) from *= 57.29578f;
+		else if (unit == UNIT_TURN) from *= 360.f;
+		else if (unit != UNIT_DEG && v != 0) return false;
+		any = true;
+		while (pos < e && ((const css_token *) parserutils_vector_peek(
+				vector, pos))->type == CSS_TOKEN_S)
+			pos++;
+		t = parserutils_vector_peek(vector, pos);
+	}
+	if (tok_ident_is(t, "at")) {
+		if (!radial_compact(c, vector, &pos, e, at, sizeof(at)))
+			return false;
+	} else if (any) {
+		if (t == NULL || !tokenIsChar(t, ','))
+			return false;
+		pos++;
+	}
+	for (i = 0; i < 3 && p != NULL; i++)
+		p = strchr(p, ',') != NULL ? strchr(p, ',') + 1 : NULL;
+	if (p == NULL)
+		return false;
+	snprintf(out, len, "k%g,%s", from, p);
+	*posp = pos;
+	return true;
+}
+
+/**
+ * Compact text of a gradient (FUNCTION token at f, ')' at e):
+ * "<flag><R when it repeats><dir>;<aarrggbb>@<pos>;..." where dir is degrees (CSS angle,
  * 0 = to top, clockwise) or c1..c4 (to top right, bottom right, bottom
- * left, top left) and pos is <n>% or <n>p (px) or ? (auto).
+ * left, top left) and pos is <n>% or <n>p (px) or ? (auto).  See also
+ * radial_compact() and conic_compact().  Several gradients of a background
+ * have a | between them: see pick_background_layer().
  */
 static bool gradient_compact(css_language *c,
 		const parserutils_vector *vector, int32_t f, int32_t e,
@@ -4583,17 +4784,25 @@ static bool gradient_compact(css_language *c,
 {
 	const css_token *t = parserutils_vector_peek(vector, f);
 	bool legacy = lwc_string_data(t->idata)[0] == '-';
-	char buf[1024], dir[16];
+	char buf[1024], dir[112];
 	size_t n = 0;
 	int32_t pos = f + 1;
 	int stops = 0;
+	bool repeats;
+	const char kind = gradient_kind(t, &repeats);
 
 #define SKIPWS() while (pos < e && ((const css_token *) \
 		parserutils_vector_peek(vector, pos))->type == CSS_TOKEN_S) pos++
 	snprintf(dir, sizeof(dir), "180");
 	SKIPWS();
 	t = parserutils_vector_peek(vector, pos);
-	if (t != NULL && t->type == CSS_TOKEN_DIMENSION) {
+	if (kind == 'c') {
+		if (!conic_compact(c, vector, &pos, e, dir, sizeof(dir)))
+			return false;
+	} else if (kind == 'r') {
+		if (!radial_compact(c, vector, &pos, e, dir, sizeof(dir)))
+			return false;
+	} else if (t != NULL && t->type == CSS_TOKEN_DIMENSION) {
 		css_fixed v = 0;
 		uint32_t unit = 0;
 		int32_t p2 = pos;
@@ -4638,7 +4847,8 @@ static bool gradient_compact(css_language *c,
 			return false;
 		pos++;
 	}
-	n = snprintf(buf, sizeof(buf), "%c%s", flag, dir);
+	n = snprintf(buf, sizeof(buf), "%c%s%s", flag, repeats ? "R" : "",
+			dir);
 
 	while (pos < e) {
 		uint16_t value = 0;
@@ -4692,7 +4902,15 @@ static bool gradient_compact(css_language *c,
 						CSS_OK) {
 					return false;
 				}
-				if (unit == UNIT_PCT)
+				if (kind == 'c' && (unit & UNIT_ANGLE)) {
+					float a = FIXTOFLT(v);
+					if (unit == UNIT_GRAD) a *= 0.9f;
+					else if (unit == UNIT_RAD)
+						a *= 57.29578f;
+					else if (unit == UNIT_TURN) a *= 360.f;
+					snprintf(ps, sizeof(ps), "%g%%",
+							a / 3.6f);
+				} else if (unit == UNIT_PCT)
 					snprintf(ps, sizeof(ps), "%g%%",
 							FIXTOFLT(v));
 				else if (unit == UNIT_PX)
@@ -4807,6 +5025,52 @@ static bool gradient_colour_token(css_language *c,
 	return true;
 }
 
+/* the gradients of the other layers of a background, added to the text of
+ * the one in layer main, topmost first, with a | before each: 'O' for those
+ * over the layer with the image or colour, 'U' for those under it.  (A
+ * background-size is that of the first layer for them all.) */
+static void add_gradient_layers(css_language *c,
+		const parserutils_vector *vector, const int32_t *ls,
+		const int32_t *le, int n, int pick, int main,
+		lwc_string **grad)
+{
+	char buf[4096];
+	size_t used = lwc_string_length(*grad);
+	lwc_string *all;
+	int k;
+
+	if (used >= sizeof(buf))
+		return;
+	memcpy(buf, lwc_string_data(*grad), used);
+	for (k = 0; k < n; k++) {
+		int32_t j = ls[k];
+		lwc_string *one = NULL;
+
+		while (j < le[k] && ((const css_token *)
+				parserutils_vector_peek(vector, j))->type ==
+				CSS_TOKEN_S)
+			j++;
+		if (k == main || k == pick || j >= le[k] ||
+		    !token_is_linear_gradient(
+				parserutils_vector_peek(vector, j)) ||
+		    !gradient_compact(c, vector, j, function_end(vector, j),
+				k < pick ? 'O' : 'U', &one))
+			continue;
+		if (used + 1 + lwc_string_length(one) <= sizeof(buf)) {
+			buf[used++] = '|';
+			memcpy(buf + used, lwc_string_data(one),
+					lwc_string_length(one));
+			used += lwc_string_length(one);
+		}
+		lwc_string_unref(one);
+	}
+	if (used > lwc_string_length(*grad) &&
+	    lwc_intern_string(buf, used, &all) == lwc_error_ok) {
+		lwc_string_unref(*grad);
+		*grad = all;
+	}
+}
+
 /* background / background-image: only one layer is drawn here, and no
  * gradient. With several comma-separated layers keep the first with a
  * url() (the photo under a gradient overlay, say), else the last (the
@@ -4917,6 +5181,9 @@ static parserutils_vector *pick_background_layer(css_language *c,
 						function_end(vector, gf),
 						flag, grad))
 					*grad = NULL;
+				else if (n > 1)
+					add_gradient_layers(c, vector, ls, le,
+						n, pick, order[q], grad);
 			}
 		}
 	}
@@ -5097,13 +5364,13 @@ static css_error parseNewKeyword(int prop, const css_token *t,
 		keyword = HEIGHT_AUTO;
 		break;
 	case MIN_HEIGHT:
-		keyword = MIN_HEIGHT_AUTO;
-		break;
+		break;	/* (matters when a height is given as well) */
 	case MAX_HEIGHT:
 		keyword = MAX_HEIGHT_NONE;
 		break;
 	case FLEX_BASIS:
-		keyword = FLEX_BASIS_CONTENT;
+		keyword = keyword == WIDTH_MIN_CONTENT ?
+				FLEX_BASIS_MIN_CONTENT : FLEX_BASIS_CONTENT;
 		break;
 	}
 	return css__stylesheet_style_appendOPV(style, op, 0, keyword);
@@ -5147,6 +5414,7 @@ css_error parseProperty(css_language *c, const css_token *property,
 	css_style *style = NULL;
 	const css_token *token;
 	uint16_t ws_part = 0xffff;
+	bool safe = false;
 
 	/* mask-image: url(icon) -- the common way to draw a single-colour
 	 * icon: a solid background cut to the image's shape. */
@@ -5172,6 +5440,38 @@ css_error parseProperty(css_language *c, const css_token *property,
 				&handled);
 		if (handled)
 			return le;
+	}
+
+	/* all: a CSS-wide keyword for every property but direction and
+	 * unicode-bidi (CSS Cascade 3.2) */
+	if (lwc_string_length(property->idata) == 3 &&
+	    strncasecmp(lwc_string_data(property->idata), "all", 3) == 0) {
+		enum flag_value fv;
+
+		token = parserutils_vector_iterate(vector, ctx);
+		fv = token != NULL ? get_css_flag_value(c, token) :
+				FLAG_VALUE__NONE;
+		if (fv == FLAG_VALUE__NONE)
+			return CSS_INVALID;
+		error = css__stylesheet_style_create(c->sheet, &style);
+		if (error != CSS_OK)
+			return error;
+		for (i = 0; i < CSS_N_PROPERTIES && error == CSS_OK; i++)
+			if (i != CSS_PROP_DIRECTION &&
+			    i != CSS_PROP_UNICODE_BIDI)
+				error = css_stylesheet_style_flag_value(style,
+						fv, i);
+		if (error == CSS_OK)
+			error = css__parse_important(c, vector, ctx, &flags);
+		consumeWhitespace(vector, ctx);
+		if (error == CSS_OK &&
+		    parserutils_vector_iterate(vector, ctx) != NULL)
+			error = CSS_INVALID;
+		if (error != CSS_OK) {
+			css__stylesheet_style_destroy(style);
+			return error;
+		}
+		goto append;
 	}
 
 	/* Find property index */
@@ -5269,13 +5569,16 @@ css_error parseProperty(css_language *c, const css_token *property,
 		}
 	}
 
-	/* alignment: "safe", "unsafe", "first" and "last" do not change what
-	 * is laid out here */
+	/* alignment: "unsafe", "first" and "last" do not change what is laid
+	 * out here (but for an item's last baseline, below) */
 	if (i == ALIGN_ITEMS || i == ALIGN_SELF || i == ALIGN_CONTENT ||
 			i == JUSTIFY_CONTENT) {
 		token = parserutils_vector_peek(vector, *ctx);
 		if (tokenIsWord(token, "safe") || tokenIsWord(token, "unsafe") ||
-		    tokenIsWord(token, "first") || tokenIsWord(token, "last")) {
+		    (i != ALIGN_ITEMS && i != ALIGN_SELF &&
+		     (tokenIsWord(token, "first") ||
+		      tokenIsWord(token, "last")))) {
+			safe = tokenIsWord(token, "safe");
 			parserutils_vector_iterate(vector, ctx);
 			consumeWhitespace(vector, ctx);
 		}
@@ -5297,10 +5600,37 @@ css_error parseProperty(css_language *c, const css_token *property,
 		} else {
 			error = parseNewKeyword(i, ft, style, &handled);
 		}
+		if (error == CSS_OK && !handled &&
+				(i == ALIGN_ITEMS || i == ALIGN_SELF) &&
+				(tokenIsWord(ft, "last") ||
+				 tokenIsWord(ft, "first"))) {
+			/* first baseline is baseline; last baseline is what
+			 * it falls back to, the end, where the last lines
+			 * of like items are in line too */
+			int32_t at = *ctx + 1;
+			consumeWhitespace(vector, &at);
+			if (tokenIsWord(parserutils_vector_peek(vector, at),
+					"baseline")) {
+				bool last = tokenIsWord(ft, "last");
+				error = css__stylesheet_style_appendOPV(style,
+					i == ALIGN_ITEMS ?
+					CSS_PROP_ALIGN_ITEMS :
+					CSS_PROP_ALIGN_SELF, 0,
+					last ? ALIGN_ITEMS_FLEX_END :
+					ALIGN_ITEMS_BASELINE);
+				*ctx = at;
+				handled = true;
+			}
+		}
 		if (handled)
 			parserutils_vector_iterate(vector, ctx);
 		else
 			error = handler(c, vector, ctx, style);
+		if (error == CSS_OK && safe && style->used == 1)
+			style->bytecode[0] = buildOPV(
+				getOpcode(style->bytecode[0]),
+				getFlags(style->bytecode[0]),
+				getValue(style->bytecode[0]) | VALUE_SAFE);
 		if (error == CSS_OK &&
 				(i == BACKGROUND || i == BACKGROUND_IMAGE))
 			error = fv != FLAG_VALUE__NONE ?

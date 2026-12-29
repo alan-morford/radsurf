@@ -101,6 +101,11 @@ int js_touch(jsthread *thread, struct dom_node *node, int phase, int x, int y, i
 	return 0;
 }
 
+bool js_call_with_node(jsthread *thread, const char *fn, struct dom_node *node)
+{
+	return false;
+}
+
 bool js_label_click(jsthread *thread, struct dom_node *control)
 {
 	return false;

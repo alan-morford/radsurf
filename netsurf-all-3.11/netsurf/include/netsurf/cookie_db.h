@@ -95,4 +95,13 @@ void urldb_save_cookies(const char *filename);
 
 
 
+/**
+ * Share cookies with the other processes that use the same cookie file.
+ * Call it after urldb_load_cookies().
+ *
+ * \param journal   file with the changes since the oldest of them started
+ * \param filename  the cookie file
+ */
+void urldb_share_cookies(const char *journal, const char *filename);
+
 #endif

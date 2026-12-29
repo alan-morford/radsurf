@@ -909,19 +909,32 @@ static nserror get_referer_header(nsurl *url, nsurl *referer, char **header_out)
 		match2 = false;
 	}
 	if (match == true || (match1 == true && match2 == true)) {
-		const size_t len = SLEN("Referer: ") +
-			nsurl_length(referer) + 1;
+		/* another origin is told only which site it was (the referrer
+		 * policy strict-origin-when-cross-origin, the default) */
+		char *site = NULL;
+		size_t site_len = 0;
+		const char *ref = nsurl_access(referer);
+		size_t len;
 
+		if (nsurl_compare(url, referer, NSURL_SCHEME | NSURL_HOST |
+				  NSURL_PORT) == false &&
+		    nsurl_get(referer, NSURL_SCHEME | NSURL_HOST | NSURL_PORT,
+			      &site, &site_len) == NSERROR_OK) {
+			ref = site;
+		}
+		len = SLEN("Referer: /") + strlen(ref) + 1;
 		header = malloc(len);
 		if (header == NULL) {
 			res = NSERROR_NOMEM;
 		} else {
-			snprintf(header, len, "Referer: %s",
-				 nsurl_access(referer));
+			snprintf(header, len, "Referer: %s%s", ref,
+				 site != NULL && (site_len == 0 ||
+				 site[site_len - 1] != '/') ? "/" : "");
 
 			*header_out = header;
 			res = NSERROR_OK;
 		}
+		free(site);
 	}
 
 
@@ -929,6 +942,40 @@ static nserror get_referer_header(nsurl *url, nsurl *referer, char **header_out)
 	lwc_string_unref(ref_scheme);
 
 	return res;
+}
+
+/**
+ * construct the Origin header of a form that is posted (Fetch, "append a
+ * request Origin header"): servers check it to know where a form came from
+ *
+ * \return the header, to be freed by the caller, or NULL for none
+ */
+static char *get_post_origin_header(nsurl *url, nsurl *referer)
+{
+	char *site = NULL, *header;
+	size_t len = 0;
+	const char *r = nsurl_access(referer);
+
+	/* (a page of no web origin, or a secure one posting to one that is
+	 * not, is not named) */
+	if (strncmp(r, "http", 4) != 0 ||
+	    (strncmp(r, "https:", 6) == 0 &&
+	     strncmp(nsurl_access(url), "https:", 6) != 0)) {
+		return strdup("Origin: null");
+	}
+	if (nsurl_get(referer, NSURL_SCHEME | NSURL_HOST | NSURL_PORT,
+		      &site, &len) != NSERROR_OK) {
+		return NULL;
+	}
+	while (len > 0 && site[len - 1] == '/') {
+		site[--len] = '\0';
+	}
+	header = malloc(SLEN("Origin: ") + len + 1);
+	if (header != NULL) {
+		sprintf(header, "Origin: %s", site);
+	}
+	free(site);
+	return header;
 }
 
 /**
@@ -960,7 +1007,7 @@ static nserror llcache_object_refetch(llcache_object *object)
 	}
 
 	/* Generate headers */
-	headers = malloc(5 * sizeof(char *));
+	headers = malloc(6 * sizeof(char *));
 	if (headers == NULL) {
 		return NSERROR_NOMEM;
 	}
@@ -1007,6 +1054,13 @@ static nserror llcache_object_refetch(llcache_object *object)
 				       object->fetch.referer,
 				       &headers[header_idx]) == NSERROR_OK) {
 			header_idx++;
+		}
+		if (object->fetch.post != NULL) {
+			headers[header_idx] = get_post_origin_header(
+					object->url, object->fetch.referer);
+			if (headers[header_idx] != NULL) {
+				header_idx++;
+			}
 		}
 	}
 	/* request destination, for the fetcher's Sec-Fetch-* headers */

@@ -2089,6 +2089,11 @@ static bool tap_is_control(dom_node *el)
 		    dom_element_has_attribute(el, corestring_dom_href,
 				&has) == DOM_NO_ERR)
 			hit = has;
+		if (strcasecmp(n, "VIDEO") == 0 ||
+		    strcasecmp(n, "AUDIO") == 0) {
+			struct box *b = box_for_node(el);
+			hit = b != NULL && (b->flags & PLAY_BUTTON);
+		}
 		if (strcasecmp(n, "INPUT") == 0) {
 			struct box *b = box_for_node(el);
 			hit = b != NULL && b->gadget != NULL &&
@@ -2623,8 +2628,20 @@ mouse_action_drag_none(html_content *html,
 		    mas.gadget.control->form->node != NULL)
 			html_login_submit(html, mas.gadget.control->form->node);
 #endif
+#ifdef __webos__
+		{
+			extern struct dom_node *html_form_submitter;
+			bool go;
+			html_form_submitter = mas.gadget.control->node;
+			go = form_submit_event(mas.gadget.control->form);
+			html_form_submitter = NULL;
+			if (!go)
+				break;
+		}
+#else
 		if (!form_submit_event(mas.gadget.control->form))
 			break;
+#endif
 		/* as the page has it now: the event may have changed it */
 		res = html_forms_refresh(html, mas.gadget.control->form,
 				mas.gadget.control);

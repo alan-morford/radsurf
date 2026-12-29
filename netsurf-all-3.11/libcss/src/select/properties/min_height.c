@@ -17,6 +17,17 @@
 css_error css__cascade_min_height(uint32_t opv, css_style *style,
 		css_select_state *state)
 {
+	/* a sizing keyword: a type of its own, which one as the length */
+	if (hasFlagValue(opv) == false &&
+			getValue(opv) >= WIDTH_FIT_CONTENT &&
+			getValue(opv) <= WIDTH_STRETCH) {
+		if (css__outranks_existing(getOpcode(opv), isImportant(opv),
+				state, getFlagValue(opv)))
+			return set_min_height(state->computed,
+				CSS_MIN_HEIGHT_KEYWORD, getValue(opv),
+				CSS_UNIT_PX);
+		return CSS_OK;
+	}
 	return css__cascade_length_auto(opv, style, state, set_min_height);
 }
 
@@ -40,6 +51,9 @@ css_error css__copy_min_height(
 	css_fixed length = 0;
 	css_unit unit = CSS_UNIT_PX;
 	uint8_t type = get_min_height(from, &length, &unit);
+
+	if (type == CSS_MIN_HEIGHT_KEYWORD)
+		length = from->i.min_height;	/* which keyword */
 
 	if (from == to) {
 		return CSS_OK;

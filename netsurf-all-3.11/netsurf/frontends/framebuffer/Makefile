@@ -189,7 +189,7 @@ $(eval $(foreach V,$(filter FB_FONT_$(NETSURF_FB_FONTLIB)_%,$(.VARIABLES)),$(cal
 # ----------------------------------------------------------------------------
 
 # S_FRONTEND are sources purely for the framebuffer build
-S_FRONTEND := gui.c framebuffer.c schedule.c bitmap.c fetch.c webos.c nsmalloc.c webos_chrome.c webos_reader.c webos_download.c webos_report.c webos_shot.c webos_spell.c	\
+S_FRONTEND := gui.c framebuffer.c schedule.c bitmap.c fetch.c webos.c nsmalloc.c webos_chrome.c webos_reader.c webos_download.c webos_report.c webos_shot.c webos_spell.c webos_video.c webos_relay.c webos_audio.c	\
 	findfile.c corewindow.c local_history.c clipboard.c
 
 # toolkit sources

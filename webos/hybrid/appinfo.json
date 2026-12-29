@@ -7,5 +7,12 @@
   "title": "RadSurf",
   "icon": "icon.png",
   "uiRevision": 2,
-  "plug-ins": true
+  "plug-ins": true,
+  "universalSearch": {
+    "search": {
+      "displayName": "RadSurf",
+      "url": "com.radsurf.browser",
+      "launchParam": "query"
+    }
+  }
 }

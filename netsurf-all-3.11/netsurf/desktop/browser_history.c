@@ -117,6 +117,12 @@ browser_window_history__clone_entry(struct history *history,
 		}
 	}
 
+	/* where it was scrolled to and its zoom (a zoom of 0 would draw the
+	 * page nowhere when it is gone back to) */
+	new_entry->page.scroll_x = entry->page.scroll_x;
+	new_entry->page.scroll_y = entry->page.scroll_y;
+	new_entry->page.scale = entry->page.scale;
+
 	/* copy tree values */
 	new_entry->back = entry->back;
 	new_entry->next = entry->next;

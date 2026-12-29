@@ -129,6 +129,7 @@ void css__make_style_important(css_style *style)
 			case CSS_PROP_NS_GRADIENT:
 			case CSS_PROP_NS_SHADOW:
 			case CSS_PROP_NS_CLIP:
+			case CSS_PROP_NS_TSHADOW:
 			case CSS_PROP_NS_ANIM_NAME:
 				assert(BACKGROUND_IMAGE_URI ==
 				       (enum op_background_image)CUE_AFTER_URI);
@@ -374,6 +375,9 @@ void css__make_style_important(css_style *style)
 			case CSS_PROP_NS_IROTATE:
 			case CSS_PROP_NS_ISCALE_X:
 			case CSS_PROP_NS_ISCALE_Y:
+			case CSS_PROP_NS_OUTLINE_OFFSET:
+			case CSS_PROP_NS_OBJPOS_X:
+			case CSS_PROP_NS_OBJPOS_Y:
 				assert(MIN_HEIGHT_SET == (enum op_min_height)NS_TRANSLATE_SET);
 				assert(MIN_HEIGHT_SET == (enum op_min_height)MIN_WIDTH_SET);
 				assert(MIN_HEIGHT_SET == (enum op_min_height)PADDING_SET);

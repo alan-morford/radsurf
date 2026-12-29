@@ -710,6 +710,12 @@ content_remove_user(struct content *c,
 		c->handler->remove_user(c);
 
 	next = user->next;
+	if (c->telling > 0) {
+		next->callback = NULL;
+		next->pw = NULL;
+		c->users_gone = true;
+		return;
+	}
 	user->next = next->next;
 	free(next);
 }
@@ -723,12 +729,12 @@ uint32_t content_count_users(struct content *c)
 
 	assert(c != NULL);
 
-	for (user = c->user_list; user != NULL; user = user->next)
-		counter += 1;
+	/* (after the sentinel; those without a callback are gone) */
+	for (user = c->user_list->next; user != NULL; user = user->next)
+		if (user->callback != NULL)
+			counter += 1;
 
-	assert(counter > 0);
-
-	return counter - 1; /* Subtract 1 for the sentinel */
+	return counter;
 }
 
 
@@ -749,19 +755,46 @@ bool content_is_shareable(struct content *c)
 }
 
 
+/**
+ * Tell each user of a content something
+ *
+ * A user's callback may run scripts of the page, and those may remove any
+ * user of the content, the next one to be told included.
+ */
+static void content_tell_users(struct content *c, content_msg msg,
+		const union content_msg_data *data)
+{
+	struct content_user *user, *gone;
+
+	c->telling++;
+	for (user = c->user_list->next; user != NULL; user = user->next) {
+		if (user->callback != NULL)
+			user->callback(c, msg, data, user->pw);
+	}
+	if (--c->telling > 0 || !c->users_gone)
+		return;
+
+	c->users_gone = false;
+	for (user = c->user_list; user->next != NULL; ) {
+		if (user->next->callback == NULL) {
+			gone = user->next;
+			user->next = gone->next;
+			free(gone);
+		} else {
+			user = user->next;
+		}
+	}
+}
+
+
 /* exported interface documented in content/protected.h */
 void content_broadcast(struct content *c, content_msg msg,
 		       const union content_msg_data *data)
 {
-	struct content_user *user, *next;
 	assert(c);
 
 	NSLOG(netsurf, DEEPDEBUG, "%p -> msg:%d", c, msg);
-	for (user = c->user_list->next; user != 0; user = next) {
-		next = user->next;  /* user may be destroyed during callback */
-		if (user->callback != 0)
-			user->callback(c, msg, data, user->pw);
-	}
+	content_tell_users(c, msg, data);
 }
 
 
@@ -769,7 +802,6 @@ void content_broadcast(struct content *c, content_msg msg,
 void
 content_broadcast_error(struct content *c, nserror errorcode, const char *msg)
 {
-	struct content_user *user, *next;
 	union content_msg_data data;
 
 	assert(c);
@@ -777,13 +809,7 @@ content_broadcast_error(struct content *c, nserror errorcode, const char *msg)
 	data.errordata.errorcode = errorcode;
 	data.errordata.errormsg = msg;
 
-	for (user = c->user_list->next; user != 0; user = next) {
-		next = user->next;  /* user may be destroyed during callback */
-		if (user->callback != 0) {
-			user->callback(c, CONTENT_MSG_ERROR,
-				       &data, user->pw);
-		}
-	}
+	content_tell_users(c, CONTENT_MSG_ERROR, &data);
 }
 
 

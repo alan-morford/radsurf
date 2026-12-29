@@ -726,5 +726,25 @@ struct prop_table prop_dispatch[CSS_N_PROPERTIES] = {
 	{
 		PROPERTY_FUNCS(scrollbar_width),
 		0,
+	},
+	{
+		PROPERTY_FUNCS(ns_tshadow),
+		1,
+	},
+	{
+		PROPERTY_FUNCS(color_scheme),
+		1,
+	},
+	{
+		PROPERTY_FUNCS(ns_outline_offset),
+		0,
+	},
+	{
+		PROPERTY_FUNCS(ns_objpos_x),
+		0,
+	},
+	{
+		PROPERTY_FUNCS(ns_objpos_y),
+		0,
 	}
 };

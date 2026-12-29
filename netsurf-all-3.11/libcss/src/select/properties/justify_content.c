@@ -22,7 +22,7 @@ css_error css__cascade_justify_content(uint32_t opv, css_style *style,
 	UNUSED(style);
 
 	if (hasFlagValue(opv) == false) {
-		switch (getValue(opv)) {
+		switch (getValue(opv) & ~VALUE_SAFE) {
 		case JUSTIFY_CONTENT_FLEX_START:
 			value = CSS_JUSTIFY_CONTENT_FLEX_START;
 			break;
@@ -54,6 +54,15 @@ css_error css__cascade_justify_content(uint32_t opv, css_style *style,
 			value = CSS_JUSTIFY_CONTENT_RIGHT;
 			break;
 		}
+	}
+
+	if (hasFlagValue(opv) == false && (getValue(opv) & VALUE_SAFE)) {
+		if (value == CSS_JUSTIFY_CONTENT_CENTER)
+			value = CSS_JUSTIFY_CONTENT_SAFE_CENTER;
+		else if (value == CSS_JUSTIFY_CONTENT_FLEX_END ||
+				value == CSS_JUSTIFY_CONTENT_END ||
+				value == CSS_JUSTIFY_CONTENT_RIGHT)
+			value = CSS_JUSTIFY_CONTENT_SAFE_END;
 	}
 
 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,

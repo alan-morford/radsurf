@@ -373,6 +373,15 @@ css_fixed css_unit_len2device_px(
 	if (num != 0) {
 		int64_t v = (int64_t)length * num;
 		v = (v >= 0) ? (v + den / 2) / den : -((-v + den / 2) / den);
+		/* 25.4mm is not exact as a fixed point number: as many px as
+		 * it was meant to be, when it can be a whole number of them */
+		if (den > 1) {
+			int64_t off = num / den + 1;
+			int64_t whole = (v + (1 << (CSS_RADIX_POINT - 1))) &
+					~(((int64_t) 1 << CSS_RADIX_POINT) - 1);
+			if (v - whole <= off && whole - v <= off)
+				v = whole;
+		}
 		return css_unit_css2device_px((css_fixed)v, ctx->device_dpi);
 	}
 
@@ -591,6 +600,33 @@ css_fixed css_calc_intern(const css_calc *c)
 	calc_ents[calc_n++] = e;
 	calc_slots[h % CALC_HASH] = calc_n;
 	return CSS_CALC_BASE + ((calc_n - 1) << CSS_RADIX_POINT);
+}
+
+/* exported function, documented in select/unit.h */
+css_fixed css__opposite_length(css_fixed length, css_unit unit)
+{
+	css_calc c;
+	const struct calc_ent *e;
+	int32_t i = (length - CSS_CALC_BASE) >> CSS_RADIX_POINT;
+	int a, k;
+
+	if (unit != CSS_UNIT_PCT || !css_calc_is(length))
+		return -length;
+	if (i >= calc_n)
+		return 0;
+	e = calc_ents[i];
+	memset(&c, 0, sizeof(c));
+	c.kind = e->kind == CSS_CALC_MIN ? CSS_CALC_MAX :
+			e->kind == CSS_CALC_MAX ? CSS_CALC_MIN : e->kind;
+	c.n = e->n;
+	for (a = 0; a < c.n; a++) {
+		/* (the ends of a clamp() change places) */
+		const float *v = e->v[c.kind == CSS_CALC_CLAMP ?
+				c.n - 1 - a : a];
+		for (k = 0; k < CSS_CALC_TERMS; k++)
+			c.v[a][k] = v[k] == 0 ? 0 : -v[k];
+	}
+	return css_calc_intern(&c);
 }
 
 /* Exported function, documented in libcss/unit.h. */

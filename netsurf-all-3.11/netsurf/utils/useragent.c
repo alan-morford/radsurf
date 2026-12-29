@@ -90,9 +90,12 @@ static int site_ua_n;
 static bool site_ua_loaded;
 static nsurl *ua_page_url;
 
-/* host of a url without "www.", or NULL */
+/* host of a url without "www." or the "m." of a mobile site, or NULL: both
+ * are one site, and each sends the browser on to the other */
 static char *site_ua_key(nsurl *url)
 {
+	static const char *const pre[] = { "www.", "m.", "mobile.", "touch." };
+	unsigned int i;
 	lwc_string *h = url != NULL ?
 			nsurl_get_component(url, NSURL_HOST) : NULL;
 	const char *s;
@@ -101,8 +104,15 @@ static char *site_ua_key(nsurl *url)
 	if (h == NULL)
 		return NULL;
 	s = lwc_string_data(h);
-	if (strncasecmp(s, "www.", 4) == 0 && s[4] != 0)
-		s += 4;
+	for (i = 0; i < sizeof pre / sizeof pre[0]; i++) {
+		size_t n = strlen(pre[i]);
+		/* what is left has to be a site still: not m.com */
+		if (strncasecmp(s, pre[i], n) == 0 &&
+		    strchr(s + n, '.') != NULL) {
+			s += n;
+			break;
+		}
+	}
 	key = strdup(s);
 	lwc_string_unref(h);
 	return key;

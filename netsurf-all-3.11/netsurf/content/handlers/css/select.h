@@ -124,6 +124,11 @@ void nscss_webos_restyle_changed(struct html_content *html,
 		struct dom_node *root, bool cq,
 		css_stylesheet *const *sheets, unsigned int n_sheets);
 
+/** the same for the shadow trees in root, after that (part), or after its
+ * styles were all forgotten */
+void nscss_webos_restyle_shadows(struct html_content *html,
+		struct dom_node *root, bool cq, bool part);
+
 /** forget what is known of :has() on the page: with its last styles */
 void nscss_webos_has_forget(struct html_content *html);
 #endif

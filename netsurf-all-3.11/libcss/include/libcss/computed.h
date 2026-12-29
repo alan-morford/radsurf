@@ -298,6 +298,9 @@ enum css_size_keyword_e {
 int css_computed_width_keyword(const css_computed_style *style);
 int css_computed_min_width_keyword(const css_computed_style *style);
 int css_computed_max_width_keyword(const css_computed_style *style);
+int css_computed_min_height_keyword(const css_computed_style *style);
+/* which of them a flex-basis that says content is, or none */
+int css_computed_flex_basis_keyword(const css_computed_style *style);
 
 /* display: flow-root; css_computed_display says block */
 bool css_computed_flow_root(const css_computed_style *style);
@@ -631,6 +634,26 @@ uint8_t css_computed_container_type(const css_computed_style *style);
 uint8_t css_computed_pointer_events(const css_computed_style *style);
 
 uint8_t css_computed_scrollbar_width(const css_computed_style *style);
+uint8_t css_computed_color_scheme(const css_computed_style *style);
+
+/* does the user prefer dark pages, where a page has both looks?  For
+ * color-scheme: light dark and light-dark() */
+void css_set_prefer_dark(bool dark);
+bool css_get_prefer_dark(void);
+/** text-shadow "x y blur aarrggbb ..." (px, or em where an m follows; a c
+ * for the colour is the text's own), or NULL */
+uint8_t css_computed_ns_tshadow(const css_computed_style *style,
+		lwc_string **text);
+
+/** outline-offset: can be negative */
+uint8_t css_computed_ns_outline_offset(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+
+/** object-position */
+uint8_t css_computed_ns_objpos_x(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+uint8_t css_computed_ns_objpos_y(const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
 
 uint8_t css_computed_line_clamp(const css_computed_style *style);
 /** space-separated names as written ("none" too), or NULL */

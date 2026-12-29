@@ -204,6 +204,12 @@ enum css_properties_e {
 	CSS_PROP_NS_ANIM_NAME	= 0x0ae,
 	CSS_PROP_NS_ANIM_FILL	= 0x0af,
 	CSS_PROP_SCROLLBAR_WIDTH	= 0x0b0,
+	/* text-shadow, as text: "x y blur aarrggbb", see ns_box.c */
+	CSS_PROP_NS_TSHADOW	= 0x0b1,
+	CSS_PROP_COLOR_SCHEME	= 0x0b2,
+	CSS_PROP_NS_OUTLINE_OFFSET	= 0x0b3,	/* outline-offset */
+	CSS_PROP_NS_OBJPOS_X	= 0x0b4,	/* object-position */
+	CSS_PROP_NS_OBJPOS_Y	= 0x0b5,
 
 	CSS_N_PROPERTIES
 };
@@ -216,7 +222,10 @@ enum css_align_content_e {
 	CSS_ALIGN_CONTENT_CENTER		= 0x4,
 	CSS_ALIGN_CONTENT_SPACE_BETWEEN		= 0x5,
 	CSS_ALIGN_CONTENT_SPACE_AROUND		= 0x6,
-	CSS_ALIGN_CONTENT_SPACE_EVENLY		= 0x7
+	CSS_ALIGN_CONTENT_SPACE_EVENLY		= 0x7,
+	/* the start instead, when there is no room */
+	CSS_ALIGN_CONTENT_SAFE_END		= 0x8,
+	CSS_ALIGN_CONTENT_SAFE_CENTER		= 0x9
 };
 
 enum css_align_items_e {
@@ -225,7 +234,10 @@ enum css_align_items_e {
 	CSS_ALIGN_ITEMS_FLEX_START		= 0x2,
 	CSS_ALIGN_ITEMS_FLEX_END		= 0x3,
 	CSS_ALIGN_ITEMS_CENTER			= 0x4,
-	CSS_ALIGN_ITEMS_BASELINE		= 0x5
+	CSS_ALIGN_ITEMS_BASELINE		= 0x5,
+	/* (0x6: CSS_ALIGN_SELF_AUTO) */
+	CSS_ALIGN_ITEMS_SAFE_END		= 0x8,
+	CSS_ALIGN_ITEMS_SAFE_CENTER		= 0x9
 };
 
 enum css_align_self_e {
@@ -235,7 +247,9 @@ enum css_align_self_e {
 	CSS_ALIGN_SELF_FLEX_END			= CSS_ALIGN_ITEMS_FLEX_END,
 	CSS_ALIGN_SELF_CENTER			= CSS_ALIGN_ITEMS_CENTER,
 	CSS_ALIGN_SELF_BASELINE			= CSS_ALIGN_ITEMS_BASELINE,
-	CSS_ALIGN_SELF_AUTO			= 0x6
+	CSS_ALIGN_SELF_AUTO			= 0x6,
+	CSS_ALIGN_SELF_SAFE_END			= CSS_ALIGN_ITEMS_SAFE_END,
+	CSS_ALIGN_SELF_SAFE_CENTER		= CSS_ALIGN_ITEMS_SAFE_CENTER
 };
 
 enum css_background_attachment_e {
@@ -670,7 +684,9 @@ enum css_justify_content_e {
 	CSS_JUSTIFY_CONTENT_START		= 0x7,
 	CSS_JUSTIFY_CONTENT_END			= 0x8,
 	CSS_JUSTIFY_CONTENT_LEFT		= 0x9,
-	CSS_JUSTIFY_CONTENT_RIGHT		= 0xa
+	CSS_JUSTIFY_CONTENT_RIGHT		= 0xa,
+	CSS_JUSTIFY_CONTENT_SAFE_END		= 0xb,
+	CSS_JUSTIFY_CONTENT_SAFE_CENTER		= 0xc
 };
 
 enum css_left_e {
@@ -783,7 +799,8 @@ enum css_max_width_e {
 enum css_min_height_e {
 	CSS_MIN_HEIGHT_INHERIT			= 0x0,
 	CSS_MIN_HEIGHT_SET			= 0x1,
-	CSS_MIN_HEIGHT_AUTO			= 0x2
+	CSS_MIN_HEIGHT_AUTO			= 0x2,
+	CSS_MIN_HEIGHT_KEYWORD			= 0x3	/* seen as auto */
 };
 
 enum css_min_width_e {
@@ -1025,6 +1042,15 @@ enum css_word_break_e {
 };
 
 /* the SVG values are all "auto" on a page's boxes */
+/* ("light dark", LIGHT_DARK in the bytecode only, becomes the one the user
+ * prefers: css_set_prefer_dark) */
+enum css_color_scheme_e {
+	CSS_COLOR_SCHEME_INHERIT	= 0x0,
+	CSS_COLOR_SCHEME_LIGHT		= 0x1,
+	CSS_COLOR_SCHEME_DARK		= 0x2,
+	CSS_COLOR_SCHEME_LIGHT_DARK	= 0x3
+};
+
 enum css_scrollbar_width_e {
 	CSS_SCROLLBAR_WIDTH_INHERIT	= 0x0,
 	CSS_SCROLLBAR_WIDTH_AUTO	= 0x1,	/* and thin */

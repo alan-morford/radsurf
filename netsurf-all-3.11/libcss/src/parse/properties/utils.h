@@ -232,4 +232,8 @@ css_error css__comma_list_to_style(css_language *c,
 				bool first),
 		css_style *result);
 
+/** A distance from the right or bottom edge as one from the left or top.
+ * \return false if there is no saying it */
+bool css__position_from_end(css_fixed *v, uint32_t *unit);
+
 #endif

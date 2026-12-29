@@ -24,6 +24,26 @@ typedef int svgtiny_colour;
 #define svgtiny_BLUE(c) ((c) & 0xff)
 #endif
 
+#define svgtiny_MAX_STOPS 16
+
+/** A gradient to paint a shape with */
+struct svgtiny_gradient {
+	/** From the shape's coordinates to the gradient's: a point (x, y) is
+	 * at u = m[0] x + m[2] y + m[4], v = m[1] x + m[3] y + m[5].
+	 * Linear: the offset is u.  Radial: the circle is the unit circle,
+	 * and the offset is 0 at the focus (fx, fy) and 1 on it. */
+	float m[6];
+	float fx, fy;
+	bool radial;
+	unsigned char spread;	/**< 0: pad, 1: reflect, 2: repeat */
+	unsigned int stop_count;
+	struct {
+		float offset;
+		svgtiny_colour color;
+		float alpha;
+	} stop[svgtiny_MAX_STOPS];
+};
+
 struct svgtiny_shape {
 	float *path;
 	unsigned int path_length;
@@ -34,6 +54,8 @@ struct svgtiny_shape {
 	int stroke_width;
 	unsigned char fill_alpha, stroke_alpha;	/* 255: opaque */
 	bool evenodd;	/* fill-rule */
+	/* in place of the colours, or NULL */
+	struct svgtiny_gradient *fill_gradient, *stroke_gradient;
 };
 
 struct svgtiny_diagram {

@@ -25,9 +25,9 @@ values = {
 # Args: see docstring for class CSSProperty in select_generator.py.
 style = {
     # Style group, only opcode
-    ('align_content', 3),
-    ('align_items', 3),
-    ('align_self', 3),
+    ('align_content', 4),
+    ('align_items', 4),
+    ('align_self', 4),
     ('background_attachment', 2),
     ('background_repeat', 3),
     ('border_collapse', 2),
@@ -66,6 +66,7 @@ style = {
     ('line_clamp', 4),
     ('pointer_events', 2),
     ('scrollbar_width', 2),
+    ('color_scheme', 2),
     ('text_overflow', 2),
     ('overflow_wrap', 2),
     ('word_break', 3),
@@ -106,6 +107,7 @@ style = {
     ('ns_gradient', 1, 'string'),
     ('ns_shadow', 1, 'string'),
     ('ns_clip', 1, 'string'),
+    ('ns_tshadow', 1, 'string'),
     ('grid_column_start', 1, 'string'),
     ('grid_column_end', 1, 'string'),
     ('grid_row_start', 1, 'string'),
@@ -149,6 +151,9 @@ style = {
     ('ns_irotate', 1, 'length', 'CSS_NS_TRANSLATE_SET'),
     ('ns_iscale_x', 1, 'length', 'CSS_NS_TRANSLATE_SET'),
     ('ns_iscale_y', 1, 'length', 'CSS_NS_TRANSLATE_SET'),
+    ('ns_outline_offset', 1, 'length', 'CSS_NS_TRANSLATE_SET'),
+    ('ns_objpos_x', 1, 'length', 'CSS_NS_TRANSLATE_SET'),
+    ('ns_objpos_y', 1, 'length', 'CSS_NS_TRANSLATE_SET'),
     ('vertical_align', 4, 'length', 'CSS_VERTICAL_ALIGN_SET'),
     ('width', 2, 'length', 'CSS_WIDTH_SET'),
     ('z_index', 2, 'integer'),

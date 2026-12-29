@@ -436,6 +436,30 @@ static fb_faceid_t *fb_webfont_find(const plot_font_style_t *fstyle)
 	return c_face;
 }
 
+/**
+ * How far (device px, down) a page font's baseline is from where layout has
+ * it, in a line of only that font: lh__text_baseline() puts it a third of an
+ * em below the line's middle, a browser goes by the font's own ascent and
+ * descent.
+ */
+int fb_webfont_baseline_shift(const plot_font_style_t *fstyle)
+{
+	fb_faceid_t *wf = fb_webfont_find(fstyle);
+	FT_Face face;
+	float s;
+
+	if (wf == NULL || FTC_Manager_LookupFace(ft_cmanager, (FTC_FaceID)wf,
+			&face) != 0 || face->units_per_EM == 0)
+		return 0;
+	s = (face->ascender + face->descender) / 2.f / face->units_per_EM -
+			1 / 3.f;
+	if (s > 0.4f || s < -0.4f)
+		return 0;	/* (nonsense in the font) */
+	s *= fstyle->size / (float) PLOT_STYLE_SCALE *
+			browser_get_dpi() / 72;
+	return (int) (s < 0 ? s - 0.5f : s + 0.5f);
+}
+
 static struct fb_webfont *fb_webfont_entry(const char *family, int weight,
 		bool italic, const char *url, fb_faceid_t *face)
 {

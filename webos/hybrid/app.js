@@ -25,6 +25,8 @@ enyo.kind({
 		{name: "textPrefsService", kind: "PalmService", service: "palm://com.palm.systemservice/", method: "getPreferences",
 			subscribe: true, onSuccess: "textPrefs"},
 		{name: "launchService", kind: "PalmService", service: "palm://com.palm.applicationManager/", method: "open"},
+		{name: "videoService", kind: "PalmService", service: "palm://com.palm.applicationManager/", method: "launch",
+			onFailure: "videoFailed"},
 		{name: "handlerService", kind: "PalmService", service: "palm://com.palm.applicationManager/",
 			method: "getHandlerForExtension", onSuccess: "gotPackageHandler", onFailure: "noPackageHandler"},
 		{name: "launchPointService", kind: "PalmService", service: "palm://com.palm.applicationManager/", method: "addLaunchPoint"},
@@ -135,13 +137,44 @@ enyo.kind({
 		}), false);
 		/* a private card keeps nothing: no history, cookies, stored
 		 * data, download list or offers to save passwords */
-		this.isPrivate = p["private"] == "1";
+		this.isPrivate = p["private"] == "1" || p["private"] === true;
 		this.restarts = [];
 		this.downloadList = NetSurfStore.downloads();
-		this.createPlugin(p.target || p.url || "");
+		p = this.launchWish(p);
+		this.createPlugin(p.url, p.search);
+	},
+	/* what the app was opened with, by another app, a shortcut or Just Type:
+	 *   target or url    an address (plain words are searched for)
+	 *   query or search  words to search for
+	 * (relaunch() has the others) */
+	launchWish: function(inParams) {
+		function text(v) {
+			return typeof v == "string" || typeof v == "number" ?
+				String(v).replace(/[\x00-\x1f]+/g, " ").replace(/^\s+|\s+$/g, "") : "";
+		}
+		var u = text(inParams.target) || text(inParams.url),
+			q = text(inParams.query) || text(inParams.search);
+		/* nothing that would run as a script in the page that is open */
+		if (/^(javascript|vbscript|data)\s*:/i.test(u)) {
+			u = "";
+		}
+		if (/^[a-z][a-z0-9+.\-]*:\/\//i.test(u)) {
+			u = u.replace(/ /g, "%20");
+		}
+		/* Just Type can hand the words over percent-encoded */
+		if (!u && /%[0-9a-f]{2}/i.test(q) && q.indexOf(" ") < 0) {
+			try {
+				q = decodeURIComponent(q);
+			} catch (e) {
+				/* a "%" of the user's own */
+			}
+		}
+		return {url: u, search: u ? "" : q};
 	},
 	/* the NetSurf process, as a plugin filling the card */
-	createPlugin: function(inTarget) {
+	createPlugin: function(inTarget, inSearch) {
+		/* asked for, but not there yet */
+		this.opening = !!(inTarget || inSearch);
 		var w = window.innerWidth || 1024, h = window.innerHeight || 740;
 		this.plugW = w;
 		this.plugH = h;
@@ -149,7 +182,7 @@ enyo.kind({
 			executable: "netsurf", width: w, height: h,
 			passTouchEvents: true, allowKeyboardFocus: true,
 			cachePlugin: true, bgcolor: "141416",
-			params: [JSON.stringify({target: inTarget || "", "private": this.isPrivate ? "1" : ""}),
+			params: [JSON.stringify({target: inTarget || "", search: inSearch || "", "private": this.isPrivate ? "1" : ""}),
 				"-w", String(w), "-h", String(h)],
 			onPluginReady: "pluginReady",
 			onPluginDisconnected: "pluginGone"}, {owner: this});
@@ -176,6 +209,9 @@ enyo.kind({
 		this.$.plugin.addCallback("closeMenus", enyo.bind(this, "closeMenus"), true);
 		this.$.plugin.addCallback("editMenu", enyo.bind(this, "editMenu"), true);
 		this.$.plugin.addCallback("pickFile", enyo.bind(this, "pickFile"), true);
+		this.$.plugin.addCallback("playVideo", enyo.bind(this, "playVideo"), true);
+		this.$.plugin.addCallback("audio", enyo.bind(this, "audio"), true);
+		this.$.plugin.addCallback("videoMessage", enyo.bind(this, "videoMessage"), true);
 		this.$.plugin.addCallback("dirChunk", enyo.bind(this, function(s) { this.$.filePicker.chunk(s); }), true);
 		this.$.plugin.addCallback("dirDone", enyo.bind(this, function() { this.$.filePicker.done(); }), true);
 		this.$.plugin.addCallback("findResult", enyo.bind(this, "findResult"), true);
@@ -287,7 +323,7 @@ enyo.kind({
 			enyo.job("netsurf-restart", enyo.bind(this, "restartPlugin", ""), 300);
 		}
 	},
-	restartPlugin: function(inTarget) {
+	restartPlugin: function(inTarget, inSearch) {
 		if (!this.dead || this.closing) {
 			return;
 		}
@@ -296,7 +332,7 @@ enyo.kind({
 		if (this.$.plugin) {
 			this.$.plugin.destroy();
 		}
-		this.createPlugin(inTarget);
+		this.createPlugin(inTarget, inSearch);
 		this.render();
 	},
 	/* plugin reports a download: listed in the Downloads tab, which opens
@@ -716,6 +752,7 @@ enyo.kind({
 		} catch (e) {
 			return;
 		}
+		this.opening = false;
 		if (!/^(https?|ftp):/i.test(p.url)) {
 			this.page = null;
 			return;
@@ -1092,14 +1129,45 @@ enyo.kind({
 		enyo.dom.setClipboard(inText);
 		this.refocus();
 	},
-	/* plugin wants the system clipboard pasted */
+	/* plugin wants the system clipboard pasted.  PalmSystem.paste() sends
+	 * a Ctrl+V key a moment later to whatever has the focus then: it must
+	 * stay in the text area until the text is there (NetSurf would get a
+	 * plain "v"), so refocus() waits.  Asked again once if nothing came;
+	 * then the clipboard is empty. */
 	requestPaste: function() {
-		enyo.dom.getClipboard(enyo.bind(this, function(inText) {
-			this.refocus();
-			if (inText) {
-				this.command("paste", inText);
+		var t, tries = 0, self = this;
+		if (this.pasting) {
+			return;
+		}
+		this.pasting = true;
+		t = document.createElement("textarea");
+		t.style.cssText = "position:absolute;left:-1000px;top:0;";
+		document.body.appendChild(t);
+		enyo.keyboard.suspend();
+		t.select();
+		PalmSystem.paste();
+		function look() {
+			var v = t.value;
+			if (!v && ++tries < 32) {
+				if (document.activeElement !== t || tries == 16) {
+					t.select();
+				}
+				if (tries == 16) {
+					PalmSystem.paste();
+				}
+				setTimeout(look, 25);
+				return;
 			}
-		}));
+			t.blur();
+			enyo.keyboard.resume();
+			document.body.removeChild(t);
+			self.pasting = false;
+			self.refocus();
+			if (v) {
+				self.command("paste", v);
+			}
+		}
+		setTimeout(look, 10);
 	},
 	keyboard: function(inShow) {
 		if (inShow == "1") {
@@ -1137,6 +1205,9 @@ enyo.kind({
 		}
 	},
 	refocus: function() {
+		if (this.pasting) {
+			return;	/* requestPaste does it when done */
+		}
 		var n = this.$.plugin.hasNode();
 		if (n) {
 			n.focus();
@@ -1166,18 +1237,18 @@ enyo.kind({
 		if (p.dontLaunch) {
 			return true;
 		}
-		var url = p.target || p.url;
-		var priv = p["private"] == "1";
+		var wish = this.launchWish(p), url = wish.url, search = wish.search;
+		var priv = p["private"] == "1" || p["private"] === true;
 		/* never a private address in a normal card, nor the reverse */
-		if (priv != this.isPrivate && (priv || url)) {
-			this.newCard(url, priv);
+		if (priv != this.isPrivate && (priv || url || search) || p.newCard) {
+			this.newCard(url, priv, search);
 			return true;
 		}
 		if (this.dead) {
 			enyo.job.stop("netsurf-restart");
 			this.restarts = [];
 			this.closePrefs();
-			this.restartPlugin(url || "");
+			this.restartPlugin(url, search);
 			return false;
 		}
 		if (p.toasterOpen) {
@@ -1185,9 +1256,19 @@ enyo.kind({
 			this.openToaster(p.toasterOpen);
 			return false;
 		}
+		/* beside the page that is open, as the stock browser does: what is
+		 * typed in it is not lost.  The Home page can go. */
+		if ((url || search) && (this.page || this.opening)) {
+			this.newCard(url, priv, search);
+			return true;
+		}
+		this.opening = !!(url || search);
 		if (url) {
 			this.closePrefs();
 			this.command("navigate", url);
+		} else if (search) {
+			this.closePrefs();
+			this.command("search", search);
 		}
 		return false;
 	},
@@ -1318,8 +1399,8 @@ enyo.kind({
 		this.command("reader");
 	},
 	/* a card opened from a private one is private too */
-	newCard: function(inUrl, inPrivate) {
-		var p = inUrl ? {url: inUrl} : {};
+	newCard: function(inUrl, inPrivate, inSearch) {
+		var p = inUrl ? {url: inUrl} : inSearch ? {search: inSearch} : {};
 		if (inPrivate) {
 			p["private"] = "1";
 		}
@@ -1328,6 +1409,120 @@ enyo.kind({
 	openPrivate: function() {
 		this.$.appMenu.close();
 		this.newCard("", true);
+	},
+	/* ---- a page's video plays in the Video Player ---- */
+	playVideo: function(inJson) {
+		var v;
+		try {
+			v = enyo.json.parse(inJson);
+		} catch (e) {
+			this.videoFailed();
+			return;
+		}
+		enyo.keyboard.hide();
+		this.$.videoService.call({id: "com.palm.app.videoplayer",
+			params: {target: v.url, videoTitle: v.title || ""}});
+	},
+	videoFailed: function() {
+		this.command("videoFailed", "");
+		this.videoMessage($L("Couldn't open Video Player"));
+	},
+	videoMessage: function(inText) {
+		enyo.windows.addBannerMessage(inText, enyo.json.stringify({dontLaunch: true}));
+	},
+	/* ---- a page's sound is played here ---- */
+	/* {id, cmd, url, at, vol}; what happens goes back as "id what time
+	 * length", length -1 not known, -2 endless */
+	audio: function(inJson) {
+		var c, a = this.sound;
+		try {
+			c = enyo.json.parse(inJson);
+		} catch (e) {
+			return;
+		}
+		if (c.cmd == "play") {
+			this.audioEnd();
+			this.audioStart(c);
+			return;
+		}
+		if (!a || this.soundId != c.id) {
+			return;
+		}
+		clearTimeout(this.soundRest);
+		if (c.cmd == "stop") {
+			this.audioEnd();
+		} else if (c.cmd == "pause") {
+			a.pause();
+			/* what it takes is given back after a while */
+			this.soundRest = setTimeout(enyo.bind(this, function() {
+				this.audioSay(c.id, "stopped");
+				this.audioEnd();
+			}), 600000);
+		} else if (c.cmd == "resume") {
+			if (c.at >= 0) {
+				a.currentTime = c.at;
+			}
+			a.play();
+		} else if (c.cmd == "seek") {
+			a.currentTime = c.at;
+		} else if (c.cmd == "volume") {
+			a.volume = c.vol;
+		}
+	},
+	audioStart: function(c) {
+		var a = document.createElement("audio"), self = this, said = 0, begun = false;
+		function on(inEvent, inWhat, inDo) {
+			a.addEventListener(inEvent, function() {
+				if (self.sound !== a || (inDo && inDo() === false)) {
+					return;
+				}
+				self.audioSay(c.id, inWhat);
+			}, false);
+		}
+		a.setAttribute("x-palm-media-audio-class", "media");
+		on("loadedmetadata", "loadedmetadata", function() {
+			if (a.error) {
+				return false;
+			}
+			if (c.at > 0 && !begun) {
+				a.currentTime = c.at;
+			}
+			begun = true;
+		});
+		on("playing", "playing", function() { return !a.error; });
+		on("pause", "pause", function() { return !a.ended; });
+		on("ended", "ended");
+		on("seeked", "seeked");
+		on("error", "error");
+		on("timeupdate", "time", function() {
+			var now = Date.now();
+			if (self.hidden || now - said < 900) {
+				return false;
+			}
+			said = now;
+		});
+		this.sound = a;
+		this.soundId = c.id;
+		a.src = c.url;
+		a.volume = c.vol;
+		a.load();
+		a.play();
+	},
+	audioSay: function(inId, inWhat) {
+		var a = this.sound, d = a.duration;
+		this.command("audioState", inId + " " + inWhat + " " + (a.currentTime || 0).toFixed(3) + " " +
+			(d == Infinity ? -2 : d > 0 ? d.toFixed(3) : -1));
+	},
+	/* (left loaded, the next one would not start) */
+	audioEnd: function() {
+		var a = this.sound;
+		clearTimeout(this.soundRest);
+		this.sound = null;
+		if (a) {
+			a.pause();
+			a.removeAttribute("src");
+			a.load();
+		}
 	},
 	/* ---- a page's file input ---- */
 	/* {id, many, accept}: accept is as in HTML, "image/*,.pdf" */
@@ -1476,6 +1671,9 @@ enyo.kind({
 					]},
 					{kind: "LabeledContainer", caption: $L("Request Mobile Sites"), components: [
 						{kind: "ToggleButton", name: "mobileSites", onChange: "toggle"}
+					]},
+					{kind: "LabeledContainer", caption: $L("Prefer Dark Pages"), components: [
+						{kind: "ToggleButton", name: "preferDark", onChange: "toggle"}
 					]}
 				]},
 				{kind: "RowGroup", caption: $L("Text"), components: [
@@ -1534,6 +1732,7 @@ enyo.kind({
 		this.$.blockAds.setState(!!p.blockAds);
 		this.$.doNotTrack.setState(!!p.doNotTrack);
 		this.$.mobileSites.setState(!!p.mobileSites);
+		this.$.preferDark.setState(!!p.preferDark);
 		this.$.loginOffer.setState(NetSurfLogins.offering());
 		this.home = p.homePage || "";
 		this.$.homeKind.setValue(this.home ? "page" : "recent");

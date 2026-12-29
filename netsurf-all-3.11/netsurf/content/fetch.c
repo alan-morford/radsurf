@@ -38,6 +38,9 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#ifdef WITH_NSPSL
+#include <nspsl.h>
+#endif
 #include <libwapcaplet/libwapcaplet.h>
 
 #include "utils/config.h"
@@ -572,12 +575,12 @@ bool fetch_host_blocked(nsurl *url)
 unsigned int fetch_count_begun;
 unsigned int fetch_count_over;
 
-/* Video players.  Nothing plays here (media elements refuse play()), yet
- * a page's player libraries, streams and embedded players are among the
+/* Video players.  Few of them can play here, yet a page's player libraries, streams and embedded players are among the
  * heaviest things it loads: megabytes of script that run for minutes on
  * this hardware.  Refused as subresources: player libraries by name,
  * stream and video files, and video hosts when embedded by another site
- * (visiting the host itself still works). */
+ * (visiting the host itself still works).  A library from the page's own
+ * site is let through: there the player is often what the page is for. */
 static const char *const fetch_media_hosts[] = {
 	"youtube.com", "youtube-nocookie.com", "googlevideo.com",
 	"player.vimeo.com", "vimeo.com", "players.brightcove.net",
@@ -613,6 +616,30 @@ static bool host_ends(const char *h, size_t hl, const char *b)
 	return hl == bl || h[hl - bl - 1] == '.';
 }
 
+/* are both of one site ("av.example.org" and "example.org")? */
+static bool fetch_same_site(nsurl *url, nsurl *referer)
+{
+	lwc_string *a, *b = NULL;
+	const char *sa, *sb;
+	bool same = false;
+
+	if (referer == NULL)
+		return false;
+	a = nsurl_get_component(url, NSURL_HOST);
+	b = nsurl_get_component(referer, NSURL_HOST);
+	if (a != NULL && b != NULL) {
+		sa = nspsl_getpublicsuffix(lwc_string_data(a));
+		sb = nspsl_getpublicsuffix(lwc_string_data(b));
+		same = (sa != NULL && sb != NULL) ? strcasecmp(sa, sb) == 0 :
+				a == b;
+	}
+	if (a != NULL)
+		lwc_string_unref(a);
+	if (b != NULL)
+		lwc_string_unref(b);
+	return same;
+}
+
 static bool fetch_media_blocked(nsurl *url, nsurl *referer)
 {
 	lwc_string *host, *path, *rhost = NULL;
@@ -634,7 +661,8 @@ static bool fetch_media_blocked(nsurl *url, nsurl *referer)
 					fetch_media_exts[i], el) == 0;
 		}
 		for (i = 0; fetch_media_paths[i] != NULL && !hit; i++)
-			hit = strcasestr(p, fetch_media_paths[i]) != NULL;
+			hit = strcasestr(p, fetch_media_paths[i]) != NULL &&
+				!fetch_same_site(url, referer);
 		lwc_string_unref(path);
 		if (hit)
 			return true;

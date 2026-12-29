@@ -361,10 +361,75 @@ static colour svg_colour(colour c, unsigned char alpha)
 	return c;
 }
 
+/**
+ * A shape's gradient for the plotter.
+ *
+ * \param g          the gradient, in the coordinates of the diagram
+ * \param transform  from those to plot coordinates
+ * \param alpha      the shape's opacity
+ * \param out        filled in
+ * \return out, or NULL if there is none or nothing would show
+ */
+static const struct plot_gradient *svg_gradient(
+		const struct svgtiny_gradient *g, const float transform[6],
+		unsigned char alpha, struct plot_gradient *out)
+{
+	const float *t = transform;
+	float det, inv[6];
+	unsigned int s = 0;
+	int i;
+
+	if (g == NULL || g->stop_count == 0)
+		return NULL;
+	det = t[0] * t[3] - t[1] * t[2];
+	if (det == 0)
+		return NULL;
+	inv[0] = t[3] / det;
+	inv[1] = -t[1] / det;
+	inv[2] = -t[2] / det;
+	inv[3] = t[0] / det;
+	inv[4] = (t[2] * t[5] - t[3] * t[4]) / det;
+	inv[5] = (t[1] * t[4] - t[0] * t[5]) / det;
+	out->m[0] = g->m[0] * inv[0] + g->m[2] * inv[1];
+	out->m[1] = g->m[1] * inv[0] + g->m[3] * inv[1];
+	out->m[2] = g->m[0] * inv[2] + g->m[2] * inv[3];
+	out->m[3] = g->m[1] * inv[2] + g->m[3] * inv[3];
+	out->m[4] = g->m[0] * inv[4] + g->m[2] * inv[5] + g->m[4];
+	out->m[5] = g->m[1] * inv[4] + g->m[3] * inv[5] + g->m[5];
+	out->fx = g->fx;
+	out->fy = g->fy;
+	out->radial = g->radial;
+	out->spread = g->spread;
+
+	for (i = 0; i < PLOT_GRADIENT_STEPS; i++) {
+		const float at = (float) i / (PLOT_GRADIENT_STEPS - 1);
+		float k = 0;
+		unsigned int e;
+		/* the stops around: s before, e after */
+		while (s + 1 < g->stop_count && g->stop[s + 1].offset <= at)
+			s++;
+		e = at < g->stop[s].offset || s + 1 == g->stop_count ?
+				s : s + 1;
+		if (e != s)
+			k = (at - g->stop[s].offset) /
+				(g->stop[e].offset - g->stop[s].offset);
+#define MIX(part) (part(g->stop[s].color) + \
+		k * ((int) part(g->stop[e].color) - (int) part(g->stop[s].color)))
+		out->ramp[i] = (uint32_t) lroundf(MIX(svgtiny_RED)) |
+			(uint32_t) lroundf(MIX(svgtiny_GREEN)) << 8 |
+			(uint32_t) lroundf(MIX(svgtiny_BLUE)) << 16 |
+			(uint32_t) lroundf(alpha * (g->stop[s].alpha + k *
+				(g->stop[e].alpha - g->stop[s].alpha))) << 24;
+#undef MIX
+	}
+	return out;
+}
+
 static bool svg_plot_shapes(struct svgtiny_diagram *diagram,
 		const float transform[6], float pen, float scale,
 		const struct redraw_context *ctx)
 {
+	struct plot_gradient fill, stroke;
 	int px, py;
 	unsigned int i;
 	plot_font_style_t fstyle = *plot_style_font;
@@ -388,6 +453,15 @@ static bool svg_plot_shapes(struct svgtiny_diagram *diagram,
 					BGR(diagram->shape[i].fill),
 					diagram->shape[i].fill_alpha);
 			pstyle.fill_evenodd = diagram->shape[i].evenodd;
+			pstyle.fill_gradient = svg_gradient(
+					diagram->shape[i].fill_gradient,
+					transform, diagram->shape[i].fill_alpha,
+					&fill);
+			pstyle.stroke_gradient = svg_gradient(
+					diagram->shape[i].stroke_gradient,
+					transform,
+					diagram->shape[i].stroke_alpha,
+					&stroke);
 			res = ctx->plot->path(ctx,
 					&pstyle,
 					diagram->shape[i].path,

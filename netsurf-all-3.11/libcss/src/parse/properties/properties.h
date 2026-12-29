@@ -251,6 +251,18 @@ css_error css__parse_container_type(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		css_style *result);
 
+css_error css__parse_object_position(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result);
+css_error css__parse_outline_offset(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result);
+css_error css__parse_text_shadow(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result);
+css_error css__parse_color_scheme(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result);
 css_error css__parse_scrollbar_width(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		css_style *result);

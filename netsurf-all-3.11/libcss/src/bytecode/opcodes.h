@@ -10,6 +10,9 @@
 
 #include <inttypes.h>
 
+/* with an alignment: "safe" */
+#define VALUE_SAFE 0x0020
+
 enum op_align_content {
 	ALIGN_CONTENT_STRETCH		= 0x0000,
 	ALIGN_CONTENT_FLEX_START	= 0x0001,
@@ -441,6 +444,7 @@ enum op_fill_opacity {
 enum op_flex_basis {
 	FLEX_BASIS_AUTO			= 0x0000,
 	FLEX_BASIS_CONTENT		= 0x0001,
+	FLEX_BASIS_MIN_CONTENT		= 0x0002,
 	FLEX_BASIS_SET			= 0x0080
 };
 

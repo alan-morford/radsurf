@@ -23,6 +23,8 @@
 #ifndef NETSURF_JAVASCRIPT_JS_H_
 #define NETSURF_JAVASCRIPT_JS_H_
 
+#include <stdint.h>
+#include <stdbool.h>
 #include "utils/errors.h"
 
 struct dom_event;
@@ -149,6 +151,13 @@ bool js_exec_module(jsthread *thread, const uint8_t *txt, size_t txtlen, const c
  * An element has been scrolled: fire its scroll events.
  */
 void js_element_scrolled(jsthread *thread, struct dom_node *node);
+
+/**
+ * Call a function of the page's script layer with a node.
+ *
+ * \return whether it returned true
+ */
+bool js_call_with_node(jsthread *thread, const char *fn, struct dom_node *node);
 
 /**
  * A label was clicked: focus its control and click it, as the user would.

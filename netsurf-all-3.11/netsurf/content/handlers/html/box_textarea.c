@@ -98,6 +98,14 @@ nserror box_textarea_keypress(html_content *html, struct box *box, uint32_t key)
 		if (form != NULL && form->node != NULL)
 			html_login_submit(html, form->node);
 #endif
+#ifdef __webos__
+		/* the page's scripts are there: the form's first submit
+		 * button is clicked (HTML, "implicit submission") */
+		if (form != NULL && html->jsthread != NULL &&
+		    js_call_with_node(html->jsthread, "__nsImplicitSubmit",
+				gadget->node))
+			break;
+#endif
 		if (form && form_submit_event(form) &&
 		    (res = html_forms_refresh(html, form, NULL)) ==
 				NSERROR_OK) {

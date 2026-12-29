@@ -558,13 +558,33 @@ html_proceed_to_done(html_content *html)
 }
 
 
-static void html_get_dimensions(html_content *htmlc)
+#ifdef __webos__
+
+static html_content *html_webos_rebuilding; /**< its boxes are being made */
+
+/** the page's view has another size: tell its scripts */
+static void html_webos_resized_tell(void *p)
+{
+	html_content *c = p;
+
+	if (html_webos_rebuilding != NULL && !c->webos_closed) {
+		guit->misc->schedule(20, html_webos_resized_tell, c);
+		return;
+	}
+	if (c->jsthread != NULL && !c->webos_paused && !c->webos_closed)
+		js_fire_event(c->jsthread, "resize", c->document, NULL);
+}
+#endif
+
+/** ask for the size of the page's view; whether it is another width */
+static bool html_get_dimensions(html_content *htmlc)
 {
 	css_fixed device_dpi = nscss_screen_dpi;
 	unsigned f_size;
 	unsigned f_min;
 	unsigned w = 0;
 	unsigned h = 0;
+	bool resized = false, wider = false;
 	union content_msg_data msg_data = {
 		.getdims = {
 			.viewport_width = &w,
@@ -579,6 +599,10 @@ static void html_get_dimensions(html_content *htmlc)
 	if (w != 0 && h != 0) {
 		w = css_unit_device2css_px(INTTOFIX(w), device_dpi);
 		h = css_unit_device2css_px(INTTOFIX(h), device_dpi);
+		resized = htmlc->media.width != 0 &&
+				((unsigned) htmlc->media.width != w ||
+				 (unsigned) htmlc->media.height != h);
+		wider = resized && (unsigned) htmlc->media.width != w;
 
 		htmlc->media.width  = w;
 		htmlc->media.height = h;
@@ -592,6 +616,13 @@ static void html_get_dimensions(html_content *htmlc)
 
 	htmlc->unit_len_ctx.font_size_default = f_size;
 	htmlc->unit_len_ctx.font_size_minimum = f_min;
+	if (resized) {
+		html_css_links_media(htmlc);
+#ifdef __webos__
+		guit->misc->schedule(60, html_webos_resized_tell, htmlc);
+#endif
+	}
+	return wider;
 }
 
 /* exported function documented in html/html_internal.h */
@@ -714,7 +745,6 @@ void html_finish_conversion(html_content *htmlc)
 static bool html_webos_rebox_ok;
 
 /** the page whose new boxes are being made, while its old ones are whole */
-static html_content *html_webos_rebuilding;
 static int *html_webos_old_bctx;
 static void html_webos_fixed_apply(html_content *c, int x, int y, bool redraw);
 
@@ -912,6 +942,7 @@ static void html_webos_scrolled_free(html_content *c)
 {
 	unsigned int i;
 
+	guit->misc->schedule(-1, html_webos_resized_tell, c);
 	guit->misc->schedule(-1, html_webos_scrolled_tell, c);
 	for (i = 0; i < NOF_ELEMENTS(c->webos_scrolled_el); i++) {
 		if (c->webos_scrolled_el[i] != NULL)
@@ -1150,14 +1181,27 @@ static void html_webos_restyle_check(html_content *c)
 			a[cnt++].nd = nscss_node_data_detach(n);
 		}
 		x = NULL;
-		dom_node_get_first_child(n, &x);
+		/* its shadow tree first, then its children */
+		if (dom_node_shadow_root(n) != NULL)
+			dom_node_get_first_child((dom_node *)
+					dom_node_shadow_root(n), &x);
+		if (x == NULL)
+			dom_node_get_first_child(n, &x);
 		while (x == NULL && n != NULL) {
 			dom_node *up = NULL;
 			dom_node_get_next_sibling(n, &x);
-			if (x == NULL)
+			if (x == NULL) {
 				dom_node_get_parent_node(n, &up);
+				if (dom_node_shadow_host(up) != NULL) {
+					dom_node *h = dom_node_ref(
+						dom_node_shadow_host(up));
+					dom_node_unref(up);
+					up = h;
+					dom_node_get_first_child(h, &x);
+				}
+			}
 			dom_node_unref(n);
-			n = x != NULL ? NULL : up;
+			n = up;
 		}
 		if (n != NULL)
 			dom_node_unref(n);
@@ -1267,8 +1311,8 @@ static void html_webos_rebox(void *p)
 	n_added = NOF_ELEMENTS(added);
 	html_webos_control_states(c);
 	part = html_css_restyle_check(c, added, &n_added) &&
-			!c->webos_restyle_all && !c->webos_shadow;
-#ifdef NS_STALL
+			!c->webos_restyle_all;
+#if defined(NS_STALL) || defined(NS_RESTYLE_CHECK)
 	fprintf(stderr, "RESTYLE part %d: all %d shadow %d added %u of %u\n",
 			part, c->webos_restyle_all, c->webos_shadow, n_added,
 			c->webos_restyle_nsheets);
@@ -1306,6 +1350,7 @@ static void html_webos_rebox(void *p)
 	} else {
 		nscss_webos_has_forget(c);
 		nscss_webos_clear_node_data(html);
+		nscss_webos_restyle_shadows(c, html, false, false);
 	}
 	/* (true if this rebuild fails; set again by changes from here on) */
 	c->webos_restyle_all = false;
@@ -2452,6 +2497,12 @@ static void html_reformat(struct content *c, int width, int height)
 
 	htmlc->reflowing = true;
 
+#ifdef __webos__
+	/* the card turned, or the frame has another size: media queries
+	 * have other answers now */
+	if (htmlc->had_initial_layout && html_get_dimensions(htmlc))
+		html_webos_tree_changed(htmlc);
+#endif
 	htmlc->unit_len_ctx.viewport_width = css_unit_device2css_px(
 			INTTOFIX(width), htmlc->unit_len_ctx.device_dpi);
 	htmlc->unit_len_ctx.viewport_height = css_unit_device2css_px(
@@ -2864,6 +2915,10 @@ static nserror html_close(struct content *c)
 #ifdef __webos__
 	html_webos_pause(c, false);
 	htmlc->webos_closed = true;
+	{
+		extern void webos_audio_closed(struct html_content *c);
+		webos_audio_closed(htmlc);
+	}
 	html_webos_typed_free(htmlc);
 	html_webos_assist_forget(htmlc);
 	html_login_forget(htmlc);

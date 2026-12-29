@@ -31,6 +31,7 @@
 struct box;
 struct html_content;
 struct gui_layout_table;
+struct rect;
 
 /**
  * Calculate positions of boxes in a document.
@@ -41,6 +42,19 @@ struct gui_layout_table;
  * \return true on success, false on memory exhaustion
  */
 bool layout_document(struct html_content *content, int width, int height);
+
+/**
+ * Where the lines between the columns of a laid out box go.
+ *
+ * \param box   the box
+ * \param uctx  unit conversion context
+ * \param r     filled in: x0 the middle of a line, y0 to y1 where it is,
+ *              from the box's padding edge
+ * \param max   most to fill in
+ * \return how many there are
+ */
+int layout_column_rules(const struct box *box,
+		const struct css_unit_ctx *uctx, struct rect *r, int max);
 
 /**
  * Right and bottom edges (relative to \a box) of what can be scrolled to

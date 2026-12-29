@@ -32,6 +32,8 @@ enum flag {
 	FLAG_INITIAL   = (FLAG_VALUE_INITIAL << 1),
 	FLAG_REVERT    = (FLAG_VALUE_REVERT  << 1),
 	FLAG_UNSET     = (FLAG_VALUE_UNSET   << 1),
+	/* left and right stand for the start and end sides */
+	FLAG_START_SIDE = (1 << 4),
 };
 
 

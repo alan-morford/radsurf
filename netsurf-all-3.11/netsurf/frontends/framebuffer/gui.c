@@ -527,6 +527,20 @@ static struct {
 	int cap[2];
 } sbi;
 
+/* whether a place where pixels were kept is still on the screen: it changes
+ * size when the tablet is turned, and writing past its end destroys the heap */
+static bool kept_fits(nsfb_t *nsfb, const nsfb_bbox_t *r)
+{
+	int w = 0, h = 0;
+
+	nsfb_get_geometry(nsfb, &w, &h, NULL);
+	if (r->x0 >= 0 && r->y0 >= 0 && r->x1 <= w && r->y1 <= h)
+		return true;
+	fprintf(stderr, "kept pixels %d,%d-%d,%d are off the %dx%d screen\n",
+		r->x0, r->y0, r->x1, r->y1, w, h);
+	return false;
+}
+
 static bool sbi_buffer(nsfb_t *nsfb, uint8_t **fb, int *linelen)
 {
 	enum nsfb_format_e fmt;
@@ -553,6 +567,8 @@ static void sbi_restore(void)
 	if (sbi_buffer(nsfb, &fb, &ll)) {
 		for (i = 0; i < sbi.n; i++) {
 			nsfb_bbox_t *r = &sbi.r[i];
+			if (!kept_fits(nsfb, r))
+				continue;
 			w = r->x1 - r->x0;
 			nsfb_claim(nsfb, r);
 			for (y = r->y0; y < r->y1; y++)
@@ -755,7 +771,7 @@ static void taphl_restore(void)
 		sbi_restore();
 	taphl.drawn = false;
 	nsfb = fbtk_get_nsfb(taphl.gw->browser);
-	if (sbi_buffer(nsfb, &fb, &ll)) {
+	if (kept_fits(nsfb, &taphl.r) && sbi_buffer(nsfb, &fb, &ll)) {
 		w = taphl.r.x1 - taphl.r.x0;
 		nsfb_claim(nsfb, &taphl.r);
 		for (y = taphl.r.y0; y < taphl.r.y1; y++)
@@ -959,6 +975,8 @@ static void selh_restore(void)
 	if (sbi_buffer(nsfb, &fb, &ll)) {
 		for (i = selh.n - 1; i >= 0; i--) {
 			nsfb_bbox_t *r = &selh.r[i];
+			if (!kept_fits(nsfb, r))
+				continue;
 			w = r->x1 - r->x0;
 			nsfb_claim(nsfb, r);
 			for (y = r->y0; y < r->y1; y++)
@@ -1205,6 +1223,9 @@ static int febpp;
 static int fewidth;
 static int feheight;
 static const char *feurl;
+#ifdef __webos__
+static nserror address_url(const char *t, bool search, nsurl **url);
+#endif
 
 static void
 framebuffer_pick_default_fename(void *ctx, const char *name, enum nsfb_type_e type)
@@ -1557,8 +1578,38 @@ void webos_gui_navigate(const char *url)
 }
 
 /* exported interface documented in webos.h */
+void webos_gui_search(const char *text)
+{
+	nsurl *url;
+
+	if (window_list == NULL || text == NULL || *text == 0)
+		return;
+	if (address_url(text, true, &url) == NSERROR_OK) {
+		webos_gui_navigate(nsurl_access(url));
+		nsurl_unref(url);
+	}
+}
+
+/* when the system clipboard was asked for (0: not waiting for it).  The
+ * system pastes by sending a Ctrl+V key, which would come here as a plain "v"
+ * if the card lost the focus to NetSurf just then. */
+static uint64_t paste_asked_ms;
+
+static bool webos_is_paste_key(const nsfb_event_t *ev)
+{
+	uint64_t now;
+
+	if (paste_asked_ms == 0 || ev == NULL ||
+	    ev->type != NSFB_EVENT_KEY_DOWN || ev->value.keycode != NSFB_KEY_v)
+		return false;
+	nsu_getmonotonic_ms(&now);
+	return now - paste_asked_ms < 1200;
+}
+
+/* exported interface documented in webos.h */
 void webos_gui_paste(const char *text)
 {
+	paste_asked_ms = 0;
 	if (window_list == NULL || text == NULL)
 		return;
 	if (selmenu_take_url_paste()) {
@@ -1685,10 +1736,10 @@ void webos_gui_report(void)
 	webos_report(url);
 }
 
-void webos_gui_reload(void)
+void webos_gui_reload(bool all)
 {
 	if (window_list != NULL)
-		browser_window_reload(window_list->bw, false);
+		browser_window_reload(window_list->bw, all);
 }
 
 /* exported interface documented in webos.h */
@@ -2402,6 +2453,12 @@ void webos_gui_edit_menu(const char *key)
 			selmenu_do((enum selmenu_item)i);
 }
 
+static void webos_request_paste(void)
+{
+	nsu_getmonotonic_ms(&paste_asked_ms);
+	webos_js_call("requestPaste", "");
+}
+
 static void selmenu_do(enum selmenu_item item)
 {
 	struct gui_window *gw = selmenu.gw;
@@ -2426,7 +2483,7 @@ static void selmenu_do(enum selmenu_item item)
 		} else if (item == SM_PASTE) {
 			selmenu.paste_url = true;
 			if (webos_is_hybrid()) {
-				webos_js_call("requestPaste", "");
+				webos_request_paste();
 			} else {
 				char *t = NULL;
 				size_t l = 0;
@@ -2461,7 +2518,7 @@ static void selmenu_do(enum selmenu_item item)
 	case SM_PASTE:
 		if (webos_is_hybrid()) {
 			/* fetch the system clipboard; it arrives as "paste" */
-			webos_js_call("requestPaste", "");
+			webos_request_paste();
 		} else {
 			browser_window_key_press(gw->bw, NS_KEY_PASTE);
 		}
@@ -2977,7 +3034,7 @@ static void pinch_render(void)
 	int32_t step = (int32_t)(65536.0f / pinch.ratio);
 	int32_t qx0 = (int32_t)((pinch.c0x - pinch.cx / pinch.ratio) * 65536.0f);
 
-	if (pinch.snap == NULL ||
+	if (pinch.snap == NULL || !kept_fits(nsfb, &box) ||
 	    nsfb_get_buffer(nsfb, &fb, &linelen) != 0)
 		return;
 
@@ -3583,6 +3640,8 @@ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 	NSLOG(netsurf, INFO, "got value %d", cbi->event->value.keycode);
 #ifdef __webos__
+	if (webos_is_paste_key(cbi->event))
+		return 0;
 	if (cbi->event->type == NSFB_EVENT_KEY_DOWN)
 		webos_note_activation();
 	/* a key typed: the keys held now (a release may have gone to the
@@ -4266,6 +4325,8 @@ static int webos_url_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
 	int r, k;
 
+	if (webos_is_paste_key(cbi->event))
+		return 0;
 	r = url_text_input(widget, cbi);
 	if (cbi->event == NULL || cbi->event->type != NSFB_EVENT_KEY_DOWN)
 		return r;
@@ -4314,6 +4375,27 @@ static void webos_url_take_char(struct gui_window *gw, int ucs4)
 }
 #endif
 
+#ifdef __webos__
+static bool url_entered;	/* the address bar is left with Enter */
+
+/* where typed text leads: an address (a bare host name will do), or a
+ * search for it when it is just words or a search is asked for */
+static nserror address_url(const char *t, bool search, nsurl **url)
+{
+	enum search_web_omni_flags flags = SEARCH_WEB_OMNI_NONE;
+
+	while (*t == ' ')
+		t++;
+	if (search || strchr(t, ' ') != NULL ||
+	    (strchr(t, '.') == NULL && strchr(t, ':') == NULL &&
+	     strncmp(t, "localhost", 9) != 0)) {
+		/* words, not an address: always a search (a site
+		 * filled in from history is an address by now) */
+		flags = SEARCH_WEB_OMNI_SEARCHONLY;
+	}
+	return search_web_omni(t, flags, url);
+}
+#endif
 static int
 fb_url_enter(void *pw, char *text)
 {
@@ -4323,21 +4405,8 @@ fb_url_enter(void *pw, char *text)
 
 #ifdef __webos__
 	/* accept bare host names and search terms as well as URLs */
-	{
-		enum search_web_omni_flags flags = SEARCH_WEB_OMNI_NONE;
-		const char *t = text;
-		while (*t == ' ')
-			t++;
-		uh_close_list();
-		if (strchr(t, ' ') != NULL ||
-		    (strchr(t, '.') == NULL && strchr(t, ':') == NULL &&
-		     strncmp(t, "localhost", 9) != 0)) {
-			/* words, not an address: always a search (a site
-			 * filled in from history is an address by now) */
-			flags = SEARCH_WEB_OMNI_SEARCHONLY;
-		}
-		error = search_web_omni(t, flags, &url);
-	}
+	uh_close_list();
+	error = address_url(text, false, &url);
 #else
 	error = nsurl_create(text, &url);
 #endif
@@ -4349,8 +4418,10 @@ fb_url_enter(void *pw, char *text)
 		nsurl_unref(url);
 #ifdef __webos__
 		/* the address is done with: the page has the keys now */
+		url_entered = true;
 		if (webos_gui_url_focused())
 			fbtk_set_focus(window_list->browser);
+		url_entered = false;
 		webos_keyboard_dismiss();
 #endif
 	}
@@ -4827,8 +4898,8 @@ webos_chrome_button_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	return 0;
 }
 
-/* leaving the address bar without Enter: it shows the page's address
- * again, as the webOS browser's does */
+/* leaving the address bar: it shows the page's address again, unless
+ * another was typed */
 static fbtk_callback url_text_strip;
 static void webos_update_lock(struct gui_window *gw, const char *url);
 static int webos_url_strip(fbtk_widget_t *widget, fbtk_callback_info *cbi)
@@ -4846,8 +4917,23 @@ static int webos_url_strip(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		u = browser_window_access_url(gw->bw);
 	if (u == NULL)
 		return r;
-	fbtk_set_text(gw->url, webos_is_start_page(nsurl_access(u)) ?
-		      "" : nsurl_access(u));
+	free(gw->url_kept);
+	gw->url_kept = NULL;
+	{
+		/* what was typed or pasted stays, for the user to come back
+		 * to, until the page changes; an emptied bar does not */
+		const char *t = fbtk_get_text(gw->url);
+		const char *p = webos_is_start_page(nsurl_access(u)) ? "" :
+				nsurl_access(u);
+		if (!url_entered && t != NULL && t[strspn(t, " ")] != '\0' &&
+		    strcmp(t, p) != 0 &&
+		    (gw->url_kept = strdup(nsurl_access(u))) != NULL) {
+			/* (the lock is not about this one) */
+			webos_update_lock(gw, "");
+			return r;
+		}
+		fbtk_set_text(gw->url, p);
+	}
 	webos_update_lock(gw, nsurl_access(u));
 	return r;
 }
@@ -5371,6 +5457,7 @@ gui_window_destroy(struct gui_window *gw)
 
 	fbtk_destroy_widget(gw->window);
 
+	free(gw->url_kept);
 	free(gw);
 }
 
@@ -5526,14 +5613,20 @@ gui_window_set_url(struct gui_window *g, nsurl *url)
 	/* the start page leaves the address bar empty, ready to type in.
 	 * An address being typed is left alone: webos_url_strip() shows the
 	 * page's when it is given up */
-	if (fbtk_get_focus(fbtk) != g->url)
+	if (g->url_kept != NULL &&
+	    strcmp(g->url_kept, nsurl_access(url)) != 0) {
+		free(g->url_kept);
+		g->url_kept = NULL;
+	}
+	if (fbtk_get_focus(fbtk) != g->url && g->url_kept == NULL)
 		fbtk_set_text(g->url, webos_is_start_page(nsurl_access(url)) ?
 			      "" : nsurl_access(url));
 #else
 	fbtk_set_text(g->url, nsurl_access(url));
 #endif
 #ifdef __webos__
-	webos_update_lock(g, nsurl_access(url));
+	if (g->url_kept == NULL)
+		webos_update_lock(g, nsurl_access(url));
 	if (g == window_list || window_list == NULL)
 		webos_site_state(url);
 #endif
@@ -6394,6 +6487,8 @@ main(int argc, char** argv)
 #ifdef __webos__
 	if (!webos_private) {
 		urldb_load_cookies(nsoption_charp(cookie_file));
+		urldb_share_cookies(webos_private_path("Cookies.new"),
+				nsoption_charp(cookie_jar));
 		urldb_load(WEBOS_USER_DIR "/URLs");
 	}
 #else
@@ -6407,6 +6502,15 @@ main(int argc, char** argv)
 
 	NSLOG(netsurf, INFO, "calling browser_window_create");
 
+#ifdef __webos__
+	/* what the card was opened with, as if typed in the address bar */
+	if (webos_launch_url() != NULL) {
+		ret = address_url(webos_launch_url(), webos_launch_search(),
+				&url);
+		if (ret != NSERROR_OK)
+			ret = nsurl_create(webos_start_url(), &url);
+	} else
+#endif
 	ret = nsurl_create(feurl, &url);
 	if (ret == NSERROR_OK) {
 		ret = browser_window_create(BW_CREATE_HISTORY,
@@ -6448,6 +6552,17 @@ void gui_resize(fbtk_widget_t *root, int width, int height)
 		width = 300;
 	if (height < 200)
 		height = 200;
+
+#ifdef __webos__
+	fprintf(stderr, "screen %dx%d\n", width, height);
+	/* what is kept of the old screen has no place on the new one, which
+	 * is drawn afresh */
+	sbi.n = 0;
+	selh.n = 0;
+	taphl.drawn = false;
+	taphl.on = false;
+	framebuffer_schedule(-1, taphl_show, NULL);
+#endif
 
 	if (framebuffer_resize(nsfb, width, height, febpp) == false) {
 		return;

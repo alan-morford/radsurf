@@ -149,6 +149,8 @@ bool image_bitmap_plot(struct bitmap *bitmap,
 					area.y1 = data->y + data->height;
 				}
 
+				/* (a plotter's top byte is transparency) */
+				fill_style.fill_colour &= 0xffffff;
 				fill_style.stroke_type = PLOT_OP_TYPE_NONE;
 				fill_style.fill_type = PLOT_OP_TYPE_SOLID;
 

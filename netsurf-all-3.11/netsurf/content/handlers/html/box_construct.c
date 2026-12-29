@@ -114,7 +114,7 @@ static const box_type box_map[] = {
 	BOX_NONE,            /* CSS_DISPLAY_TABLE_COLUMN_GROUP */
 	BOX_NONE,            /* CSS_DISPLAY_TABLE_COLUMN */
 	BOX_TABLE_CELL,      /* CSS_DISPLAY_TABLE_CELL */
-	BOX_INLINE,          /* CSS_DISPLAY_TABLE_CAPTION */
+	BOX_TABLE_CELL,      /* CSS_DISPLAY_TABLE_CAPTION: a row of its own */
 	BOX_NONE,            /* CSS_DISPLAY_NONE */
 	BOX_FLEX,            /* CSS_DISPLAY_FLEX */
 	BOX_INLINE_FLEX,     /* CSS_DISPLAY_INLINE_FLEX */
@@ -996,6 +996,10 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 			}
 		}
 	}
+
+	if (props.node_is_root)
+		ctx->content->dark_canvas = css_computed_color_scheme(
+				box->style) == CSS_COLOR_SCHEME_DARK;
 
 	if (convert_special_elements(ctx->n,
 				     ctx->content,

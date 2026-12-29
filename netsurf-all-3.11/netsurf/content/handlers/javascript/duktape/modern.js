@@ -9,6 +9,9 @@
 (function (win) {
   'use strict';
   var doc = win.document;
+  /* the real timers, whatever a page puts in their place: Facebook's own
+   * setTimeout waits for a MessageChannel, and that is made with ours */
+  var setTimeout = win.setTimeout, clearTimeout = win.clearTimeout;
   /* the platform's functions are named after the property they are
    * installed as ("fetch", "get innerWidth"), as in browsers */
   function nm(f, n) {
@@ -867,9 +870,9 @@
         var tries = 0, wait = function () {
           if (win.__nsrect(doc.documentElement)) {
             try { win.dispatchEvent(new win.Event('resize')); } catch (x) {}
-          } else if (++tries < 300) win.setTimeout(wait, 100);
+          } else if (++tries < 300) setTimeout(wait, 100);
         };
-        win.setTimeout(wait, 50);
+        setTimeout(wait, 50);
       }
       return a;
     }
@@ -1211,6 +1214,49 @@
       if (a.localName !== 'x') chain('localName', function () { var n = String(this.nodeName), i = n.indexOf(':'); return i < 0 ? n : n.slice(i + 1); });
       if (a.specified !== true) chain('specified', function () { return true; });
       if (a.value !== '1') chain('value', function () { return this.nodeValue; });
+      if (a.ownerElement !== t) chain('ownerElement', function () { return win.__nsAttrOwner ? win.__nsAttrOwner(this) : null; });
+    })();
+    /* attribute nodes: NetSurf has these only as stubs that do nothing.
+     * React 19 clears html, head and body with
+     *   while (attributes.length) removeAttributeNode(attributes[0]) */
+    (function () {
+      function isAttr(a) { return a !== null && typeof a === 'object' && a.nodeType === 2; }
+      function need(f, a) { if (!isAttr(a)) throw new TypeError("Failed to execute '" + f + "': parameter 1 is not of type 'Attr'."); }
+      function get(el, n) {
+        n = String(n);
+        if (el.namespaceURI === 'http://www.w3.org/1999/xhtml') n = n.toLowerCase();
+        return (el.attributes && el.attributes.getNamedItem(n)) || null;
+      }
+      function take(el, a) {
+        if (a.ownerElement !== el) throw win.__nsDOMErr('NotFoundError');
+        if (!win.__nsAttrRemove(el, a)) el.removeAttribute(a.name);
+        return a;
+      }
+      function put(el, a) {
+        var o = a.ownerElement, old;
+        if (o === el) return a;
+        if (o) throw win.__nsDOMErr('InUseAttributeError');
+        old = el.attributes.getNamedItem(a.name) || null;
+        if (old) el.removeAttribute(a.name);
+        el.setAttribute(a.name, a.value);
+        return old;
+      }
+      force(EP, 'getAttributeNode', function (n) { return get(this, n); });
+      force(EP, 'getAttributeNodeNS', function (ns, n) { return get(this, n); });
+      force(EP, 'removeAttributeNode', function (a) { need('removeAttributeNode', a); return take(this, a); });
+      force(EP, 'setAttributeNode', function (a) { need('setAttributeNode', a); return put(this, a); });
+      force(EP, 'setAttributeNodeNS', function (a) { need('setAttributeNodeNS', a); return put(this, a); });
+      if (DP) {
+        /* a real attribute node, taken off the element it was made on */
+        force(DP, 'createAttribute', function (n) {
+          var t = this.createElement('div');
+          t.setAttribute(n, '');
+          var a = t.attributes.item(0);
+          t.removeAttribute(a.name);
+          return a;
+        });
+        force(DP, 'createAttributeNS', function (ns, n) { return this.createAttribute(String(n).replace(/^.*:/, '')); });
+      }
     })();
     def(EP, 'getAttributeNames', function () { var a = this.attributes, r = []; if (a) for (var i = 0; i < a.length; i++) r.push(a.item(i).nodeName); return r; });
     def(EP, 'toggleAttribute', function (n, f) {
@@ -1232,8 +1278,13 @@
     forceGetter(DP, 'firstElementChild', function () { return this.documentElement; });
     forceGetter(DP, 'lastElementChild', function () { return this.documentElement; });
     forceGetter(DP, 'childElementCount', function () { return 1; });
-    forceGetter(DP, 'URL', function () { return String(win.location.href); });
-    forceGetter(DP, 'documentURI', function () { return String(win.location.href); });
+    /* (a frame's document has the address of the frame) */
+    var urlOf = function () {
+      var el = this === doc ? null : win.__nsframeof && win.__nsframeof(this);
+      return el ? win.__nsframeurl && win.__nsframeurl(el) || 'about:blank' : String(win.location.href);
+    };
+    forceGetter(DP, 'URL', urlOf);
+    forceGetter(DP, 'documentURI', urlOf);
     /* the first <base href> in tree order; read on every URL resolution,
      * so cached until the DOM changes (and the cached element is checked
      * still to be in place, as removals from <head> do not count) */
@@ -1256,7 +1307,20 @@
     forceGetter(DP, 'inputEncoding', function () { return 'UTF-8'; });
     forceGetter(DP, 'compatMode', function () { return win.__nsquirks && win.__nsquirks(this) === 2 ? 'BackCompat' : 'CSS1Compat'; });
     forceGetter(DP, 'contentType', function () { return 'text/html'; });
-    forceGetter(DP, 'referrer', function () { return ''; });
+    /* a frame's: the page around it, of another site only which one */
+    var referrer;
+    forceGetter(DP, 'referrer', function () {
+      if (this !== doc) return '';
+      if (referrer !== undefined) return referrer;
+      var i = typeof win.__nsframeinfo === 'function' ? win.__nsframeinfo() : [0], u;
+      referrer = '';
+      if (i[0] > 0 && /^https?:/.test(i[1])) {
+        u = new win.URL(i[1]);
+        if (!(u.protocol === 'https:' && win.location.protocol === 'http:'))
+          referrer = u.origin === win.location.origin ? u.href.replace(/#.*/, '') : u.origin + '/';
+      }
+      return referrer;
+    });
     forceGetter(DP, 'lastModified', function () { return new Date().toLocaleString(); });
     forceGetter(DP, 'defaultView', function () { return win; });
     forceGetter(DP, 'activeElement', function () {
@@ -1318,8 +1382,8 @@
       });
     })();
     force(DP, 'getElementsByName', function (n) { return nodeList(qsa(this, '[name="' + String(n).replace(/"/g, '\\"') + '"]')); });
-    force(DP, 'importNode', function (n, deep) { return n.cloneNode(!!deep); });
-    force(DP, 'adoptNode', function (n) { if (n.parentNode) n.parentNode.removeChild(n); return n; });
+    force(DP, 'importNode', function (n, deep) { n = n.cloneNode(!!deep); win.__nsadoptnode(this, n); return n; });
+    force(DP, 'adoptNode', function (n) { if (n.nodeType === 9) throw win.__nsDOMErr('NotSupportedError'); if (n.parentNode) n.parentNode.removeChild(n); win.__nsadoptnode(this, n); return n; });
     force(DP, 'execCommand', function () { return false; });
     force(DP, 'queryCommandSupported', function () { return false; });
     /* document.open/write/close on a finished document (iframe documents
@@ -1963,6 +2027,11 @@
         try { runWin(new win.Event(t, { bubbles: true }), true); } catch (ex) { /* ignore */ }
       });
     } });
+    /* the view has another size: the card turned, a frame was resized */
+    Object.defineProperty(win, '__nsFireResize', { configurable: true, value: function () {
+      dirtyScroll();
+      try { runWin(new win.Event('resize'), true); } catch (ex) { /* ignore */ }
+    } });
     /* parsing finished: DOMContentLoaded (native calls this first) */
     Object.defineProperty(win, '__nsFireReady', { configurable: true, value: function () {
       if (readyDone) return;
@@ -2031,6 +2100,7 @@
     force(ETP, 'addEventListener', function (type, f, o) {
       if (f === null || f === undefined) return;
       if (typeof type === 'string' && type.length > 12 && type.slice(0, 10) === 'transition' && win.__nstransitions) win.__nstransitions(this, type);
+      if (typeof type === 'string' && type.length > 11 && type.slice(0, 9) === 'animation' && win.__nsanimations) win.__nsanimations(this, type);
       if (typeof type === 'string' && type.length > 8 && dragType.test(type)) wantsDrag(this, type, o);
       var cap = capOf(o), once = typeof o === 'object' && o !== null && !!o.once;
       var plain = typeof f === 'function' && !once;
@@ -3168,15 +3238,33 @@
           throw secErr();
         } },
         location: { get: function () {
-          var self = this;
-          return {
-            get href() { var u = url(self); if (!sameOrigin(self)) throw secErr(); return u || 'about:blank'; },
-            set href(v) { /* navigating another frame: not supported */ },
-            replace: function () {}, assign: function () {}, reload: function () {},
-            toString: function () { return this.href; }
-          };
-        }, set: function () { /* frame-busting scripts: ignore */ } }
+          return this._loc || (this._loc = new FrameLocation(this));
+        }, set: function (v) { go(this, v); } }
       });
+      /* its address.  A page can send its own frames elsewhere, but not
+       * the window it is in (frame-busting scripts): ignored */
+      function go(r, v) {
+        var u;
+        if (r._to !== 2 || !r._el.isConnected) return;
+        try { u = new win.URL(String(v), doc.baseURI || win.location.href).href; }
+        catch (e) { throw new win.DOMException("'" + v + "' is not a valid URL.", 'SyntaxError'); }
+        if (/^javascript:/i.test(u)) return;
+        /* (one that is blank has no window yet) */
+        if (!win.__nsformnav(u, false, null, '', r._el)) r._el.src = u;
+      }
+      function FrameLocation(r) { Object.defineProperty(this, '_r', { value: r }); }
+      Object.defineProperty(FrameLocation.prototype, 'href', { configurable: true, enumerable: true,
+        get: function () { var r = this._r, u = url(r); if (!sameOrigin(r)) throw secErr(); return u || 'about:blank'; },
+        set: function (v) { go(this._r, v); } });
+      ['protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'].forEach(function (k) {
+        Object.defineProperty(FrameLocation.prototype, k, { configurable: true, enumerable: true,
+          get: function () { return new win.URL(this.href)[k]; },
+          set: k === 'origin' ? undefined : function (v) { var u = new win.URL(this.href); u[k] = v; go(this._r, u.href); } });
+      });
+      def(FrameLocation.prototype, 'replace', function (v) { go(this._r, v); });
+      def(FrameLocation.prototype, 'assign', function (v) { go(this._r, v); });
+      def(FrameLocation.prototype, 'reload', function () { go(this._r, this.href); });
+      force(FrameLocation.prototype, 'toString', function () { return this.href; });
       RP.focus = RP.blur = RP.close = function () {};
       /* frames of another window, by name or number: parent.frames['x'].
        * What the stand-in does not have is asked for here */
@@ -3200,7 +3288,11 @@
       /* a same-origin (or blank) frame's language builtins: pages take
        * pristine JSON, Array... from a fresh iframe; here they are this
        * page's own */
-      function sameOrigin(r) { var u = String(url(r) || ''); return !u || /^(about|javascript):/i.test(u) || originOf(u) === myOrigin; }
+      function sameOrigin(r) {
+        var u = r._to === 2 && win.__nsframeurl ? win.__nsframeurl(r._el) : undefined;
+        if (u !== undefined) return u !== false;
+        u = String(url(r) || ''); return !u || /^(about|javascript):/i.test(u) || originOf(u) === myOrigin;
+      }
       ['Object', 'Function', 'Array', 'Number', 'Boolean', 'String', 'Symbol', 'Date', 'Promise', 'RegExp', 'Error', 'TypeError',
         'RangeError', 'SyntaxError', 'ReferenceError', 'EvalError', 'URIError', 'JSON', 'Math', 'Intl', 'Reflect', 'Proxy', 'Map', 'Set',
         'WeakMap', 'WeakSet', 'ArrayBuffer', 'DataView', 'Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array',
@@ -3254,7 +3346,7 @@
           if (src === null) { runIn(w, d, sc.textContent); return; }
           function done(ok) { sc.dispatchEvent(new win.Event(ok ? 'load' : 'error')); }
           var u;
-          try { u = new win.URL(src, doc.baseURI || win.location.href).href; } catch (e) { win.setTimeout(done, 0, false); return; }
+          try { u = new win.URL(src, doc.baseURI || win.location.href).href; } catch (e) { setTimeout(done, 0, false); return; }
           win.fetch(u, { mode: 'no-cors' }).then(function (r) { if (!r.ok) throw r; return r.text(); }).then(function (code) {
             if (!el.isConnected) return;
             runIn(w, d, code, u);
@@ -3285,7 +3377,7 @@
           var el = this;
           el.setAttribute('srcdoc', String(v));
           blanks.delete(el);
-          if (isBlank(el)) win.setTimeout(function () { if (isBlank(el)) el.dispatchEvent(new win.Event('load')); }, 0);
+          if (isBlank(el)) setTimeout(function () { if (isBlank(el)) el.dispatchEvent(new win.Event('load')); }, 0);
         } });
       if (doc) doc.addEventListener('load', function (e) {
         var el = e.target;
@@ -3308,7 +3400,7 @@
         if (!this.isConnected) return null;
         var r = cw.get(this), el = this;
         if (!r) {
-          r = new Remote(2, el, function () { return el.src || 'about:blank'; }, function () { return win; }, function () { return win.top; });
+          r = new Remote(2, el, function () { return win.__nsframeurl && win.__nsframeurl(el) || el.src || 'about:blank'; }, function () { return win; }, function () { return win.top; });
           cw.set(this, r);
         }
         return r;
@@ -4522,7 +4614,7 @@
     if (v === '50%') v += ' ' + w.shift();
     w.forEach(function (n) { CS_INIT[n.replace(/=.*/, '')] = v; });
   });
-  var CS_MORE = /^(transform|align-(content|items|self)|justify-(content|items|self)|flex-(direction|wrap|grow|shrink|basis)|object-fit|writing-mode|container-type|cursor|box-sizing|pointer-events|scrollbar-width|row-gap|column-gap|order|column-count|aspect-ratio|-webkit-line-clamp|grid-template-(columns|rows))$/;
+  var CS_MORE = /^(transform|align-(content|items|self)|justify-(content|items|self)|flex-(direction|wrap|grow|shrink|basis)|object-fit|writing-mode|container-type|cursor|box-sizing|pointer-events|scrollbar-width|color-scheme|row-gap|column-gap|order|column-count|aspect-ratio|-webkit-line-clamp|grid-template-(columns|rows))$/;
   var CS_ALIAS = { 'grid-gap': 'gap', 'grid-row-gap': 'row-gap', 'grid-column-gap': 'column-gap', 'word-wrap': 'overflow-wrap',
     '-webkit-transform': 'transform', '-webkit-box-sizing': 'box-sizing', '-webkit-filter': 'filter', 'inset-block-start': 'top', 'inset-block-end': 'bottom', 'inset-inline-start': 'left', 'inset-inline-end': 'right',
     'inline-size': 'width', 'block-size': 'height', 'line-clamp': '-webkit-line-clamp', 'text-decoration-color': 'color', 'caret-color': 'color', '-webkit-text-fill-color': 'color',
@@ -4921,8 +5013,10 @@
   var CSP_OLD = /^(transition|transform|mask|text|font|border|background|scroll-(behavior|margin|padding|snap)|overscroll|column|break|page|counter|animation-(name|duration|delay|direction|fill-mode|iteration-count|play-state|timing-function)$|overflow|outline|image|shape|fill|stroke|line|list|unicode-bidi|perspective|backface-visibility|(backdrop-)?filter|object|will-change|resize|contain$|content-visibility|touch-action|user-select|appearance|(accent|caret)-color|color-scheme|(mix-blend|background-blend)-mode|isolation|hyphens|tab-size|zoom|all|box|flex|pointer-events|ruby|hanging|marker|paint-order|(dominant|alignment|baseline)-(baseline|shift))(?![a-z])/;
   var CSP = Object.create(null);
   win.__nsCssProp = function (k) {
+    var r = CSP[k], given = k;
+    if (r !== undefined) return r;
     k = k === 'cssFloat' ? 'float' : csKebab(k);
-    var r = CSP[k];
+    r = CSP[k];
     if (r !== undefined) return r;
     if (!/^[a-z-]+$/.test(k)) return CSP[k] = false;
     if (k.slice(0, 2) === '--') return false;
@@ -4930,7 +5024,7 @@
     r = CSP_OLD.test(n) || CS_INIT[n] !== undefined || !!CS_ALIAS[n];
     if (/^text-(box|wrap-)|^-(moz|ms|o)-/.test(n)) r = false;
     if (!r && typeof win.__nscss_supports === 'function') r = !!win.__nscss_supports(k + ':inherit') || !!win.__nscss_supports(n + ':inherit');
-    return CSP[k] = r;
+    return CSP[given] = CSP[k] = r;
   };
   force(win, 'getComputedStyle', function (el, pseudo) {
     var txt = '';
@@ -5111,7 +5205,7 @@
         if (p === 0) return null;	/* not asked for by the user */
       }
       if (!abs) return here ? win : null;
-      win.setTimeout(function () { win.location.assign(abs); }, 0);
+      setTimeout(function () { win.location.assign(abs); }, 0);
       return no ? null : win;
     });
     force(win, 'close', function () { if (win.__nspopup) win.__nspopup(4, 0); });
@@ -5315,7 +5409,7 @@
    * document size changes (polled cheaply), and every few seconds for
    * other layout shifts, and only while something is observed. */
   (function () {
-    var later = win.setTimeout, all = [], timer = null, lastView = '', lastFull = 0, dirty = false;
+    var later = setTimeout, all = [], timer = null, lastView = '', lastFull = 0, dirty = false;
     Object.defineProperty(win, '__nsIOMoved', { configurable: true, value: function () { dirty = true; } });
     var POLL = 250, FULL = 5000;	/* the view key includes the document size, so most layout changes are seen at once */
     function view() { var v = typeof win.__nsview === 'function' ? win.__nsview(doc) : null; return v || [1024, 680, 0, 0, 1024, 680]; }
@@ -5481,15 +5575,12 @@
    * measured, so it costs nothing on pages that do not use it. */
   (function () {
     var all = [], timer = null, quiet = 0;
-    function px(v) { v = parseFloat(v); return isNaN(v) ? 0 : v; }
     function size(el) {
       var a = typeof win.__nsrect === 'function' ? win.__nsrect(el) : null;
       if (!a) return { w: 0, h: 0, bw: 0, bh: 0, pl: 0, pt: 0 };
-      var pl = 0, pt = 0, pr = 0, pb = 0;
-      try {
-        var cs = win.getComputedStyle(el);
-        pl = px(cs.paddingLeft); pt = px(cs.paddingTop); pr = px(cs.paddingRight); pb = px(cs.paddingBottom);
-      } catch (e) { /* ignore */ }
+      /* (from the layout, not getComputedStyle: that is slow for the
+       * hundreds of elements some pages watch) */
+      var pl = a[11], pt = a[12], pr = a[13], pb = a[14];
       var bw = a[2], bh = a[3];
       return { bw: bw, bh: bh, pl: pl, pt: pt,
         w: Math.max(0, bw - (a[4] || 0) - (a[6] || 0) - pl - pr),
@@ -6250,10 +6341,12 @@
     function listen() {
       if (ok) return;
       ok = true;
-      doc.addEventListener('DOMNodeInserted', function (e) {
-        var t = e.target;
+      var added = function (t) {
         each(t, function (el) { if (done.has(el)) { if (el.isConnected) call(el, 'connectedCallback'); } else upgrade(el); });
-      }, true);
+      };
+      /* (native code picks out the nodes that matter: most do not) */
+      if (typeof win.__nswatchcustom === 'function' && win.__nswatchcustom()) def(win, '__nsCustomIn', added);
+      else doc.addEventListener('DOMNodeInserted', function (e) { added(e.target); }, true);
       doc.addEventListener('DOMNodeRemoved', function (e) {
         each(e.target, function (el) { if (done.has(el)) call(el, 'disconnectedCallback'); });
       }, true);
@@ -7684,25 +7777,47 @@
             return;
           }
           var action;
-          try { action = new URL(attr('formaction', 'action', String(doc.URL || win.location.href)), doc.baseURI || win.location.href); } catch (x) { return; }
+          /* a form in a frame of this page is sent by that frame */
+          var od = form.ownerDocument, fr = od && od !== doc && win.__nsframeof ? win.__nsframeof(od) : null;
+          var at = fr && win.__nsframeurl(fr) || null;
+          if (!at) fr = null;
+          try { action = new URL(attr('formaction', 'action', String(at || doc.URL || win.location.href)), at || doc.baseURI || win.location.href); } catch (x) { return; }
           var et = String(attr('formenctype', 'enctype', 'application/x-www-form-urlencoded')).toLowerCase();
+          var tgt = String(attr('formtarget', 'target', ''));
           var pairs = dataSet(form, sub);
           if (/^javascript:$/i.test(action.protocol)) { try { (0, eval)(decodeURIComponent(action.href.slice(11))); } catch (x) { if (win.console) console.error(x); } return; }
           var qs = pairs.map(function (p) { return enc(p[0]) + '=' + enc(p[1] instanceof Blob ? p[1].name : p[1]); }).join('&');
           if (method !== 'post') {
             action.search = qs ? '?' + qs : '';
             if (!qs) action.href = action.href.replace(/\?$/, '');
-            win.__nsformnav(action.href, false, null);
+            win.__nsformnav(action.href, false, null, tgt, fr, true);
           } else if (et === 'multipart/form-data') {
-            win.__nsformnav(action.href, true, pairs.map(formItem));
+            win.__nsformnav(action.href, true, pairs.map(formItem), tgt, fr, true);
           } else if (et === 'text/plain') {
-            win.__nsformnav(action.href, true, pairs.map(function (p) { return p[0] + '=' + (p[1] instanceof Blob ? p[1].name : p[1]); }).join('\r\n'));
+            win.__nsformnav(action.href, true, pairs.map(function (p) { return p[0] + '=' + (p[1] instanceof Blob ? p[1].name : p[1]); }).join('\r\n'), tgt, fr, true);
           } else {
-            win.__nsformnav(action.href, true, qs);
+            win.__nsformnav(action.href, true, qs, tgt, fr, true);
           }
         });
         force(FP, 'submit', function () { if (win.__nsloginsubmit) win.__nsloginsubmit(this); win.__nsSubmitForm(this, null); });
       }
+      /* Enter in a text field (HTML 4.10.21.2, implicit submission) */
+      def(win, '__nsImplicitSubmit', function (el) {
+        var f = el.form, l, i, t, n = 0;
+        if (!f || typeof f.requestSubmit !== 'function') return false;
+        l = f.elements;
+        if (!l || !l.length) return false;
+        for (i = 0; i < l.length; i++) {
+          t = String(l[i].type || '').toLowerCase();
+          if (t === 'submit' || t === 'image') { if (!l[i].disabled) l[i].click(); return true; }
+          if (/^(text|search|tel|url|email|password|date|month|week|time|datetime-local|number)$/.test(t)) n++;
+        }
+        if (n <= 1) f.requestSubmit();
+        return true;
+      });
+      if (typeof win.__nssubmitter === 'function' && win.Event && !('submitter' in win.Event.prototype))
+        Object.defineProperty(win.Event.prototype, 'submitter', { configurable: true, enumerable: false,
+          get: function () { return this.type === 'submit' ? win.__nssubmitter() : undefined; } });
       if (typeof win.__nsSubmitForm === 'function')
         force(FP, 'requestSubmit', function (sub) {
           if (sub && sub.form !== this) throw win.__nsDOMErr ? win.__nsDOMErr('NotFoundError') : new Error('NotFoundError');
@@ -7729,7 +7844,7 @@
     names.forEach(function (t) {
       var prop = 'on' + t, f = function () {}, ok = false;
       try { probe[prop] = f; ok = probe[prop] === f; probe[prop] = null; } catch (e) {}
-      if (ok && t !== 'transitionend') return;   /* (that one is started by addEventListener) */
+      if (ok && t !== 'transitionend' && t !== 'animationend') return;   /* (that one is started by addEventListener) */
       /* install on the prototype that owns the broken accessor, or on the element base */
       var P = Object.getPrototypeOf(probe);
       while (P && !Object.prototype.hasOwnProperty.call(P, prop)) P = Object.getPrototypeOf(P);
@@ -7934,12 +8049,219 @@
         return Promise.reject(new Error('NotSupportedError: Algorithm not supported: ' + name));
       }
     };
-    /* encrypt, sign, importKey etc. are left undefined (not stubs that
-     * always reject): scripts feature-test them and fall back to their own
-     * JS crypto (AWS WAF's bot challenge on Amazon and IMDb does) */
+    /* keys: the secret bytes stay in a private map */
+    var secrets = new WeakMap();
+    var USES = ['encrypt', 'decrypt', 'sign', 'verify', 'deriveKey', 'deriveBits', 'wrapKey', 'unwrapKey'];
+    var HASHES = { 'SHA-1': [1, 20, 64], 'SHA-256': [256, 32, 64], 'SHA-384': [384, 48, 128], 'SHA-512': [512, 64, 128] };
+    var NAMES = ['AES-GCM', 'AES-CBC', 'AES-CTR', 'HMAC', 'PBKDF2', 'HKDF'];
+    var CAN = { AES: ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'], HMA: ['sign', 'verify'], PBK: ['deriveKey', 'deriveBits'], HKD: ['deriveKey', 'deriveBits'] };
+    function fail(name, msg) { return new win.DOMException(msg || name, name); }
+    function algo(a) {
+      var n = String(typeof a === 'object' && a ? a.name : a).toUpperCase();
+      if (NAMES.indexOf(n) < 0) throw fail('NotSupportedError', 'Unrecognized name.');
+      return n;
+    }
+    function hashOf(h) {
+      var n = String(typeof h === 'object' && h ? h.name : h).toUpperCase();
+      if (!HASHES[n]) throw fail('NotSupportedError', 'Unrecognized hash name.');
+      return n;
+    }
+    function buf(d, what) {
+      if (d instanceof ArrayBuffer) return new Uint8Array(d);
+      if (ArrayBuffer.isView(d)) return new Uint8Array(d.buffer, d.byteOffset, d.byteLength);
+      throw new TypeError((what || 'data') + ': not of type (ArrayBuffer or ArrayBufferView)');
+    }
+    function CryptoKey() { throw new TypeError('Illegal constructor'); }
+    ['type', 'extractable', 'algorithm', 'usages'].forEach(function (k) {
+      Object.defineProperty(CryptoKey.prototype, k, { configurable: true, enumerable: true, get: function () { return secrets.get(this)[k]; } });
+    });
+    Object.defineProperty(CryptoKey.prototype, Symbol.toStringTag, { value: 'CryptoKey', configurable: true });
+    function makeKey(alg, bytes, ext, uses) {
+      var n = alg.name, u, k;
+      uses = Array.from(uses);
+      uses.forEach(function (x) {
+        if (USES.indexOf(x) < 0) throw new TypeError("The provided value '" + x + "' is not a valid enum value of type KeyUsage.");
+        if (CAN[n.slice(0, 3)].indexOf(x) < 0) throw fail('SyntaxError', 'Cannot create a key using the specified key usages.');
+      });
+      u = USES.filter(function (x) { return uses.indexOf(x) >= 0; });
+      if (!u.length) throw fail('SyntaxError', 'Usages cannot be empty when creating a key.');
+      k = Object.create(CryptoKey.prototype);
+      secrets.set(k, { type: 'secret', extractable: !!ext, algorithm: alg, usages: u, raw: new Uint8Array(bytes) });
+      return k;
+    }
+    function secret(key, n, use) {
+      var s = key && typeof key === 'object' && secrets.get(key);
+      if (!s) throw new TypeError("parameter is not of type 'CryptoKey'.");
+      if (n && s.algorithm.name !== n) throw fail('InvalidAccessError', 'key.algorithm does not match that of operation');
+      if (use && s.usages.indexOf(use) < 0) throw fail('InvalidAccessError', 'key.usages does not permit this operation');
+      return s;
+    }
+    function aes(enc, a, key, data, use) {
+      var n = algo(a), s, r, iv, tag, d = buf(data);
+      if (n.slice(0, 3) !== 'AES') throw fail('NotSupportedError', n + ' cannot do this');
+      s = secret(key, n, use);
+      if (n === 'AES-GCM') {
+        tag = a.tagLength === undefined ? 128 : +a.tagLength;
+        if ([32, 64, 96, 104, 112, 120, 128].indexOf(tag) < 0) throw fail('OperationError', 'The tag length is invalid');
+        r = win.__nsaes(enc, 'gcm', s.raw, buf(a.iv, 'iv'), d, a.additionalData === undefined ? null : buf(a.additionalData, 'additionalData'), tag / 8);
+      } else if (n === 'AES-CBC') {
+        iv = buf(a.iv, 'iv');
+        if (iv.length !== 16) throw fail('OperationError', 'algorithm.iv must be 16 bytes');
+        r = win.__nsaes(enc, 'cbc', s.raw, iv, d, null, 0);
+      } else r = ctr(s.raw, buf(a.counter, 'counter'), +a.length, d);
+      if (!r) throw fail('OperationError', 'The operation failed for an operation-specific reason');
+      return r;
+    }
+    /* only the last bits of the counter count, and start again at 0 */
+    function ctr(raw, c, bits, d) {
+      var left = 1, i, b, out, first;
+      if (c.length !== 16) throw fail('OperationError', 'algorithm.counter must be 16 bytes');
+      if (!(bits >= 1 && bits <= 128)) throw fail('OperationError', 'algorithm.length must be between 1 and 128');
+      var blocks = Math.ceil(d.length / 16);
+      for (i = 0; i < bits; i++) {
+        b = c[15 - (i >> 3)] >> (i & 7) & 1;
+        if (!b) left += Math.pow(2, i);
+      }
+      if (blocks > Math.pow(2, bits)) throw fail('OperationError', 'The counter would repeat');
+      if (blocks <= left) return win.__nsaes(true, 'ctr', raw, c, d, null, 0);
+      first = win.__nsaes(true, 'ctr', raw, c, d.subarray(0, left * 16), null, 0);
+      c = new Uint8Array(c);
+      for (i = 0; i < bits; i++) c[15 - (i >> 3)] &= ~(1 << (i & 7));
+      out = new Uint8Array(d.length); out.set(new Uint8Array(first));
+      out.set(new Uint8Array(win.__nsaes(true, 'ctr', raw, c, d.subarray(left * 16), null, 0)), left * 16);
+      return out.buffer;
+    }
+    function hmac(h, key, d) { return new Uint8Array(win.__nshmac(HASHES[h][0], key, d)); }
+    function derive(a, key, bits, use) {
+      var n = algo(a), s, h, len, out, prk, t, info, i, at, m;
+      if (n !== 'PBKDF2' && n !== 'HKDF') throw fail('NotSupportedError', n + ' cannot do this');
+      s = secret(key, n, use); h = hashOf(a.hash);
+      if (bits === null || bits === undefined || bits % 8) throw fail('OperationError', 'length must be a multiple of 8');
+      len = bits / 8;
+      if (n === 'PBKDF2') {
+        if (!(a.iterations >= 1)) throw fail('OperationError', 'PBKDF2 iterations must be at least 1');
+        buf(a.salt, 'salt');
+        if (!len) return new ArrayBuffer(0);
+        out = win.__nspbkdf2(HASHES[h][0], s.raw, buf(a.salt), a.iterations, len);
+        if (!out) throw fail('OperationError');
+        return out;
+      }
+      if (len > 255 * HASHES[h][1]) throw fail('OperationError', 'length is too large');
+      m = buf(a.salt, 'salt'); info = buf(a.info, 'info');
+      prk = hmac(h, m.length ? m : new Uint8Array(HASHES[h][1]), s.raw);
+      out = new Uint8Array(len); t = new Uint8Array(0);
+      for (i = 1, at = 0; at < len; i++, at += t.length) {
+        m = new Uint8Array(t.length + info.length + 1);
+        m.set(t); m.set(info, t.length); m[m.length - 1] = i;
+        t = hmac(h, prk, m);
+        out.set(t.subarray(0, Math.min(t.length, len - at)), at);
+      }
+      return out.buffer;
+    }
+    /* the algorithm of a new key, and its length in bits */
+    function keyAlg(a, bytes) {
+      var n = algo(a), h, len;
+      if (n.slice(0, 3) === 'AES') {
+        len = bytes ? bytes.length * 8 : +a.length;
+        if (len !== 128 && len !== 192 && len !== 256) throw fail(bytes ? 'DataError' : 'OperationError', 'AES key data must be 128, 192 or 256 bits');
+        return { name: n, length: len };
+      }
+      if (n === 'HMAC') {
+        h = hashOf(a.hash);
+        len = bytes ? bytes.length * 8 : a.length === undefined ? HASHES[h][2] * 8 : +a.length;
+        if (!len || len % 8) throw fail(bytes ? 'DataError' : 'OperationError', 'HMAC key data must not be empty');
+        return { name: n, hash: { name: h }, length: len };
+      }
+      return { name: n };
+    }
+    function b64u(b) {
+      var t = '', i;
+      for (i = 0; i < b.length; i++) t += String.fromCharCode(b[i]);
+      return win.btoa(t).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+    function jwkAlg(g) {
+      return g.name === 'HMAC' ? 'HS' + (g.hash.name === 'SHA-1' ? '1' : g.hash.name.slice(4)) : 'A' + g.length + g.name.slice(4);
+    }
+    function importKey(fmt, data, a, ext, uses) {
+      var n = algo(a), raw, t, alg;
+      if (fmt === 'jwk' && n !== 'PBKDF2' && n !== 'HKDF') {
+        if (!data || typeof data !== 'object' || ArrayBuffer.isView(data) || data instanceof ArrayBuffer) throw new TypeError('Key data must be an object for JWK import');
+        if (data.kty !== 'oct' || typeof data.k !== 'string') throw fail('DataError', 'The JWK "kty" member was not "oct"');
+        if (data.ext === false && ext) throw fail('DataError', 'The JWK "ext" member was inconsistent with that specified by the Web Crypto call');
+        try { t = win.atob(data.k.replace(/-/g, '+').replace(/_/g, '/')); } catch (e) { throw fail('DataError', 'The JWK member "k" could not be base64url decoded'); }
+        raw = new Uint8Array(t.length);
+        for (var i = 0; i < t.length; i++) raw[i] = t.charCodeAt(i);
+      } else if (fmt === 'raw') raw = buf(data, 'Key data');
+      else throw fail('NotSupportedError', 'Unsupported import key format for algorithm');
+      if ((n === 'PBKDF2' || n === 'HKDF') && ext) throw fail('SyntaxError', n + ' keys cannot be extractable');
+      alg = keyAlg(a, raw);
+      if (fmt === 'jwk' && data.alg !== undefined && data.alg !== jwkAlg(alg)) throw fail('DataError', 'The JWK "alg" member was inconsistent with that specified by the Web Crypto call');
+      return makeKey(alg, raw, ext, uses);
+    }
+    function exportKey(fmt, key) {
+      var s = secret(key);
+      if (!s.extractable) throw fail('InvalidAccessError', 'key is not extractable');
+      if (fmt === 'raw') return new Uint8Array(s.raw).buffer;
+      if (fmt === 'jwk') return { alg: jwkAlg(s.algorithm), ext: true, k: b64u(s.raw), key_ops: s.usages.slice(), kty: 'oct' };
+      throw fail('NotSupportedError', 'Unsupported export key format for algorithm');
+    }
+    /* all give a promise; what is wrong with the arguments rejects it */
+    function add(name, n, f) {
+      subtle[name] = function () {
+        var a = arguments;
+        return new Promise(function (res) {
+          if (a.length < n) throw new TypeError(n + ' arguments required, but only ' + a.length + ' present.');
+          res(f.apply(null, a));
+        });
+      };
+    }
+    if (typeof win.__nsaes === 'function') {
+      add('encrypt', 3, function (a, k, d) { return aes(true, a, k, d, 'encrypt'); });
+      add('decrypt', 3, function (a, k, d) { return aes(false, a, k, d, 'decrypt'); });
+      add('generateKey', 3, function (a, ext, uses) {
+        var g = keyAlg(a);
+        if (!g.length) throw fail('NotSupportedError', g.name + ' keys cannot be generated');
+        return makeKey(g, getRandomValues(new Uint8Array(g.length / 8)), ext, uses);
+      });
+      add('importKey', 5, importKey);
+      add('exportKey', 2, exportKey);
+      add('sign', 3, function (a, k, d) {
+        if (algo(a) !== 'HMAC') throw fail('NotSupportedError', 'cannot sign with this');
+        var s = secret(k, 'HMAC', 'sign');
+        return hmac(s.algorithm.hash.name, s.raw, buf(d)).buffer;
+      });
+      add('verify', 4, function (a, k, sig, d) {
+        if (algo(a) !== 'HMAC') throw fail('NotSupportedError', 'cannot verify with this');
+        var s = secret(k, 'HMAC', 'verify'), g = buf(sig), m = hmac(s.algorithm.hash.name, s.raw, buf(d)), x = 0, i;
+        if (g.length !== m.length) return false;
+        for (i = 0; i < m.length; i++) x |= g[i] ^ m[i];
+        return x === 0;
+      });
+      add('deriveBits', 2, function (a, k, bits) { return derive(a, k, bits, 'deriveBits'); });
+      add('deriveKey', 5, function (a, k, want, ext, uses) {
+        var g = algo(want), bits;
+        if (g === 'PBKDF2' || g === 'HKDF') throw fail('NotSupportedError', 'cannot derive such a key');
+        bits = keyAlg(want).length;
+        return importKey('raw', derive(a, k, bits, 'deriveKey'), want, ext, uses);
+      });
+      add('wrapKey', 4, function (fmt, k, wk, a) {
+        var d = exportKey(fmt, k);
+        return aes(true, a, wk, fmt === 'jwk' ? utf8enc(JSON.stringify(d)) : d, 'wrapKey');
+      });
+      add('unwrapKey', 7, function (fmt, d, uk, a, ka, ext, uses) {
+        var r = aes(false, a, uk, d, 'unwrapKey');
+        if (fmt === 'jwk') { try { r = JSON.parse(win.__nsdecode(r)); } catch (e) { throw fail('DataError', 'wrapped key is not JSON'); } }
+        return importKey(fmt, r, ka, ext, uses);
+      });
+    }
+    /* public key algorithms (RSA, ECDSA, ECDH) are not there: refused with
+     * NotSupportedError, as the standard has it */
     function Crypto() {}
-    Crypto.prototype = { getRandomValues: getRandomValues, randomUUID: randomUUID, subtle: subtle };
     function SubtleCrypto() {}
+    Object.keys(subtle).forEach(function (k) { SubtleCrypto.prototype[k] = subtle[k]; });
+    subtle = Object.create(SubtleCrypto.prototype);
+    Crypto.prototype = { getRandomValues: getRandomValues, randomUUID: randomUUID, subtle: subtle };
+    def(win, 'CryptoKey', CryptoKey);
     force(win, 'crypto', new Crypto());
     def(win, 'Crypto', Crypto);
     def(win, 'SubtleCrypto', SubtleCrypto);
@@ -7953,17 +8275,25 @@
     while (EP0 && !Object.prototype.hasOwnProperty.call(EP0, 'style')) EP0 = Object.getPrototypeOf(EP0);
     if (!EP0) EP0 = EP;
     if (!EP0) return;
+    /* (each name is worked out once: scripts set many styles) */
+    var HYPH = Object.create(null), nhyph = 0;
     function hyph(n) {
-      if (n === 'cssFloat') return 'float';
-      if (n.slice(0, 2) === '--') return n; /* custom properties keep their case */
-      if (n.indexOf('-') >= 0) return n.toLowerCase();
-      var h = n.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); });
-      return /^(webkit|moz|ms|o)-/.test(h) ? '-' + h : h;
+      var h = HYPH[n];
+      if (h !== undefined) return h;
+      if (n === 'cssFloat') h = 'float';
+      else if (n.slice(0, 2) === '--') return n; /* custom properties keep their case */
+      else if (n.indexOf('-') >= 0) h = n.toLowerCase();
+      else {
+        h = n.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); });
+        if (/^(webkit|moz|ms|o)-/.test(h)) h = '-' + h;
+      }
+      if (nhyph < 1000) { nhyph++; HYPH[n] = h; }
+      return h;
     }
     /* numbers as browsers write them: 0.55 for .55 (jQuery 1 tests
      * style.opacity for just that before it trusts opacity at all) */
     function num(n, v) {
-      return !/(^|[^\w.)])[+]?\.\d/.test(v) || n.slice(0, 2) === '--' || /["']|url\(/i.test(v) ? v :
+      return v.indexOf('.') < 0 || !/(^|[^\w.)])[+]?\.\d/.test(v) || n.slice(0, 2) === '--' || /["']|url\(/i.test(v) ? v :
         v.replace(/(^|[^\w.)])\+?(\.\d)/g, '$10$2');
     }
     /* split declarations, respecting quotes and parentheses */
@@ -8005,7 +8335,33 @@
       }
       return out;
     }
-    function serialize(list) { return list.map(function (d) { return d.n + ': ' + d.v + (d.i ? ' !important' : ''); }).join('; ') + (list.length ? ';' : ''); }
+    function one(d) { return d.n + ': ' + d.v + (d.i ? ' !important;' : ';'); }
+    function serialize(list) {
+      var t = '';
+      for (var i = 0; i < list.length; i++) t += (i ? ' ' : '') + one(list[i]);
+      return t;
+    }
+    /* values no browser takes: setting one leaves the old value as it is.
+     * (Not all that this engine does not know, a page may read it back.) */
+    var COLOURS = {}, ncol = 0;
+    function wrong(n, v) {
+      var c = v.charCodeAt(v.length - 1), k;
+      if (n.charCodeAt(0) === 45 && n.charCodeAt(1) === 45) return false;
+      if (/(^|-)color$/.test(n)) {
+        if (!/^#?[\w.%-]+$/.test(v)) return false;
+        if (COLOURS[k = '$' + v] === undefined) {
+          if (ncol++ > 500) { COLOURS = {}; ncol = 0; }
+          COLOURS[k] = /^(inherit|initial|unset|revert|revert-layer|auto|currentcolor|transparent|-\w.*|(accent|active|background|button|canvas|field|gray|highlight|info|inactive|link|mark|menu|scrollbar|select|threed|visited|window|appworkspace|captiontext)\w*)$/i.test(v) ||
+            typeof win.__nscss_supports !== 'function' || !!win.__nscss_supports('color:' + v);
+        }
+        return !COLOURS[k];
+      }
+      if (c >= 48 && c <= 57)	/* a number, no unit */
+        return /^[-+]?[\d.]+$/.test(v) && Number(v) !== 0 && doc.compatMode !== 'BackCompat' &&
+          /^((min-|max-)?(width|height)|top|left|right|bottom|(margin|padding)(-(top|left|right|bottom))?|border-([a-z]+-)*(width|radius)|font-size)$/.test(n);
+      return /^(NaN|undefined|null|Infinity|-Infinity)(px|%|r?em|v[hw])?$/.test(v) &&
+        /^((min-|max-)?(width|height)|top|left|right|bottom|margin.*|padding.*|border.*|font-size|opacity|z-index|transform|line-height|display|position|visibility|overflow.*)$/.test(n);
+    }
     var cache = new WeakMap();
     function Decl(el) { this._el = el; }
     Decl.prototype = {
@@ -8013,33 +8369,42 @@
        * and friends set one property at a time, many per element */
       _get: function () {
         var t = this._el.getAttribute('style');
-        if (t !== this._t || !this._l) { this._t = t; this._l = parse(t); }
-        return this._l.slice();
+        if (t !== this._t || !this._l) { this._t = t; this._l = parse(t); this._s = false; }
+        return this._l;
       },
-      _put: function (list) {
-        var t = serialize(list), old = this._el.getAttribute('style');
+      /* t: the text of this._l.  _s: the attribute is just that text */
+      _put: function (t) {
+        var old = this._t;
+        this._t = t === '' ? null : t; this._s = true;
         if (t === '') { if (old !== null) this._el.removeAttribute('style'); }
         else if (t !== old) this._el.setAttribute('style', t);
-        this._t = t === '' ? null : t; this._l = list.slice();
       },
-      getPropertyValue: function (n) { n = hyph(String(n)); var l = this._get(); for (var i = 0; i < l.length; i++) if (l[i].n === n) return l[i].v; return ''; },
-      getPropertyPriority: function (n) { n = hyph(String(n)); var l = this._get(); for (var i = 0; i < l.length; i++) if (l[i].n === n) return l[i].i ? 'important' : ''; return ''; },
+      _find: function (n) { var l = this._get(), i; n = hyph(String(n)); for (i = 0; i < l.length; i++) if (l[i].n === n) return l[i]; return null; },
+      getPropertyValue: function (n) { var d = this._find(n); return d ? d.v : ''; },
+      getPropertyPriority: function (n) { var d = this._find(n); return d && d.i ? 'important' : ''; },
       setProperty: function (n, v, pri) {
         n = hyph(String(n));
         v = v === null || v === undefined ? '' : String(v).trim();
         var l = this._get(), i;
         for (i = 0; i < l.length; i++) if (l[i].n === n) break;
-        if (v === '') { if (i < l.length) { l.splice(i, 1); this._put(l); } return; }
-        if (/[;{}]/.test(v.replace(/"[^"]*"|'[^']*'|\([^)]*\)/g, ''))) return; /* invalid value */
-        var d = { n: n, v: num(n, v), i: String(pri || '').toLowerCase() === 'important' };
-        if (i < l.length) l[i] = d; else l.push(d);
-        this._put(l);
+        if (v === '') { if (i < l.length) { l.splice(i, 1); this._put(serialize(l)); } return; }
+        if (/[;{}]/.test(v) && /[;{}]/.test(v.replace(/"[^"]*"|'[^']*'|\([^)]*\)/g, ''))) return; /* invalid value */
+        v = num(n, v);
+        if (wrong(n, v)) return;
+        var imp = pri ? String(pri).toLowerCase() === 'important' : false, d = { n: n, v: v, i: imp };
+        if (i === l.length) {
+          l.push(d);
+          this._put(this._s && this._t ? this._t + ' ' + one(d) : serialize(l));
+        } else if (!this._s || l[i].v !== v || l[i].i !== imp) {
+          l[i] = d;
+          this._put(serialize(l));
+        }
       },
       removeProperty: function (n) { var old = this.getPropertyValue(n); this.setProperty(n, ''); return old; },
       item: function (i) { var l = this._get(); return l[i] ? l[i].n : ''; },
       get length() { return this._get().length; },
       get cssText() { return serialize(this._get()); },
-      set cssText(t) { this._put(parse(t)); },
+      set cssText(t) { this._get(); this._l = parse(t); this._put(serialize(this._l)); },
       get parentRule() { return null; }
     };
     Object.defineProperty(Decl.prototype, Symbol.toStringTag, { value: 'CSSStyleDeclaration' });
@@ -8060,7 +8425,6 @@
           if (typeof k === 'symbol') { t[k] = v; return true; }
           if (k === 'cssText') { t.cssText = v; return true; }
           if (k in DP0 || k === '_el') return true;
-          if (typeof v === 'number' && v !== 0 && /(^|-)(width|height|top|left|right|bottom|margin|padding|font-size|border.*width|gap|inset)/.test(hyph(k))) v = String(v); /* quirks mode accepts unitless */
           t.setProperty(k, v);
           return true;
         },
@@ -8201,14 +8565,14 @@
       }, configurable: true },
       _arm: { value: function () {
         var me = this, t = this.effect && this.effect._t;
-        if (this._timer) win.clearTimeout(this._timer);
+        if (this._timer) clearTimeout(this._timer);
         this._timer = 0;
         if (!t || t.iterations === Infinity || this._state !== 'running') return;
         var left = endTime(this) - (this.currentTime || 0);
         if (this.playbackRate < 0) left = this.currentTime || 0;
         left = left / Math.abs(this.playbackRate || 1);
         if (left > 5000) left = 5000;
-        this._timer = win.setTimeout(function () { me._timer = 0; me._done(); }, left > 0 ? left : 0);
+        this._timer = setTimeout(function () { me._timer = 0; me._done(); }, left > 0 ? left : 0);
       }, configurable: true },
       _done: { value: function () {
         if (this._state !== 'running') return;
@@ -8222,7 +8586,7 @@
         }
         var me = this;
         /* finish event and promise in a task after the current one */
-        win.setTimeout(function () { if (me._state !== 'finished') return; me._res(me); me._fire('finish'); }, 0);
+        setTimeout(function () { if (me._state !== 'finished') return; me._res(me); me._fire('finish'); }, 0);
       }, configurable: true },
       play: { value: function () {
         if (this._state === 'running') return;
@@ -8236,17 +8600,17 @@
       pause: { value: function () {
         if (this._state === 'idle' && !this.effect) return;
         this._hold = this.currentTime || 0;
-        if (this._timer) win.clearTimeout(this._timer);
+        if (this._timer) clearTimeout(this._timer);
         this._timer = 0; this._state = 'paused';
       }, writable: true, configurable: true },
       finish: { value: function () {
         if (this.playbackRate === 0 || (this.effect && this.effect._t.iterations === Infinity)) throw win.__nsDOMErr ? win.__nsDOMErr('InvalidStateError') : new Error('InvalidStateError');
-        if (this._timer) win.clearTimeout(this._timer);
+        if (this._timer) clearTimeout(this._timer);
         this._timer = 0; this._state = 'running'; this._done();
       }, writable: true, configurable: true },
       cancel: { value: function () {
         if (this._state === 'idle') return;
-        if (this._timer) win.clearTimeout(this._timer);
+        if (this._timer) clearTimeout(this._timer);
         this._timer = 0;
         var i = running.indexOf(this); if (i >= 0) running.splice(i, 1);
         var ef = this.effect;
@@ -8402,14 +8766,27 @@
         catch (e) { if (win.console) console.error('XHTML frame script: ' + e); }
       }
     }
+    /* the iframe of this page that a document is in, or null */
+    var frameOf = new WeakMap();
+    Object.defineProperty(win, '__nsframeof', { configurable: true, value: function (d) {
+      var el = frameOf.get(d);
+      return el && el.isConnected && el.contentDocument === d ? el : null;
+    } });
     [doc.createElement('iframe'), doc.createElement('object'), doc.createElement('embed')].forEach(function (proto) {
       var P = Object.getPrototypeOf(proto), nat = null;
       for (var q = P; q && !nat; q = Object.getPrototypeOf(q)) nat = Object.getOwnPropertyDescriptor(q, 'contentDocument') || null;
       Object.defineProperty(P, 'contentDocument', { configurable: true, enumerable: true, get: function () {
+        /* another origin's page is closed to this one */
+        if (this.localName === 'iframe' && win.__nsframeurl && win.__nsframeurl(this) === false) return null;
+        var d = inner.call(this);
+        if (d && this.localName === 'iframe') frameOf.set(d, this);
+        return d;
+      } });
+      var inner = function () {
         var d = nat && nat.get ? nat.get.call(this) : null;
         d = d || (win.__nsframexml ? frameDoc(this) : null);
         return d || (this.localName === 'iframe' && win.__nsblankdoc ? win.__nsblankdoc(this) : null);
-      } });
+      };
       P.getSVGDocument = function () { return this.contentDocument; };
     });
     /* on load: a fresh document for the new content; scripts run before
@@ -8568,6 +8945,17 @@
   })();
   /* Permissions API reflecting the above */
   if (win.navigator && !win.navigator.permissions) {
+    /* what a page may keep: localStorage's 5 MB is all there is, and it
+     * stays until the user clears it, which no page can ask for */
+    force(win.navigator, 'storage', {
+      estimate: function () {
+        var n = 0, ls;
+        try { ls = win.localStorage; for (var i = 0; i < ls.length; i++) { var k = ls.key(i); n += k.length + ls.getItem(k).length; } } catch (e) { /* none */ }
+        return Promise.resolve({ quota: STORE_QUOTA, usage: n, usageDetails: {} });
+      },
+      persisted: function () { return Promise.resolve(false); },
+      persist: function () { return Promise.resolve(false); }
+    });
     force(win.navigator, 'permissions', { query: function (d) {
       var n = d && d.name, st = n === 'geolocation' || n === 'notifications' || n === 'push' || n === 'camera' || n === 'microphone' ? 'denied' : 'prompt';
       return Promise.resolve({ name: n, state: st, onchange: null, addEventListener: function () {}, removeEventListener: function () {} });
@@ -8798,7 +9186,7 @@
         this.removeAttribute('open');
         this.removeAttribute('data-ns-modal');
         var me = this;
-        win.setTimeout(function () { fire(me, 'close'); }, 0);
+        setTimeout(function () { fire(me, 'close'); }, 0);
       },
       requestClose: function (rv) { if (this.hasAttribute('open')) { var e; try { e = new win.Event('cancel', { cancelable: true }); this.dispatchEvent(e); } catch (x) { /* ignore */ } if (!e || !e.defaultPrevented) this.close(rv); } }
     });
@@ -8854,7 +9242,7 @@
       }
       el.setAttribute(OPEN, '');
       if (opts && opts.source) Object.defineProperty(el, '__nsPopSrc', { value: opts.source, configurable: true, writable: true });
-      win.setTimeout(function () { toggleEv(el, 'toggle', 'closed', 'open'); }, 0);
+      setTimeout(function () { toggleEv(el, 'toggle', 'closed', 'open'); }, 0);
     }
     function hide(el, force) {
       if (state(el) === null) throw err('NotSupportedError', 'Not a popover');
@@ -8862,7 +9250,7 @@
       toggleEv(el, 'beforetoggle', 'open', 'closed', false);
       el.removeAttribute(OPEN);
       var i = openAuto.indexOf(el); if (i >= 0) openAuto.splice(i, 1);
-      win.setTimeout(function () { toggleEv(el, 'toggle', 'open', 'closed'); }, 0);
+      setTimeout(function () { toggleEv(el, 'toggle', 'open', 'closed'); }, 0);
     }
     function def(k, v) { Object.defineProperty(HEp, k, { value: v, writable: true, configurable: true }); }
     def('showPopover', function (o) { show(this, o); });
@@ -8911,29 +9299,201 @@
       }
     }, false);
   })();
-  /* <video>/<audio>: no playback here, but the media API pages call.
-   * A media element gets the media prototype on first use of one of
-   * its members; play() is refused as browsers refuse autoplay, so
-   * pages show their poster or play button; canPlayType() says no. */
+  /* <video>/<audio>: the media API pages call.  A media element gets the
+   * media prototype on first use of one of its members.  A video plays in
+   * webOS's Video Player when the user taps it or the page's own play
+   * button (play() soon after a tap); play() without one is refused as
+   * browsers refuse autoplay, so pages show their poster or button. */
   (function () {
     var HEp = win.HTMLElement && win.HTMLElement.prototype;
     if (!HEp || !doc) return;
     function isMedia(e) { return e && e.nodeType === 1 && /^(video|audio)$/i.test(e.localName || e.nodeName || ''); }
     function isVideo(e) { return /^video$/i.test(e.localName || e.nodeName || ''); }
+    /* before it is loaded: it can be told where to start (players that wait
+     * for something to seek in before they call play() would wait for ever,
+     * as nothing is loaded until then) */
+    function atStart(e) { return !e.currentSrc ? ranges() : { length: 1, start: function () { return 0; }, end: function () { return 0; } }; }
     function ranges() { return { length: 0, start: function () { throw win.__nsDOMErr('IndexSizeError'); }, end: function () { throw win.__nsDOMErr('IndexSizeError'); } }; }
     function boolAttr(n) { return { get: function () { return this.hasAttribute(n); }, set: function (v) { if (v) this.setAttribute(n, ''); else this.removeAttribute(n); }, configurable: true, enumerable: true }; }
     function strAttr(n, d) { return { get: function () { var v = this.getAttribute(n); return v === null ? (d || '') : v; }, set: function (v) { this.setAttribute(n, String(v)); }, configurable: true, enumerable: true }; }
     function st(e) { if (!e.__nsMedia) Object.defineProperty(e, '__nsMedia', { value: { t: 0, vol: 1, rate: 1, muted: null }, configurable: true }); return e.__nsMedia; }
     function fire(e, t) { try { e.dispatchEvent(new win.Event(t)); } catch (x) { /* ignore */ } }
+    /* the MP4 nearest 480 lines, 720 at most if there is a choice */
+    function lines(url, el) {
+      var m, a = el ? [el.getAttribute('size'), el.getAttribute('res'), el.getAttribute('height'), el.getAttribute('label'), el.getAttribute('title')] : [];
+      for (var i = 0; i < a.length; i++) if (a[i] && (m = /(\d{3,4})/.exec(a[i]))) return +m[1];
+      if ((m = /(?:^|\D)(\d{3,4})p(?:\d\d)?(?![a-z])/i.exec(url)) || (m = /\d{3,4}x(\d{3,4})(?!\d)/.exec(url)) || (m = /[_\-\/.](240|270|360|432|480|540|576|720|1080|1440|2160)[_\-\/.]/.exec(url))) return +m[1];
+      return 0;
+    }
+    function sources(e) {
+      var out = [], other = '', all = [];
+      if (e.getAttribute('src')) all.push(e); else all = [].slice.call(e.querySelectorAll('source[src]'));
+      all.forEach(function (s) {
+        var u, t = (s.getAttribute('type') || '').toLowerCase(), h;
+        try { u = new URL(s.getAttribute('src'), doc.baseURI); } catch (x) { return; }
+        if (!/^https?:$/.test(u.protocol)) { other = other || 'script'; return; }
+        /* (an MP4 of a fitting size can be searched in: it goes first) */
+        if (/mpegurl/.test(t) || /\.m3u8$/i.test(u.pathname)) { out.push({ url: u.href, d: 150 }); return; }
+        if (/dash\+xml/.test(t) || /\.mpd$/i.test(u.pathname)) { other = 'stream'; return; }
+        if (/webm|ogg/.test(t) || /\.(webm|ogv)$/i.test(u.pathname) || /codecs=.*(hvc1|hev1|av01|vp0?9|vp8)/.test(t)) { other = other || 'format'; return; }
+        h = lines(u.pathname + u.search, s === e ? null : s);
+        out.push({ url: u.href, d: h ? Math.abs(h - 480) + (h > 720 ? 1000 : 0) : 100 });
+      });
+      out.sort(function (a, b) { return a.d - b.d; });
+      return { url: out.length ? out[0].url : '', why: other };
+    }
+    var tapT = 0, now = function () { return win.performance ? win.performance.now() : Date.now(); };
+    win.addEventListener('click', function (e) { if (e.isTrusted !== false) tapT = now(); }, true);
+    /* starts it: true if the player is asked (it may still say no) */
+    function start(e, tell) {
+      if (!win.__nsvideo || !isVideo(e)) return false;
+      if (win.__nsvideo(null, null, e) === 1) return true;
+      var s = sources(e), title = e.getAttribute('title') || e.getAttribute('aria-label') || doc.title || '';
+      if (!s.url) {
+        if (tell && s.why) win.__nsvideo(null, s.why === 'format' ? "Can't play this video format" : "Can't play this stream yet", e);
+        return false;
+      }
+      tapT = 0;
+      win.__nsvideo(s.url, title, e);
+      upgrade(e);
+      st(e).on = true;
+      setTimeout(function () { fire(e, 'play'); fire(e, 'playing'); }, 0);
+      /* (the page is paused while the player is in front) */
+      (function wait() {
+        setTimeout(function () {
+          var v = win.__nsvideo(null, null, e);
+          if (v === 1 || v === 2) { wait(); return; }
+          st(e).on = false;
+          fire(e, 'pause');
+        }, 400);
+      })();
+      return true;
+    }
+    doc.addEventListener('click', function (ev) {
+      var n = ev.composedPath ? ev.composedPath()[0] : ev.target;
+      if (!isMedia(n) || !isVideo(n) || !win.__nsvideo) return;
+      if (sounds(n)) { later(function () { if (ev.defaultPrevented || !n.hasAttribute('controls')) return; upgrade(n); if (n.paused) n.play().then(null, function () {}); else n.pause(); }); return; }
+      /* after the page's own handlers */
+      setTimeout(function () { if (!ev.defaultPrevented && !(n.__nsMedia && n.__nsMedia.on) && (n.hasAttribute('controls') || !n.hasAttribute('autoplay'))) start(n, true); }, 0);
+    }, false);
+    /* sound: played by the card, one at a time (webos_audio.c) */
+    var cur = null, later = function (f) { setTimeout(f, 0); };
+    function asrc(e) {
+      var all = e.getAttribute('src') !== null ? [e] : [].slice.call(e.querySelectorAll('source[src]')), i, u, t;
+      for (i = 0; i < all.length; i++) {
+        t = (all[i].getAttribute('type') || '').toLowerCase();
+        try { u = new URL(all[i].getAttribute('src'), doc.baseURI); } catch (x) { continue; }
+        if (!/^https?:$/.test(u.protocol) || (all[i] !== e && t && !audioType(t))) continue;
+        return { url: u.href, pieces: /mpegurl/.test(t) || /\.m3u8$/i.test(u.pathname) };
+      }
+      return null;
+    }
+    function audioType(t) {
+      if (/^\s*(application|audio)\/(vnd\.apple\.mpegurl|x-mpegurl|mpegurl)\s*(;|$)/.test(t)) return 'maybe';
+      var m = /^\s*audio\/(mpeg|mp3|mp4|x-m4a|m4a|aac|aacp|ogg|wav|x-wav|wave)\s*(;|$)/.exec(t);
+      if (!m) return '';
+      var c = /codecs\s*=\s*"?([^"]*)/.exec(t);
+      if (!c) return 'maybe';
+      return c[1].split(',').every(function (x) { return /^\s*(mp4a\.40|mp4a\.6b|mp3|vorbis|1\s*$)/.test(x); }) ? 'probably' : '';
+    }
+    function aset(e, k, v) { var o = st(e); if (o.id) win.__nsaudio(e, o.id, k, v); }
+    function asettle(o, err) { var f = err ? o.rej : o.res; o.res = o.rej = null; if (f) f(err); }
+    /* let go of: it starts anew next time */
+    function adrop(e, tell) {
+      var o = st(e), was = o.on;
+      if (o.id && tell) aset(e, 'stop', 0);
+      o.t = apos(e); o.on = false; o.id = 0; o.rs = 0;
+      if (cur === e) cur = null;
+      asettle(o, win.__nsDOMErr('AbortError'));
+      if (was) later(function () { fire(e, 'pause'); });
+    }
+    function apos(e) {
+      var o = st(e), t = o.t || 0;
+      if (o.on && o.at) t += (now() - o.at) / 1000;
+      return o.dur > 0 && t > o.dur ? o.dur : t;
+    }
+    function aplay(e) {
+      var o = st(e), s = asrc(e), vol = e.muted ? 0 : o.vol;
+      if (o.on) return o.rs ? Promise.resolve() : new Promise(function (r, j) { var a = o.res, b = o.rej; o.res = function () { if (a) a(); r(); }; o.rej = function (x) { if (b) b(x); j(x); }; });
+      if (!s || !win.__nsaudio) { o.err = { code: 4, message: 'Not supported' }; later(function () { fire(e, 'error'); }); return Promise.reject(win.__nsDOMErr('NotSupportedError')); }
+      if (o.id && o.url === s.url) {
+        if (o.ended) o.t = 0;
+        aset(e, 'resume', o.ended ? 0 : -1);
+      } else {
+        var id = Math.floor(Math.random() * 4e9) + 1, from = o.url === s.url && !o.ended ? o.t || 0 : o.start || 0;
+        /* (nothing to be heard: as if it were not allowed) */
+        if (!vol || !win.__nsaudio(e, id, 'play', s.url, s.pieces, from, vol)) return Promise.reject(win.__nsDOMErr('NotAllowedError'));
+        if (cur && cur !== e) adrop(cur, false);
+        o.id = id; o.url = s.url; o.t = from; o.start = 0; o.at = 0; o.rs = 0; o.dur = NaN; o.err = null;
+      }
+      cur = e; o.on = true; o.ended = false;
+      later(function () { fire(e, 'play'); if (!o.rs) fire(e, 'waiting'); });
+      return o.rs ? (o.at = now(), later(function () { fire(e, 'playing'); }), Promise.resolve()) : new Promise(function (r, j) { o.res = r; o.rej = j; });
+    }
+    Object.defineProperty(win, '__nsaudioev', { value: function (id, what, t, dur) {
+      var e = cur, o = e && st(e);
+      if (!o || o.id !== id) return;
+      if (what === 'error') {
+        o.id = 0; o.on = false; o.rs = 0; cur = null; o.err = { code: 4, message: 'Not supported' };
+        asettle(o, win.__nsDOMErr('NotSupportedError')); fire(e, 'error'); return;
+      }
+      if (what === 'stopped') { o.id = 0; adrop(e, false); return; }
+      o.t = t; o.at = o.on && o.rs ? now() : 0;
+      if (dur > 0 || dur === -2) {
+        dur = dur > 0 ? dur : Infinity;
+        if (o.dur !== dur) { o.dur = dur; fire(e, 'durationchange'); }
+      }
+      if (what === 'loadedmetadata') {
+        if (!o.rs) { o.rs = 4; ['loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough'].forEach(function (k) { fire(e, k); }); }
+      } else if (what === 'playing') {
+        if (!o.on) return;
+        o.rs = 4; o.at = now(); asettle(o); fire(e, 'playing');
+      } else if (what === 'pause') {
+        o.at = 0;
+        if (o.on) { o.on = false; fire(e, 'pause'); }
+      } else if (what === 'time') {
+        fire(e, 'timeupdate');
+      } else if (what === 'seeked') {
+        fire(e, 'seeked'); fire(e, 'timeupdate');
+      } else if (what === 'ended') {
+        o.at = 0; o.ended = true; o.on = false;
+        if (e.loop) { aplay(e); return; }
+        fire(e, 'timeupdate'); fire(e, 'pause'); fire(e, 'ended');
+      }
+    }, configurable: true });
+    /* a tap on the bar: its button, or a place in the sound (the places are
+     * html_redraw_audio's) */
+    doc.addEventListener('click', function (ev) {
+      var n = ev.composedPath ? ev.composedPath()[0] : ev.target;
+      if (!isMedia(n) || isVideo(n) || !win.__nsaudio || !n.hasAttribute('controls')) return;
+      later(function () {
+        if (ev.defaultPrevented) return;
+        var r = n.getBoundingClientRect(), x = ev.clientX - r.left, o = st(n), w = r.width;
+        upgrade(n);
+        if (x > 136 && w >= 220 && o.id && o.dur > 0 && isFinite(o.dur)) n.currentTime = Math.max(0, Math.min(1, (x - 148) / (w - 168))) * o.dur;
+        else if (o.on) n.pause();
+        else n.play().then(null, function (er) { if (er && er.name === 'NotSupportedError') win.__nsvideo(null, "Can't play this sound", n); });
+      });
+    }, false);
     var MP = Object.create(HEp), M = {
       load: { value: function () { var e = this; st(e).t = 0; setTimeout(function () { fire(e, 'emptied'); }, 0); }, writable: true, configurable: true },
-      play: { value: function () { var e = this; setTimeout(function () { fire(e, 'pause'); }, 0); return Promise.reject(win.__nsDOMErr('NotAllowedError')); }, writable: true, configurable: true },
+      play: { value: function () { var e = this; if (st(e).on) return Promise.resolve(); if (tapT && now() - tapT < 1500 && !e.muted && start(e, true)) return Promise.resolve(); setTimeout(function () { fire(e, 'pause'); }, 0); return Promise.reject(win.__nsDOMErr('NotAllowedError')); }, writable: true, configurable: true },
       pause: { value: function () {}, writable: true, configurable: true },
-      canPlayType: { value: function () { return ''; }, writable: true, configurable: true },
+      canPlayType: { value: function (t) {
+        t = String(t).toLowerCase();
+        if (!isVideo(this)) return win.__nsaudio ? audioType(t) : '';
+        if (!win.__nsvideo) return '';
+        if (/^\s*audio\//.test(t) && audioType(t)) return audioType(t);
+        if (/^\s*(application|audio|video)\/(vnd\.apple\.mpegurl|x-mpegurl|mpegurl)\s*(;|$)/.test(t)) return 'maybe';
+        if (!/^\s*video\/(mp4|x-m4v)\s*(;|$)/.test(t)) return '';
+        var c = /codecs\s*=\s*"?([^"]*)/.exec(t);
+        if (!c) return 'maybe';
+        return c[1].split(',').every(function (x) { return /^\s*(avc[13]|mp4a)(\.|\s*$)/.test(x); }) ? 'probably' : '';
+      }, writable: true, configurable: true },
       fastSeek: { value: function (t) { st(this).t = +t || 0; }, writable: true, configurable: true },
       addTextTrack: { value: function () { return { mode: 'disabled', cues: [], addCue: function () {}, removeCue: function () {} }; }, writable: true, configurable: true },
       captureStream: { value: function () { throw win.__nsDOMErr('NotSupportedError'); }, writable: true, configurable: true },
-      paused: { get: function () { return true; }, configurable: true, enumerable: true },
+      paused: { get: function () { return !st(this).on; }, configurable: true, enumerable: true },
       ended: { get: function () { return false; }, configurable: true, enumerable: true },
       seeking: { get: function () { return false; }, configurable: true, enumerable: true },
       readyState: { get: function () { return 0; }, configurable: true, enumerable: true },
@@ -8947,7 +9507,7 @@
       defaultPlaybackRate: { get: function () { return 1; }, set: function () {}, configurable: true, enumerable: true },
       buffered: { get: ranges, configurable: true, enumerable: true },
       played: { get: ranges, configurable: true, enumerable: true },
-      seekable: { get: ranges, configurable: true, enumerable: true },
+      seekable: { get: function () { return atStart(this); }, configurable: true, enumerable: true },
       textTracks: { get: function () { return []; }, configurable: true, enumerable: true },
       audioTracks: { get: function () { return []; }, configurable: true, enumerable: true },
       videoTracks: { get: function () { return []; }, configurable: true, enumerable: true },
@@ -8972,6 +9532,42 @@
       requestPictureInPicture: { value: function () { return Promise.reject(win.__nsDOMErr('NotSupportedError')); }, writable: true, configurable: true },
       disablePictureInPicture: boolAttr('disablepictureinpicture')
     });
+    function one(e) { var o = st(e), d = o.dur; return !o.rs ? ranges() : { length: 1, start: function () { return 0; }, end: function () { return isFinite(d) ? d : apos(e); } }; }
+    function prop(g, s) { return { get: g, set: s, configurable: true, enumerable: true }; }
+    Object.defineProperties(AP, {
+      play: { value: function () { return aplay(this); }, writable: true, configurable: true },
+      pause: { value: function () { var e = this, o = st(e); if (!o.on) return; o.t = apos(e); o.at = 0; o.on = false; aset(e, 'pause', 0); if (!o.rs) asettle(o, win.__nsDOMErr('AbortError')); later(function () { fire(e, 'timeupdate'); fire(e, 'pause'); }); }, writable: true, configurable: true },
+      load: { value: function () { var e = this, o = st(e); if (o.id) adrop(e, true); o.t = 0; o.start = 0; o.url = ''; o.dur = NaN; o.ended = false; o.err = null; later(function () { fire(e, 'emptied'); }); }, writable: true, configurable: true },
+      ended: prop(function () { return !!st(this).ended; }),
+      readyState: prop(function () { return st(this).rs || 0; }),
+      networkState: prop(function () { var o = st(this); return o.err ? 3 : o.on && !o.rs ? 2 : asrc(this) ? 1 : 0; }),
+      error: prop(function () { return st(this).err || null; }),
+      duration: prop(function () { var d = st(this).dur; return d === undefined ? NaN : d; }),
+      currentTime: prop(function () { return apos(this); }, function (v) {
+        var e = this, o = st(e); v = Math.max(0, +v || 0);
+        if (!o.id) { o.start = o.t = v; return; }
+        o.t = v; o.ended = false; o.at = o.on && o.rs ? now() : 0; aset(e, 'seek', v); later(function () { fire(e, 'seeking'); }); }),
+      volume: prop(function () { return st(this).vol; }, function (v) { v = +v; if (!(v >= 0 && v <= 1)) throw win.__nsDOMErr('IndexSizeError'); var e = this; st(e).vol = v; aset(e, 'volume', e.muted ? 0 : v); later(function () { fire(e, 'volumechange'); }); }),
+      muted: prop(function () { var m = st(this).muted; return m === null ? this.hasAttribute('muted') : m; }, function (v) { var e = this; st(e).muted = !!v; aset(e, 'volume', v ? 0 : st(e).vol); later(function () { fire(e, 'volumechange'); }); }),
+      buffered: prop(function () { return one(this); }), seekable: prop(function () { return st(this).rs ? one(this) : atStart(this); }), played: prop(function () { return one(this); })
+    });
+    if (M.src) Object.defineProperty(AP, 'src', prop(function () { var v = this.getAttribute('src'); try { return v ? new URL(v, doc.baseURI).href : ''; } catch (x) { return v || ''; } }, function (v) { this.setAttribute('src', String(v)); this.load(); }));
+    /* a <video> with only sound in it (players use one for both) */
+    function sounds(e) {
+      var s = e.getAttribute('src'), so = s === null && e.querySelector('source[src]');
+      if (so) { if (/^\s*audio\//i.test(so.getAttribute('type') || '')) return !!audioType(so.getAttribute('type')); s = so.getAttribute('src'); }
+      return !!s && /^[^?#]*\.(mp3|m4a|aac|oga|ogg|wav)([?#]|$)/i.test(s) && !/^(blob|data):/i.test(s);
+    }
+    Object.getOwnPropertyNames(AP).forEach(function (k) {
+      var a = Object.getOwnPropertyDescriptor(AP, k), v = Object.getOwnPropertyDescriptor(MP, k), d = { configurable: true, enumerable: a.enumerable };
+      if (!v) return;
+      if (a.value) { d.writable = true; d.value = function () { return (st(this).id || sounds(this) ? a : v).value.apply(this, arguments); }; }
+      else {
+        d.get = function () { return (st(this).id || sounds(this) ? a : v).get.call(this); };
+        if (v.set || a.set) d.set = function (x) { var f = k === 'src' ? (st(this).id || sounds({ getAttribute: function () { return String(x); } }) ? a : v) : st(this).id || sounds(this) ? a : v; if (f.set) f.set.call(this, x); };
+      }
+      Object.defineProperty(VP, k, d);
+    });
     function upgrade(e) { var P = isVideo(e) ? VP : AP; if (Object.getPrototypeOf(e) !== P) try { Object.setPrototypeOf(e, P); } catch (x) { return false; } return true; }
     function ctor(name, P, test) {
       var C = function () { throw new TypeError('Illegal constructor'); };
@@ -8989,11 +9585,17 @@
     /* the trigger: media members on HTMLElement.prototype, for media
      * elements only; other elements see nothing (and may set them) */
     var names = Object.getOwnPropertyNames(M).concat(['poster', 'playsInline', 'videoWidth', 'videoHeight', 'getVideoPlaybackQuality', 'requestPictureInPicture', 'disablePictureInPicture']);
+    /* poster and the like are not on <audio>: asking again would come
+     * straight back here and never end */
+    function has(e, k) {
+      for (var p = Object.getPrototypeOf(e); p && p !== HEp; p = Object.getPrototypeOf(p)) if (Object.prototype.hasOwnProperty.call(p, k)) return true;
+      return false;
+    }
     names.forEach(function (k) {
       if (k === 'src' || /^(NETWORK|HAVE)_/.test(k) || Object.prototype.hasOwnProperty.call(HEp, k) || k in HEp) return;
       Object.defineProperty(HEp, k, { configurable: true, enumerable: false,
-        get: function () { if (isMedia(this) && upgrade(this)) return this[k]; return undefined; },
-        set: function (v) { if (isMedia(this) && upgrade(this)) { this[k] = v; return; } Object.defineProperty(this, k, { value: v, writable: true, configurable: true, enumerable: true }); } });
+        get: function () { if (isMedia(this) && upgrade(this) && has(this, k)) return this[k]; return undefined; },
+        set: function (v) { if (isMedia(this) && upgrade(this) && has(this, k)) { this[k] = v; return; } Object.defineProperty(this, k, { value: v, writable: true, configurable: true, enumerable: true }); } });
     });
   })();
   /* CSS Font Loading (document.fonts, FontFace): fonts here are
@@ -9058,7 +9660,7 @@
   (function () {
     if (typeof win.__nsfontfaces !== 'function' || typeof win.__nsfont_add !== 'function' || !doc) return;
     var ICON = /icon|awesome|\bfa[-_ ]|^fa$|glyph|symbol|material|^bi$|bootstrap-icons|ionic|feather|remix|dashicons|genericons|fontello|icomoon|octicon|lucide|tabler|phosphor|boxicons|themify|linearicons|elegant|line-?awesome|simple-line|entypo|typicons|weather|socicon|brands?\b/i;
-    var done = {}, busy = 0, count = 0;
+    var done = {}, busy = 0, count = 0, seen = -1;
     function unq(v) { return String(v || '').trim().replace(/^["']|["']$/g, ''); }
     function desc(body, name) {
       /* the last declaration wins (src: is often given twice, an .eot
@@ -9103,12 +9705,15 @@
     }
     function scan() {
       var faces;
-      try { faces = win.__nsfontfaces(); } catch (e) { return; }
+      try { faces = win.__nsfontfaces(seen); } catch (e) { return; }
+      if (!faces) return; /* no new sheet since the last look */
+      seen = faces.ready;
       faces.forEach(function (f) {
         var body = f[1], fam = unq(desc(body, 'font-family'));
         if (!fam) return;
         var src = desc(body, 'src');
-        var url = pickSrc(src, f[0]);
+        /* (a <style> element's sheet has a made-up address) */
+        var url = pickSrc(src, /^x-ns-css:/.test(f[0]) || !f[0] ? doc.baseURI : f[0]);
         if (!url || !(f[2] === true || ICON.test(fam) || (!/^data:/i.test(url) && ICON.test(url.replace(/[?#].*$/, ''))))) return;
         var weight = weightOf(desc(body, 'font-weight')), italic = /italic|oblique/i.test(desc(body, 'font-style'));
         var key = fam.toLowerCase() + '|' + weight + '|' + italic + '|' + url;
@@ -9124,6 +9729,15 @@
     }
     doc.addEventListener('DOMContentLoaded', function () { setTimeout(scan, 0); });
     win.addEventListener('load', function () { [0, 1500, 4000, 10000].forEach(function (t) { setTimeout(scan, t); }); });
+    /* a tap can bring a player or a menu with its own style sheet */
+    var tapped = 0;
+    win.addEventListener('click', function () {
+      if (tapped) return;
+      tapped = 1;
+      setTimeout(scan, 1200);
+      setTimeout(function () { tapped = 0; scan(); }, 5000);
+      setTimeout(scan, 12000);
+    }, true);
   })();
   /* Ad wrappers: adblock.css hides the ad slots NetSurf never fills, but
    * the boxes around them often reserve the space themselves (min-height
@@ -10010,13 +10624,16 @@
       return a * 1e4 + b * 100 + c;
     }
     function load() {
-      var t = win.__nstransrules(doc, sig);
-      if (typeof t !== 'string') return;
-      var nl = t.indexOf('\n'), sels = [];
-      sig = +t.slice(0, nl); rules = [];
+      var r = read(win.__nstransrules(doc, sig));
+      if (r) { sig = r.sig; rules = r.rules; joined = r.joined; }
+    }
+    function read(t) {
+      if (typeof t !== 'string') return null;
+      var nl = t.indexOf('\n'), sels = [], rules = [], names = Object.create(null);
       t.slice(nl + 1).split('\x1e').forEach(function (r) {
         var p = r.split('\x1f');
         if (p.length !== 4 || rules.length > 3000) return;
+        if (p[1] === '@keyframes') { names[p[2].trim().replace(/^["']|["']$/g, '')] = true; return; }
         if (p[0]) { var ok = true; p[0].split('\x1d').forEach(function (m) { if (m && ok) try { ok = win.matchMedia(m).matches; } catch (e) { ok = false; } }); if (!ok) return; }
         var imp = /!\s*important\s*$/i.test(p[3]), v = imp ? p[3].replace(/!\s*important\s*$/i, '') : p[3];
         split(p[1], ',').forEach(function (s) {
@@ -10033,8 +10650,7 @@
         try { doc.documentElement.matches(s); good[s] = true; } catch (e) { good[s] = false; }
         return good[s];
       });
-      rules = rules.filter(function (r) { return good[r.s]; });
-      joined = sels.join(',');
+      return { sig: +t.slice(0, nl), rules: rules.filter(function (r) { return good[r.s]; }), joined: sels.join(','), names: names };
     }
     function ms(s) { var m = /^([+-]?[\d.]+(?:e-?\d+)?)(m?s)$/i.exec(s); return m ? parseFloat(m[1]) * (m[2].toLowerCase() === 's' ? 1000 : 1) : null; }
     function vars(el, v) {
@@ -10197,6 +10813,110 @@
     function oops(e) { joined = ''; if (win.console) console.log('transitions: ' + e + (e && e.stack ? ' ' + e.stack : '')); }
     function queue() { if (!queued) { queued = true; Promise.resolve().then(flush); } }
     function look(n) { if (seen.indexOf(n) < 0) seen.push(n); queue(); }
+    /* CSS animation events.  An animation's result shows at once too; its
+     * start and end are told when they would be.  It starts when an element
+     * that is shown gets a name in "animation" that it did not have. */
+    var A = { rules: [], joined: '', names: {} }, aOn = false, aHeard = {}, aSpots = [], aBroad = false, aSpent = 0;
+    var aNow = new WeakMap(), aSeen = [], aQueued = false;
+    function animations(el) {
+      var o = { name: [], duration: [0], delay: [0], 'iteration-count': [1], 'play-state': [''] };
+      function num(x) { return x === 'infinite' ? Infinity : isNaN(parseFloat(x)) ? 1 : Math.max(parseFloat(x), 0); }
+      function name(x) { return x.replace(/^["']|["']$/g, ''); }
+      function set(k, v) {
+        v = vars(el, v);
+        if (/^(inherit|initial|unset|revert|revert-layer)$/i.test(v)) v = 'none';
+        if (k !== 'animation') {
+          k = k.slice(10);
+          if (o[k]) o[k] = split(v, ',').map(k === 'name' ? name : k === 'iteration-count' ? num : k === 'play-state' ? String : function (x) { return ms(x) || 0; });
+          return;
+        }
+        o = { name: [], duration: [], delay: [], 'iteration-count': [], 'play-state': [] };
+        split(v, ',').forEach(function (one) {
+          var t = [], n = 'none', c = 1, st = '';
+          split(one, ' ').forEach(function (w) {
+            var x = ms(w);
+            if (x !== null) t.push(x);
+            else if (w === 'infinite' || /^[\d.]+$/.test(w)) c = num(w);
+            else if (w === 'paused' || w === 'running') st = w;
+            else if (!/^(ease|linear|ease-in|ease-out|ease-in-out|step-start|step-end|normal|reverse|alternate|alternate-reverse|none|forwards|backwards|both)$|\(/.test(w)) n = name(w);
+          });
+          o.name.push(n); o.duration.push(t[0] || 0); o.delay.push(t[1] || 0); o['iteration-count'].push(c); o['play-state'].push(st);
+        });
+      }
+      var last = null, hit = false;
+      A.rules.forEach(function (r) {
+        if (r.s !== last) { last = r.s; try { hit = el.matches(r.s); } catch (e) { hit = false; } }
+        if (hit) set(r.k, r.v);
+      });
+      var st = el.getAttribute('style');
+      if (st && st.indexOf('animation') >= 0) split(st, ';').forEach(function (d) {
+        var i = d.indexOf(':'), k = d.slice(0, i).trim().toLowerCase().replace(/^-webkit-/, '');
+        if (/^animation(-|$)/.test(k)) set(k, d.slice(i + 1).replace(/!\s*important/i, '').trim());
+      });
+      function at(k, i) { return o[k].length ? o[k][i % o[k].length] : 0; }
+      return o.name.map(function (n, i) { return { n: n, d: Math.max(at('duration', i), 0), l: at('delay', i), c: at('iteration-count', i), p: at('play-state', i) }; })
+        .filter(function (a) { return A.names[a.n]; });
+    }
+    function asend(el, type, a, s) {
+      if (!aHeard[type] || !el.isConnected) return;
+      try { el.dispatchEvent(new win.AnimationEvent(type, { bubbles: true, cancelable: false, animationName: a.n, elapsedTime: s })); } catch (e) { if (win.console) console.log(type + ': ' + e); }
+    }
+    function near(n) {
+      for (var i = 0; i < aSpots.length; i++) { var s = aSpots[i].deref(); if (!s) { aSpots.splice(i--, 1); continue; } if (s === n || s.contains(n) || n.contains(s)) return true; }
+      return false;
+    }
+    function animate(el, ours) {
+      var now = aNow.get(el), list = animations(el), next = {}, k;
+      if (!now && !list.length) return;
+      if (list.length && !el.getClientRects().length) list = [];
+      list.forEach(function (a) {
+        if (now && now[a.n]) { next[a.n] = now[a.n]; return; }
+        var t = next[a.n] = [];
+        if (a.p === 'paused') return;
+        t.push(setTimeout(asend, Math.max(a.l, 0), el, 'animationstart', a, Math.max(-a.l, 0) / 1000));
+        if (isFinite(a.c)) t.push(setTimeout(asend, Math.max(a.l + a.d * a.c, 0) + 1, el, 'animationend', a, a.d * a.c / 1000));
+        /* (rounds only for who listens there: a page-wide listener of a
+         * framework must not keep the tablet busy) */
+        if (ours && aHeard.animationiteration && a.d >= 50 && a.c > 1) (function round(i) {
+          if (i < a.c) t[2] = setTimeout(function () { asend(el, 'animationiteration', a, a.d * i / 1000); if (el.isConnected) round(i + 1); }, a.d + (i === 1 ? a.l : 0));
+        })(1);
+      });
+      for (k in now) if (!next[k]) now[k].forEach(clearTimeout);
+      aNow.set(el, next);
+    }
+    function alook(n) { if (aSeen.length < 200 && aSeen.indexOf(n) < 0) aSeen.push(n); if (!aQueued) { aQueued = true; setTimeout(arun, 0); } }
+    function arun() {
+      var list = aSeen, done = new Set(), t0 = performance.now();
+      aSeen = []; aQueued = false;
+      try {
+        var r = read(win.__nstransrules(doc, A.sig, true));
+        if (r) A = r;
+        for (var i = 0; i < list.length; i++) {
+          var n = list[i], ours = near(n);
+          if (n.nodeType !== 1 || !n.isConnected || !(ours || aBroad) || aSpent > (ours ? 3000 : 400)) continue;
+          var c = [n], q = A.joined ? n.querySelectorAll(A.joined) : [], t1 = performance.now();
+          for (var j = 0; j < q.length && j < 100; j++) c.push(q[j]);
+          for (j = 0; j < c.length && performance.now() - t0 < 300; j++) if (!done.has(c[j])) { done.add(c[j]); animate(c[j], near(c[j])); }
+          aSpent += performance.now() - t1;
+        }
+      } catch (e) { A.joined = ''; if (win.console) console.log('animations: ' + e); }
+    }
+    Object.defineProperty(win, '__nsanimations', { value: function (t, type) {
+      aHeard[type] = true;
+      if (!t || t.nodeType !== 1 || t === doc.documentElement || t === doc.body ||
+          Object.getOwnPropertyNames(t).some(function (k) { return /^(__reactContainer|_reactListening|__reactRootContainer)/.test(k); })) aBroad = true;
+      else if (!aSpots.some(function (r) { return r.deref() === t; })) { if (aSpots.length >= 200) aSpots.shift(); aSpots.push(new WeakRef(t)); }
+      if (t && t.nodeType === 1) alook(t); else if (doc.documentElement) alook(doc.documentElement);
+      if (aOn) return;
+      aOn = true;
+      if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', function () { alook(doc.documentElement); });
+      new win.MutationObserver(function (recs) {
+        for (var i = 0; i < recs.length; i++) {
+          if (recs[i].type === 'attributes') alook(recs[i].target);
+          else for (var j = 0; j < recs[i].addedNodes.length; j++) if (recs[i].addedNodes[j].nodeType === 1) alook(recs[i].addedNodes[j]);
+        }
+      }).observe(doc, { attributes: true, childList: true, subtree: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'aria-hidden', 'aria-expanded', 'data-state'] });
+    } });
     Object.defineProperty(win, '__nstransitions', { value: function (t, type) {
       listened[type] = true;
       if (!t || !t.nodeType || t.nodeType !== 1 || t === doc.documentElement || t === doc.body ||

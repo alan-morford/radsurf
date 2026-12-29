@@ -14,6 +14,84 @@
 #include "parse/properties/utils.h"
 
 /**
+ * Parse the three and four value forms of background-position: distances
+ * from given edges, as "right 10px bottom 5px" or "right 10px center".
+ *
+ * \param pos, unit  set to the distances from the left and the top
+ * \return false, with *ctx as it was, if it is not one of those
+ */
+static bool position_from_edges(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_fixed pos[2], uint32_t unit[2])
+{
+	enum { P_LEFT, P_RIGHT, P_TOP, P_BOTTOM, P_CENTER, P_NONE };
+	static const int names[] = { LEFT, RIGHT, TOP, BOTTOM, CENTER };
+	const int32_t orig_ctx = *ctx;
+	css_fixed v[2];
+	uint32_t u[2];
+	int edge[2], n = 0, i, words = 0;
+
+	for (n = 0; n < 2; n++) {
+		const css_token *t = parserutils_vector_peek(vector, *ctx);
+		int32_t at;
+
+		if (t == NULL || t->type != CSS_TOKEN_IDENT)
+			goto no;
+		for (i = P_LEFT; i < P_NONE; i++) {
+			bool m = false;
+			if (lwc_string_caseless_isequal(t->idata,
+					c->strings[names[i]], &m) ==
+					lwc_error_ok && m)
+				break;
+		}
+		if (i == P_NONE)
+			goto no;
+		edge[n] = i;
+		v[n] = i == P_CENTER ? INTTOFIX(50) : 0;
+		u[n] = UNIT_PCT;
+		words++;
+		parserutils_vector_iterate(vector, ctx);
+		at = *ctx;
+		consumeWhitespace(vector, ctx);
+		t = parserutils_vector_peek(vector, *ctx);
+		if (t != NULL && i != P_CENTER &&
+		    (t->type == CSS_TOKEN_DIMENSION ||
+		     t->type == CSS_TOKEN_NUMBER ||
+		     t->type == CSS_TOKEN_PERCENTAGE)) {
+			if (css__parse_unit_specifier(c, vector, ctx, UNIT_PX,
+					&v[n], &u[n]) != CSS_OK ||
+			    (u[n] & (UNIT_LENGTH | UNIT_PCT)) == 0)
+				goto no;
+			words++;
+			at = *ctx;
+			consumeWhitespace(vector, ctx);
+		}
+		if (n == 1)
+			*ctx = at;
+	}
+	if (words < 3)
+		goto no;
+	/* one of each axis; center is of the other's */
+	i = edge[0] == P_TOP || edge[0] == P_BOTTOM ||
+			edge[1] == P_LEFT || edge[1] == P_RIGHT;
+	if (edge[i] == P_TOP || edge[i] == P_BOTTOM ||
+	    edge[!i] == P_LEFT || edge[!i] == P_RIGHT)
+		goto no;
+	for (n = 0; n < 2; n++)
+		if ((edge[n] == P_RIGHT || edge[n] == P_BOTTOM) &&
+		    !css__position_from_end(&v[n], &u[n]))
+			goto no;
+	pos[0] = v[i];
+	unit[0] = u[i];
+	pos[1] = v[!i];
+	unit[1] = u[!i];
+	return true;
+no:
+	*ctx = orig_ctx;
+	return false;
+}
+
+/**
  * Parse background-position
  *
  * \param c	  Parsing context
@@ -72,6 +150,9 @@ css_error css__parse_background_position(css_language *c,
 			&match) == lwc_error_ok && match)) {
 		parserutils_vector_iterate(vector, ctx);
 		flags = FLAG_UNSET;
+	} else if (position_from_edges(c, vector, ctx, length, unit)) {
+		value[0] = BACKGROUND_POSITION_HORZ_SET;
+		value[1] = BACKGROUND_POSITION_VERT_SET;
 	} else {
 		int i;
 

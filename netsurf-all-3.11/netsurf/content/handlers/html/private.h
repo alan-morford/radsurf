@@ -185,6 +185,7 @@ typedef struct html_content {
 	 * still have them */
 	bool webos_restyle_part;
 	bool webos_shadow;	/**< it has shadow trees: all is selected again */
+	bool webos_custom;	/**< its scripts define custom elements */
 	bool webos_restyle_cq;	/**< a container's size changed */
 	uint32_t webos_restyle_key;	/**< the viewport styles are for */
 	struct css_stylesheet **webos_restyle_sheets;	/**< and the sheets */
@@ -264,6 +265,8 @@ typedef struct html_content {
 	/** Box tree, or NULL. */
 	struct box *layout;
 	/** Document background colour. */
+	/** the root element has color-scheme: dark */
+	bool dark_canvas;
 	colour background_colour;
 
 	/** Font callback table */

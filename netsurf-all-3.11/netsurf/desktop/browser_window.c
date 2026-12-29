@@ -3621,6 +3621,14 @@ browser_window_navigate(struct browser_window *bw,
 		}
 	}
 
+#ifdef __webos__
+	{
+		/* this goes instead of a form a script has just submitted */
+		extern void nsweb_formnav_cancel(struct browser_window *bw,
+				struct html_content *c);
+		nsweb_formnav_cancel(bw, NULL);
+	}
+#endif
 	browser_window_stop(bw);
 	browser_window_remove_caret(bw, false);
 	browser_window_destroy_children(bw);
@@ -4593,7 +4601,8 @@ browser_window_find_target(struct browser_window *bw,
 	    content_get_type(c) == CONTENT_HTML) {
 		target = html_get_base_target(c);
 	}
-	if (target == NULL) {
+	if (target == NULL || target[0] == '\0') {
+		/* (target="" names no window: this one) */
 		target = "_self";
 	}
 

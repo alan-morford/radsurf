@@ -830,3 +830,42 @@ css_error css__parse_scrollbar_width(css_language *c,
 		*ctx = orig;
 	return error;
 }
+
+/* color-scheme: normal | [ light | dark | <ident> ]+ && only? */
+css_error css__parse_color_scheme(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result)
+{
+	static const opcode_t props[1] = { CSS_PROP_COLOR_SCHEME };
+	int32_t orig = *ctx;
+	const css_token *token;
+	bool light = false, dark = false, any = false;
+	css_error error;
+
+	if (grid_flag(c, vector, ctx, result, props, 1, &error))
+		return error;
+	while ((token = parserutils_vector_peek(vector, *ctx)) != NULL &&
+	       (token->type == CSS_TOKEN_IDENT || token->type == CSS_TOKEN_S)) {
+		if (token->type == CSS_TOKEN_IDENT) {
+			const char *s = lwc_string_data(token->idata);
+			size_t l = lwc_string_length(token->idata);
+			any = true;
+			if (l == 5 && strncasecmp(s, "light", 5) == 0)
+				light = true;
+			else if (l == 4 && strncasecmp(s, "dark", 4) == 0)
+				dark = true;
+		}
+		parserutils_vector_iterate(vector, ctx);
+	}
+	if (!any) {
+		*ctx = orig;
+		return CSS_INVALID;
+	}
+	error = css__stylesheet_style_appendOPV(result,
+			CSS_PROP_COLOR_SCHEME, 0, !dark ?
+			CSS_COLOR_SCHEME_LIGHT : light ?
+			CSS_COLOR_SCHEME_LIGHT_DARK : CSS_COLOR_SCHEME_DARK);
+	if (error != CSS_OK)
+		*ctx = orig;
+	return error;
+}

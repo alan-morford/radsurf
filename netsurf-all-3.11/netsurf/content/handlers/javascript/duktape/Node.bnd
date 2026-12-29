@@ -11,6 +11,7 @@
 class Node {
 	private dom_node *node;
 	prologue %{
+void nsweb_adopt_for(dom_node *parent, dom_node *n); /* ns_web.c */
 
 %};
 };
@@ -433,6 +434,7 @@ method Node::insertBefore()
 	dom_exception err;
 	dom_node *spare;
 
+	nsweb_adopt_for(priv->node, other->node);
 	err = dom_node_insert_before(priv->node, other->node, before, &spare);
 	if (err != DOM_NO_ERR) return dukky_throw_dom(ctx, err);
 	dukky_push_node(ctx, spare);
@@ -453,6 +455,7 @@ method Node::appendChild()
 	dom_node *spare;
 
 	NSLOG(dukky, DEEPDEBUG, "About to append %p to %p", other->node, priv->node);
+	nsweb_adopt_for(priv->node, other->node);
 	err = dom_node_append_child(priv->node, other->node, &spare);
 	if (err != DOM_NO_ERR) return dukky_throw_dom(ctx, err);
 	dukky_push_node(ctx, spare);
@@ -478,6 +481,7 @@ method Node::replaceChild()
 	dom_exception err;
 	dom_node *spare;
 
+	nsweb_adopt_for(priv->node, other->node);
 	err = dom_node_replace_child(priv->node, other->node, old->node, &spare);
 	if (err != DOM_NO_ERR) return dukky_throw_dom(ctx, err);
 	dukky_push_node(ctx, spare);

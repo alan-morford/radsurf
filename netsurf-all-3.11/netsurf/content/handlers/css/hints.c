@@ -888,6 +888,58 @@ static void css_hint_text_align_normal(
 	}
 }
 
+/* <meta name="color-scheme" content="dark"> is the root element's */
+static void css_hint_color_scheme(nscss_select_ctx *ctx, dom_node *node)
+{
+	struct css_hint *hint = &hint_ctx.hints[hint_ctx.len];
+	dom_node *n = NULL, *next;
+	bool in_head = false;
+
+	if (dom_node_get_first_child(node, &n) != DOM_NO_ERR)
+		return;
+	while (n != NULL) {
+		dom_html_element_type tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+		dom_node_type type = DOM_TEXT_NODE;
+
+		dom_node_get_node_type(n, &type);
+		if (type == DOM_ELEMENT_NODE)
+			dom_html_element_get_tag_type(n, &tag);
+		next = NULL;
+		if (!in_head && tag == DOM_HTML_ELEMENT_TYPE_HEAD) {
+			in_head = true;
+			dom_node_get_first_child(n, &next);
+		} else {
+			dom_string *name = NULL, *val = NULL;
+			if (tag == DOM_HTML_ELEMENT_TYPE_META)
+				dom_element_get_attribute(n,
+						corestring_dom_name, &name);
+			if (name != NULL && strcasecmp(dom_string_data(name),
+					"color-scheme") == 0)
+				dom_element_get_attribute(n,
+						corestring_dom_content, &val);
+			if (name != NULL)
+				dom_string_unref(name);
+			if (val != NULL) {
+				const char *v = dom_string_data(val);
+				bool dark = strcasestr(v, "dark") != NULL &&
+						(css_get_prefer_dark() ||
+						strcasestr(v, "light") == NULL);
+				dom_string_unref(val);
+				dom_node_unref(n);
+				if (dark) {
+					hint->prop = CSS_PROP_COLOR_SCHEME;
+					hint->status = CSS_COLOR_SCHEME_DARK;
+					css_hint_advance(&hint);
+				}
+				return;
+			}
+			dom_node_get_next_sibling(n, &next);
+		}
+		dom_node_unref(n);
+		n = next;
+	}
+}
+
 static void css_hint_text_align_center(
 		nscss_select_ctx *ctx,
 		dom_node *node)
@@ -1662,6 +1714,7 @@ css_error node_presentational_hint(void *pw, void *node,
 	case DOM_HTML_ELEMENT_TYPE_EMBED:
 	case DOM_HTML_ELEMENT_TYPE_IFRAME:
 	case DOM_HTML_ELEMENT_TYPE_OBJECT:
+	case DOM_HTML_ELEMENT_TYPE_VIDEO:
 		css_hint_height(pw, node);
 		css_hint_width(pw, node);
 		css_hint_vertical_align_replaced(pw, node);
@@ -1675,6 +1728,9 @@ css_error node_presentational_hint(void *pw, void *node,
 	case DOM_HTML_ELEMENT_TYPE_H5:
 	case DOM_HTML_ELEMENT_TYPE_H6:
 		css_hint_text_align_normal(pw, node);
+		break;
+	case DOM_HTML_ELEMENT_TYPE_HTML:
+		css_hint_color_scheme(pw, node);
 		break;
 	case DOM_HTML_ELEMENT_TYPE_CENTER:
 		css_hint_text_align_center(pw, node);

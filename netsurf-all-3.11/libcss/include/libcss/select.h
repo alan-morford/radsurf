@@ -349,6 +349,10 @@ css_error css_select_sheet_matches(css_select_ctx *ctx,
 		css_select_handler *handler, void *pw,
 		bool *match, bool *asked_cq);
 
+/** Which way the text of the parent of the node styled next goes: it decides
+ * what the start and end sides are, where the node itself does not say */
+void css_select_parent_rtl(bool rtl);
+
 /** The results that css_select_style() gave for a node, from the data it
  * left there; NULL if there are none, or if parent (the parent's style) has
  * other custom properties now.  To be used only if nothing else that they

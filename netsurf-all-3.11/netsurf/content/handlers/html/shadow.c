@@ -55,6 +55,8 @@ struct shadow_root {
 	css_select_ctx *ctx;	/**< valid while these are as they were: */
 	unsigned int gen;
 	unsigned int epoch;
+	css_select_ctx *styled;	/**< what the styles in it were selected by */
+	unsigned int styled_epoch;
 	unsigned int n;
 	unsigned int adopted[];
 };
@@ -134,6 +136,10 @@ bool html_shadow_adopt(html_content *c, dom_document_fragment *root,
 	r->n = n;
 	if (n > 0)
 		memcpy(r->adopted, sheets, n * sizeof(r->adopted[0]));
+	if (*data != NULL) {
+		r->styled = ((struct shadow_root *) *data)->styled;
+		r->styled_epoch = ((struct shadow_root *) *data)->styled_epoch;
+	}
 	free(*data);
 	*data = r;
 	return true;
@@ -286,6 +292,34 @@ css_select_ctx *html_shadow_select_ctx(html_content *c,
 	r->gen = c->dom_generation;
 	r->epoch = s->epoch;
 	return r->ctx;
+}
+
+/* exported function documented in html/shadow.h */
+bool html_shadow_styled(html_content *c, dom_document_fragment *root)
+{
+	css_select_ctx *now = html_shadow_select_ctx(c, root);
+	struct shadow_root *r = *dom_shadow_root_data(root, free);
+	bool same;
+
+	if (now == NULL || r == NULL)
+		return false;
+	same = r->styled == now && r->styled_epoch == r->epoch;
+	r->styled = now;
+	r->styled_epoch = r->epoch;
+	return same;
+}
+
+/* exported function documented in html/shadow.h */
+bool html_shadow_uses(html_content *c, const css_stylesheet *sheet)
+{
+	struct html_shadow *s = c->shadow;
+	unsigned int i, j;
+
+	for (i = 0; s != NULL && i < s->n_ctxs; i++)
+		for (j = 0; j < s->ctxs[i].n; j++)
+			if (s->ctxs[i].sheets[j] == sheet)
+				return true;
+	return false;
 }
 
 /* exported function documented in html/shadow.h */

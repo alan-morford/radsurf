@@ -106,9 +106,16 @@ bool html_css_saw_insecure_stylesheets(struct html_content *htmlc);
  *
  * \param htmlc The HTML content.
  * \param node the DOM link node to process. 
+ * \param inserted it was put in the page now; else its attributes changed.
  * \return true on success else false.
  */
-bool html_css_process_link(struct html_content *htmlc, dom_node *node);
+bool html_css_process_link(struct html_content *htmlc, dom_node *node,
+		bool inserted);
+
+/**
+ * the page's size changed: see again which <link media> sheets apply
+ */
+void html_css_links_media(struct html_content *htmlc);
 
 /**
  * process a css style dom node 

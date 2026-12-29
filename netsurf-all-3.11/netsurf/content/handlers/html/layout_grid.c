@@ -18,8 +18,9 @@
  * auto-fill/auto-fit, line names), grid-template-areas, grid-auto-rows/
  * columns, grid-auto-flow (row/column, dense), line based placement
  * (numbers, negative numbers, names, span), gaps, justify/align-items/
- * -self, justify/align-content, auto margins.
- * Not supported: subgrid, masonry, baseline alignment, implicit tracks
+ * -self, justify/align-content, auto margins, subgrid for columns (as rows it
+ * gives the item rows of its own).
+ * Not supported: masonry, baseline alignment, implicit tracks
  * before the explicit grid (negative indices past the start).
  */
 
@@ -102,6 +103,15 @@ struct gctx {
 	char *strs[8];		/* copies of the property strings */
 	int nstrs;
 };
+
+/* the grid item being laid out, for a subgrid to take its columns from */
+struct gparent {
+	const struct box *b;
+	const struct gaxis *cols;
+	int s, e;	/* the lines it is between */
+	bool rtl;
+};
+static const struct gparent *grid_parent;
 
 /* ------------------------------------------------------------------ */
 /* parsing */
@@ -1303,6 +1313,56 @@ static int grid_gap(struct gctx *g, bool row, int pct_base)
 }
 
 /**
+ * The columns of a subgrid: those of its parent it spans, less its own
+ * padding, border and margin at the ends (CSS Grid 2, 9).
+ *
+ * \return false if it has no parent to take them from
+ */
+static bool grid_sub_columns(struct gctx *g)
+{
+	const struct gparent *p = grid_parent;
+	const struct box *b = g->grid;
+	struct gaxis *a = &g->ax[0];
+	css_fixed len = 0;
+	css_unit unit = CSS_UNIT_PX;
+	int i, n, half;
+
+	if (p == NULL || p->b != b || p->s < 0 || p->e > p->cols->count ||
+			p->e <= p->s)
+		return false;
+	n = p->e - p->s;
+	a->t = calloc(n, sizeof(*a->t));
+	if (a->t == NULL)
+		return false;
+	a->n = n;
+	if (css_computed_column_gap(b->style, &len, &unit) !=
+			CSS_COLUMN_GAP_SET)
+		a->gap = p->cols->gap;
+	/* another gap is taken from, or given to, the tracks beside it */
+	half = (a->gap - p->cols->gap) / 2;
+	for (i = 0; i < n; i++) {
+		/* (from the right in rtl: its start is on that side) */
+		int k = p->s + i;
+		int x = p->cols->size[k];
+		if (i > 0)
+			x -= half;
+		else
+			x -= lh__non_auto_margin(b, p->rtl ? RIGHT : LEFT) +
+				b->border[p->rtl ? RIGHT : LEFT].width +
+				b->padding[p->rtl ? RIGHT : LEFT];
+		if (i < n - 1)
+			x -= a->gap - p->cols->gap - half;
+		else
+			x -= lh__non_auto_margin(b, p->rtl ? LEFT : RIGHT) +
+				b->border[p->rtl ? LEFT : RIGHT].width +
+				b->padding[p->rtl ? LEFT : RIGHT];
+		a->t[i].mn.t = a->t[i].mx.t = GS_PX;
+		a->t[i].mn.v = a->t[i].mx.v = x > 0 ? x : 0;
+	}
+	return true;
+}
+
+/**
  * Parse the container's grid and place its items.
  *
  * \param width   content width, or -1 if not known (intrinsic sizing)
@@ -1328,7 +1388,9 @@ static bool grid_ctx_init(struct gctx *g, struct box *grid,
 	css_computed_grid_template_areas(st, &s);
 	grid_parse_areas(g, grid_dup(g, s));
 	css_computed_grid_template_columns(st, &s);
-	grid_parse_tracks(g, &g->ax[0], grid_dup(g, s), width);
+	if (s == NULL || strncasecmp(lwc_string_data(s), "subgrid", 7) != 0 ||
+			width < 0 || !grid_sub_columns(g))
+		grid_parse_tracks(g, &g->ax[0], grid_dup(g, s), width);
 	css_computed_grid_template_rows(st, &s);
 	grid_parse_tracks(g, &g->ax[1], grid_dup(g, s), height);
 	css_computed_grid_auto_columns(st, &s);
@@ -1497,8 +1559,10 @@ static int grid_content_mode(uint8_t v, bool justify)
 	if (justify) {
 		switch (v) {
 		case CSS_JUSTIFY_CONTENT_END:
+		case CSS_JUSTIFY_CONTENT_SAFE_END:
 		case CSS_JUSTIFY_CONTENT_RIGHT:
 		case CSS_JUSTIFY_CONTENT_FLEX_END: return 1;
+		case CSS_JUSTIFY_CONTENT_SAFE_CENTER:
 		case CSS_JUSTIFY_CONTENT_CENTER: return 2;
 		case CSS_JUSTIFY_CONTENT_SPACE_BETWEEN: return 3;
 		case CSS_JUSTIFY_CONTENT_SPACE_AROUND: return 4;
@@ -1507,7 +1571,9 @@ static int grid_content_mode(uint8_t v, bool justify)
 		}
 	}
 	switch (v) {
+	case CSS_ALIGN_CONTENT_SAFE_END:
 	case CSS_ALIGN_CONTENT_FLEX_END: return 1;
+	case CSS_ALIGN_CONTENT_SAFE_CENTER:
 	case CSS_ALIGN_CONTENT_CENTER: return 2;
 	case CSS_ALIGN_CONTENT_SPACE_BETWEEN: return 3;
 	case CSS_ALIGN_CONTENT_SPACE_AROUND: return 4;
@@ -1560,6 +1626,9 @@ bool layout_grid(struct box *grid, int available_width,
 	int jmode, amode;
 	lwc_string *jitems;
 	bool ok = true;
+	const struct gparent *const outer_parent = grid_parent;
+	const bool rtl = css_computed_direction(grid->style) ==
+			CSS_DIRECTION_RTL;
 
 	if (width == AUTO || width < 0)
 		width = available_width;
@@ -1658,10 +1727,15 @@ bool layout_grid(struct box *grid, int available_width,
 					b->border[LEFT].width;
 		}
 
-		if (!grid_layout_item(b, aw, content)) {
-			ok = false;
-			break;
+		{
+			const struct gparent me = { b, &g.ax[0], it->s[0],
+						it->e[0], rtl };
+			grid_parent = &me;
+			ok = grid_layout_item(b, aw, content);
+			grid_parent = outer_parent;
 		}
+		if (!ok)
+			break;
 		it->hc = b->height + lh__delta_outer_height(b);
 	}
 
@@ -1688,6 +1762,8 @@ bool layout_grid(struct box *grid, int available_width,
 		css_unit hu = CSS_UNIT_PX;
 		uint8_t htype = css_computed_height(b->style, &hv, &hu);
 		enum css_align_self_e as = lh__box_align_self(grid, b);
+		const struct gparent me = { b, &g.ax[0], it->s[0], it->e[0],
+					rtl };
 
 		grid_area(&g.ax[1], it, 1, &y0, &ah);
 
@@ -1720,11 +1796,12 @@ bool layout_grid(struct box *grid, int available_width,
 			if (nh > b->height && b->type == BOX_FLEX) {
 				/* its own items are placed in that height */
 				b->flags &= ~UNPLACED;
-				if (!layout_flex_at_height(b, b->width, nh,
-						content)) {
-					ok = false;
+				grid_parent = &me;
+				ok = layout_flex_at_height(b, b->width, nh,
+						content);
+				grid_parent = outer_parent;
+				if (!ok)
 					break;
-				}
 			} else if (nh > b->height)
 				b->height = nh;
 		}
@@ -1733,7 +1810,9 @@ bool layout_grid(struct box *grid, int available_width,
 			int h = b->height;
 			b->height = AUTO;
 			b->measured_layout = layout_serial - 1;
+			grid_parent = &me;
 			ok = grid_layout_item(b, b->width, content);
+			grid_parent = outer_parent;
 			b->height = h;
 			if (!ok)
 				break;

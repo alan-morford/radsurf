@@ -567,7 +567,14 @@ dom_exception _dom_attr_set_value(struct dom_attr *attr,
 				c->value != NULL && value != NULL &&
 				dom_string_isequal(c->value, value));
 	}
-	err = dom_element_parse_attribute(a->parent, name, value, &parsed);
+	if (a->parent == NULL) {
+		/* on no element (taken off one, or new): nothing parses it */
+		parsed = dom_string_ref(value);
+		err = DOM_NO_ERR;
+	} else {
+		err = dom_element_parse_attribute(a->parent, name, value,
+				&parsed);
+	}
 	dom_string_unref(name);
 	if (err != DOM_NO_ERR) {
 		return err;

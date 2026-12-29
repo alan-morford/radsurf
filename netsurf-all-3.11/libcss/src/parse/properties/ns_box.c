@@ -314,14 +314,17 @@ css_error css__parse_background_size(css_language *c,
 /* box-shadow: the first outer shadow, stored as text
  * "x y blur spread aarrggbb" in px (em/rem count as 16px) */
 #define SHADOW_LAYERS 4
-css_error css__parse_box_shadow(css_language *c,
+static css_error parse_shadow(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
-		css_style *result)
+		css_style *result, bool is_text)
 {
 	int32_t orig_ctx = *ctx;
 	const css_token *t;
 	enum flag_value flag_value;
+	const opcode_t prop = is_text ? CSS_PROP_NS_TSHADOW :
+			CSS_PROP_NS_SHADOW;
 	float v[4];
+	bool em[4], cur;
 	int n = 0;
 	bool inset = false, have_col = false;
 	uint32_t col;
@@ -340,12 +343,12 @@ css_error css__parse_box_shadow(css_language *c,
 	if (flag_value != FLAG_VALUE__NONE) {
 		parserutils_vector_iterate(vector, ctx);
 		return css_stylesheet_style_flag_value(result, flag_value,
-				CSS_PROP_NS_SHADOW);
+				prop);
 	}
 	if (is_ident(c, t, NONE)) {
 		parserutils_vector_iterate(vector, ctx);
 		return css__stylesheet_style_appendOPV(result,
-				CSS_PROP_NS_SHADOW, 0, GRID_RAW_NONE);
+				prop, 0, GRID_RAW_NONE);
 	}
 
 	while (1) {
@@ -353,6 +356,7 @@ css_error css__parse_box_shadow(css_language *c,
 		inset = false;
 		have_col = false;
 		col = 0xff000000;
+		cur = true;
 		while (1) {
 			uint16_t value = 0;
 			uint32_t cc = 0;
@@ -362,7 +366,7 @@ css_error css__parse_box_shadow(css_language *c,
 			if (t == NULL || tokenIsChar(t, '!') ||
 					tokenIsChar(t, ','))
 				break;
-			if (t->type == CSS_TOKEN_IDENT && lwc_string_length(
+			if (!is_text && t->type == CSS_TOKEN_IDENT && lwc_string_length(
 					t->idata) == 5 && strncasecmp(
 					lwc_string_data(t->idata), "inset",
 					5) == 0) {
@@ -370,7 +374,7 @@ css_error css__parse_box_shadow(css_language *c,
 				parserutils_vector_iterate(vector, ctx);
 				continue;
 			}
-			if (n < 4 && (t->type == CSS_TOKEN_NUMBER ||
+			if (n < (is_text ? 3 : 4) && (t->type == CSS_TOKEN_NUMBER ||
 					t->type == CSS_TOKEN_DIMENSION)) {
 				css_fixed fv = 0;
 				uint32_t unit = UNIT_PX;
@@ -384,8 +388,10 @@ css_error css__parse_box_shadow(css_language *c,
 						CSS_OK || !(unit & UNIT_LENGTH)) {
 					goto invalid;
 				}
-				v[n++] = FIXTOFLT(fv) *
-					(unit == UNIT_PX ? 1 : 16);
+				em[n] = is_text && unit == UNIT_EM;
+				v[n] = FIXTOFLT(fv) *
+					(unit == UNIT_PX || em[n] ? 1 : 16);
+				n++;
 				continue;
 			}
 			p2 = *ctx;
@@ -393,6 +399,7 @@ css_error css__parse_box_shadow(css_language *c,
 					&p2, &value, &cc) == CSS_OK) {
 				*ctx = p2;
 				have_col = true;
+				cur = value == COLOR_CURRENT_COLOR;
 				if (value == COLOR_TRANSPARENT)
 					cc = 0;
 				else if (value == COLOR_CURRENT_COLOR)
@@ -404,15 +411,25 @@ css_error css__parse_box_shadow(css_language *c,
 		}
 		if (n < 2)
 			goto invalid;
-		if (n < 3) v[2] = 0;
+		if (n < 3) { v[2] = 0; em[2] = false; }
 		if (n < 4) v[3] = 0;
-		/* (inset ones are not drawn, nor those that show nothing:
-		 * frameworks fill their lists with "0 0 #0000") */
-		if (!inset && (col >> 24) != 0 && layers < SHADOW_LAYERS) {
-			int w = snprintf(buf + used, sizeof(buf) - used,
-					"%s%g %g %g %g %08x",
+		/* (those that show nothing are left out: frameworks fill
+		 * their lists with "0 0 #0000"; an inset one's colour has an
+		 * "i" before it) */
+		if ((col >> 24) != 0 && layers < SHADOW_LAYERS) {
+			int w = is_text ? snprintf(buf + used,
+					sizeof(buf) - used,
+					"%s%g%s %g%s %g%s %s%08x",
 					layers > 0 ? " " : "",
-					v[0], v[1], v[2], v[3], col);
+					v[0], em[0] ? "m" : "",
+					v[1], em[1] ? "m" : "",
+					v[2], em[2] ? "m" : "",
+					cur ? "c" : "", col) :
+				snprintf(buf + used, sizeof(buf) - used,
+					"%s%g %g %g %g %s%08x",
+					layers > 0 ? " " : "",
+					v[0], v[1], v[2], v[3],
+					inset ? "i" : "", col);
 			if (w < 0 || (size_t) w >= sizeof(buf) - used)
 				goto invalid;
 			used += w;
@@ -425,13 +442,13 @@ css_error css__parse_box_shadow(css_language *c,
 	}
 	if (layers == 0)
 		return css__stylesheet_style_appendOPV(result,
-				CSS_PROP_NS_SHADOW, 0, GRID_RAW_NONE);
+				prop, 0, GRID_RAW_NONE);
 	if (lwc_intern_string(buf, used, &s) != lwc_error_ok)
 		return CSS_NOMEM;
 	error = css__stylesheet_string_add(c->sheet, s, &sn);
 	if (error == CSS_OK)
 		error = css__stylesheet_style_appendOPV(result,
-				CSS_PROP_NS_SHADOW, 0, GRID_RAW_SET);
+				prop, 0, GRID_RAW_SET);
 	if (error == CSS_OK)
 		error = css__stylesheet_style_append(result, sn);
 	if (error != CSS_OK)
@@ -440,6 +457,20 @@ css_error css__parse_box_shadow(css_language *c,
 invalid:
 	*ctx = orig_ctx;
 	return CSS_INVALID;
+}
+
+css_error css__parse_box_shadow(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result)
+{
+	return parse_shadow(c, vector, ctx, result, false);
+}
+
+css_error css__parse_text_shadow(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result)
+{
+	return parse_shadow(c, vector, ctx, result, true);
 }
 
 /* clip-path: inset(top right bottom left), stored as text "value unit" for
@@ -678,4 +709,172 @@ css_error css__parse_animation_fill_mode(css_language *c,
 		css_style *result)
 {
 	return anim_parse(c, vector, ctx, result, false, true);
+}
+
+/* outline-offset: a length, which can be negative */
+css_error css__parse_outline_offset(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result)
+{
+	int32_t orig_ctx = *ctx;
+	const css_token *t = parserutils_vector_peek(vector, *ctx);
+	enum flag_value flag_value;
+	css_fixed v = 0;
+	uint32_t unit = UNIT_PX;
+	css_error error;
+
+	if (t == NULL)
+		return CSS_INVALID;
+	flag_value = get_css_flag_value(c, t);
+	if (flag_value != FLAG_VALUE__NONE) {
+		parserutils_vector_iterate(vector, ctx);
+		return css_stylesheet_style_flag_value(result, flag_value,
+				CSS_PROP_NS_OUTLINE_OFFSET);
+	}
+	error = css__parse_unit_specifier(c, vector, ctx, UNIT_PX, &v, &unit);
+	if (error == CSS_OK && (unit & UNIT_LENGTH) == 0)
+		error = CSS_INVALID;
+	if (error == CSS_OK)
+		error = emit(result, CSS_PROP_NS_OUTLINE_OFFSET, v, unit);
+	if (error != CSS_OK)
+		*ctx = orig_ctx;
+	return error;
+}
+
+/* exported function, documented in parse/properties/utils.h */
+bool css__position_from_end(css_fixed *v, uint32_t *unit)
+{
+	static const uint32_t units[] = { UNIT_PX, UNIT_EM, UNIT_REM, UNIT_EX,
+			UNIT_CH };
+	css_calc calc;
+	css_fixed f;
+	size_t i;
+
+	if (*unit == UNIT_PCT) {
+		if (css_calc_is(*v))
+			return false;
+		*v = INTTOFIX(100) - *v;
+		return true;
+	}
+	memset(&calc, 0, sizeof(calc));
+	calc.kind = CSS_CALC_SUM;
+	calc.n = 1;
+	calc.v[0][5] = 100;	/* (the terms are those of css_calc) */
+	for (i = 0; i < sizeof(units) / sizeof(units[0]); i++)
+		if (*unit == units[i])
+			break;
+	if (i == sizeof(units) / sizeof(units[0]))
+		return false;
+	calc.v[0][i] = -FIXTOFLT(*v);
+	f = css_calc_intern(&calc);
+	if (f == 0)
+		return false;
+	*v = f;
+	*unit = UNIT_PCT;
+	return true;
+}
+
+/* object-position: one or two of a keyword or a distance, or two distances
+ * from given edges */
+css_error css__parse_object_position(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result)
+{
+	enum { K_NONE, K_LEFT, K_RIGHT, K_TOP, K_BOTTOM, K_CENTER };
+	static const int names[] = { 0, LEFT, RIGHT, TOP, BOTTOM, CENTER };
+	const int32_t orig_ctx = *ctx;
+	const css_token *t = parserutils_vector_peek(vector, *ctx);
+	enum flag_value flag_value;
+	int kw[4], n = 0, k, i;
+	css_fixed v[4], pos[2] = { INTTOFIX(50), INTTOFIX(50) };
+	uint32_t u[4], unit[2] = { UNIT_PCT, UNIT_PCT };
+	css_error error;
+
+	if (t == NULL)
+		return CSS_INVALID;
+	flag_value = get_css_flag_value(c, t);
+	if (flag_value != FLAG_VALUE__NONE) {
+		parserutils_vector_iterate(vector, ctx);
+		error = css_stylesheet_style_flag_value(result, flag_value,
+				CSS_PROP_NS_OBJPOS_X);
+		if (error == CSS_OK)
+			error = css_stylesheet_style_flag_value(result,
+					flag_value, CSS_PROP_NS_OBJPOS_Y);
+		return error;
+	}
+
+	while (n < 4) {
+		consumeWhitespace(vector, ctx);
+		t = parserutils_vector_peek(vector, *ctx);
+		if (t == NULL || tokenIsChar(t, '!'))
+			break;
+		kw[n] = K_NONE;
+		v[n] = 0;
+		u[n] = UNIT_PCT;
+		if (t->type == CSS_TOKEN_IDENT) {
+			for (k = K_LEFT; k <= K_CENTER; k++) {
+				bool m = false;
+				if (lwc_string_caseless_isequal(t->idata,
+						c->strings[names[k]], &m) ==
+						lwc_error_ok && m)
+					break;
+			}
+			if (k > K_CENTER)
+				goto invalid;
+			kw[n] = k;
+			v[n] = INTTOFIX(k == K_CENTER ? 50 :
+					k == K_RIGHT || k == K_BOTTOM ?
+					100 : 0);
+			parserutils_vector_iterate(vector, ctx);
+		} else if (css__parse_unit_specifier(c, vector, ctx, UNIT_PX,
+				&v[n], &u[n]) != CSS_OK ||
+				(u[n] & (UNIT_LENGTH | UNIT_PCT)) == 0) {
+			goto invalid;
+		}
+		n++;
+	}
+#define ACROSS(k) ((k) == K_LEFT || (k) == K_RIGHT)
+#define DOWN(k) ((k) == K_TOP || (k) == K_BOTTOM)
+	if (n == 4) {
+		if (!((ACROSS(kw[0]) && DOWN(kw[2])) ||
+		      (DOWN(kw[0]) && ACROSS(kw[2]))) ||
+		    kw[1] != K_NONE || kw[3] != K_NONE)
+			goto invalid;
+		for (i = 0; i < 4; i += 2) {
+			k = DOWN(kw[i]);
+			if ((kw[i] == K_RIGHT || kw[i] == K_BOTTOM) &&
+			    !css__position_from_end(&v[i + 1], &u[i + 1]))
+				goto invalid;
+			pos[k] = v[i + 1];
+			unit[k] = u[i + 1];
+		}
+	} else if (n == 1) {
+		k = DOWN(kw[0]);
+		pos[k] = v[0];
+		unit[k] = u[0];
+	} else if (n == 2) {
+		/* two keywords can come in either order */
+		k = (DOWN(kw[0]) && kw[1] != K_NONE) ||
+				(ACROSS(kw[1]) && kw[0] != K_NONE);
+		if (DOWN(kw[k]) || ACROSS(kw[!k]))
+			goto invalid;
+		pos[0] = v[k];
+		unit[0] = u[k];
+		pos[1] = v[!k];
+		unit[1] = u[!k];
+	} else {
+		goto invalid;
+	}
+#undef ACROSS
+#undef DOWN
+	error = emit(result, CSS_PROP_NS_OBJPOS_X, pos[0], unit[0]);
+	if (error == CSS_OK)
+		error = emit(result, CSS_PROP_NS_OBJPOS_Y, pos[1], unit[1]);
+	if (error != CSS_OK)
+		*ctx = orig_ctx;
+	return error;
+
+invalid:
+	*ctx = orig_ctx;
+	return CSS_INVALID;
 }

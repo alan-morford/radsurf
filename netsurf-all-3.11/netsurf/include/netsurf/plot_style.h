@@ -73,6 +73,20 @@ typedef enum {
 /**
  * Plot style for stroke/fill plotters
  */
+/**
+ * A gradient to fill a path with
+ */
+#define PLOT_GRADIENT_STEPS 256
+struct plot_gradient {
+	/** from plot coordinates to the gradient's, as svgtiny_gradient */
+	float m[6];
+	float fx, fy; /**< focus of a radial one */
+	bool radial; /**< around the unit circle, else along x */
+	unsigned char spread; /**< 0: pad, 1: reflect, 2: repeat */
+	/** colours from offset 0 to 1, as aabbggrr with aa the opacity */
+	uint32_t ramp[PLOT_GRADIENT_STEPS];
+};
+
 typedef struct plot_style_s {
 	plot_operation_type_t stroke_type; /**< Stroke plot type */
 	plot_style_fixed stroke_width; /**< Width of stroke, in pixels */
@@ -80,6 +94,8 @@ typedef struct plot_style_s {
 	plot_operation_type_t fill_type; /**< Fill plot type */
 	colour fill_colour; /**< Colour of fill */
 	bool fill_evenodd; /**< Paths: even-odd rule, not non-zero */
+	/** Paths: in place of the colours, or NULL */
+	const struct plot_gradient *fill_gradient, *stroke_gradient;
 } plot_style_t;
 
 

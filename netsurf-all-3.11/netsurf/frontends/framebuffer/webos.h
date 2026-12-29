@@ -33,6 +33,8 @@
 #ifdef __webos__
 
 #include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
 #include <libnsfb.h>
 
 /** writable per-user directory (bind mounted rw into the PDK jail) */
@@ -58,6 +60,9 @@ void webos_early_init(int *argc, char **argv);
 
 /** URL passed in the launch parameters or NULL */
 const char *webos_launch_url(void);
+
+/** Is webos_launch_url() words to search for rather than an address? */
+bool webos_launch_search(void);
 
 /** Initialise PDL; must be called before SDL is initialised. */
 void webos_pdl_init(void);
@@ -161,6 +166,9 @@ void webos_user_options(void);
 /* provided by gui.c for the bridge */
 void webos_gui_navigate(const char *url);
 
+/** Search the web for some words, whatever they look like. */
+void webos_gui_search(const char *text);
+
 /** reload the Home page (and the data it loads), if it is showing */
 void webos_gui_reload_start(void);
 
@@ -200,7 +208,7 @@ bool webos_gui_url_focused(void);
 /** raise or lower the keyboard as last wanted (a scheduled callback) */
 void webos_keyboard_apply(void *p);
 void webos_gui_paste(const char *text);
-void webos_gui_reload(void);
+void webos_gui_reload(bool all);
 void webos_gui_toggle_site_js(void);
 /** ask the site showing for its mobile pages, or no longer */
 void webos_gui_toggle_site_mobile(void);
@@ -231,6 +239,64 @@ const char *webos_home_page(void);
 struct dom_node;
 /** ask the user for files for a file input (the card shows webOS's picker) */
 void webos_pick_files(struct dom_node *input);
+
+/** the video the user last started (webos_video.c) */
+enum webos_video_state {
+	WEBOS_VIDEO_IDLE,	/* none, or the user is back from it */
+	WEBOS_VIDEO_CHECKING,
+	WEBOS_VIDEO_PLAYING,
+	WEBOS_VIDEO_FAILED
+};
+
+/** Play a video in webOS's Video Player, if it can be played. */
+void webos_video_play(const char *url, const char *title,
+		const char *referer);
+/** why the player cannot show the MP4 with this index, or NULL */
+const char *webos_video_unplayable(const uint8_t *b, size_t n);
+
+struct nsurl;
+/** Serve the stream of an HLS playlist to the player: ready gets the local
+ * address, or NULL and the reason (webos_relay.c) */
+void webos_relay_start(struct nsurl *url, struct nsurl *referer, bool sound,
+		void (*ready)(const char *url, const char *why));
+void webos_relay_stop(void);
+
+/** text into a JSON string at out + o; the new o */
+size_t webos_json_put(char *out, size_t o, size_t size, const char *s);
+
+/** a page's sound (webos_audio.c); an id is the page's name for one */
+enum webos_audio_state {
+	WEBOS_AUDIO_NONE = 0,
+	WEBOS_AUDIO_LOADING,
+	WEBOS_AUDIO_PLAYING,
+	WEBOS_AUDIO_PAUSED
+};
+struct html_content;
+struct dom_node;
+/** whether the last sound was this page's: it may go on without a tap */
+bool webos_audio_owned(struct html_content *c);
+/** pieces: it is an HLS playlist */
+void webos_audio_play(struct html_content *c, struct dom_node *node,
+		unsigned int id, const char *url, const char *referer,
+		bool pieces, double at, double volume);
+/** "pause", "resume", "seek", "volume" or "stop" */
+void webos_audio_command(struct html_content *c, unsigned int id,
+		const char *cmd, double value);
+/** the card says "id what time length" */
+void webos_audio_told(const char *text);
+/** something else will be heard */
+void webos_audio_interrupt(void);
+void webos_audio_closed(struct html_content *c);
+/** what is known of the sound of an element */
+enum webos_audio_state webos_audio_look(struct dom_node *n, double *t,
+		double *dur);
+enum webos_video_state webos_video_status(void);
+
+/** Tell the user something about a video. */
+void webos_video_message(const char *text);
+
+/** The card is in front again, or the player did not start. */
+void webos_video_back(bool failed);
 
 /** whether the on screen keyboard is showing */
 bool webos_keyboard_up(void);

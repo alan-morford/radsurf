@@ -204,6 +204,8 @@ css_error css_computed_style_destroy(css_computed_style *style)
 		lwc_string_unref(style->i.ns_gradient);
 	if (style->i.ns_shadow != NULL)
 		lwc_string_unref(style->i.ns_shadow);
+	if (style->i.ns_tshadow != NULL)
+		lwc_string_unref(style->i.ns_tshadow);
 	if (style->i.ns_clip != NULL)
 		lwc_string_unref(style->i.ns_clip);
 	if (style->i.grid_column_start != NULL)
@@ -508,8 +510,8 @@ uint8_t css_computed_top(const css_computed_style *style,
 			*unit = CSS_UNIT_PX;
 		} else if (top == CSS_TOP_AUTO) {
 			/* Top is auto => -bottom */
-			*length = -style->i.bottom;
-			*unit = (css_unit) (bottom >> 2);
+			get_bottom(style, length, unit);
+			*length = css__opposite_length(*length, *unit);
 		}
 
 		top = CSS_TOP_SET;
@@ -538,8 +540,8 @@ uint8_t css_computed_right(const css_computed_style *style,
 			*unit = CSS_UNIT_PX;
 		} else if (right == CSS_RIGHT_AUTO) {
 			/* Right is auto => -left */
-			*length = -style->i.left;
-			*unit = (css_unit) (left >> 2);
+			get_left(style, length, unit);
+			*length = css__opposite_length(*length, *unit);
 		} else {
 			/** \todo Consider containing block's direction
 			 * if overconstrained */
@@ -572,8 +574,8 @@ uint8_t css_computed_bottom(const css_computed_style *style,
 		} else if (bottom == CSS_BOTTOM_AUTO ||
 				(top & 0x3) != CSS_TOP_AUTO) {
 			/* Bottom is auto or top is not auto => -top */
-			*length = -style->i.top;
-			*unit = (css_unit) (top >> 2);
+			get_top(style, length, unit);
+			*length = css__opposite_length(*length, *unit);
 		}
 
 		bottom = CSS_BOTTOM_SET;
@@ -602,8 +604,8 @@ uint8_t css_computed_left(const css_computed_style *style,
 			*unit = CSS_UNIT_PX;
 		} else if (left == CSS_LEFT_AUTO) {
 			/* Left is auto => -right */
-			*length = -style->i.right;
-			*unit = (css_unit) (right >> 2);
+			get_right(style, length, unit);
+			*length = css__opposite_length(*length, *unit);
 		} else {
 			/** \todo Consider containing block's direction
 			 * if overconstrained */
@@ -749,6 +751,22 @@ int css_computed_max_width_keyword(const css_computed_style *style)
 			style->i.max_width : CSS_SIZE_NO_KEYWORD;
 }
 
+int css_computed_min_height_keyword(const css_computed_style *style)
+{
+	css_fixed l;
+	css_unit u;
+	return get_min_height(style, &l, &u) == CSS_MIN_HEIGHT_KEYWORD ?
+			style->i.min_height : CSS_SIZE_NO_KEYWORD;
+}
+
+int css_computed_flex_basis_keyword(const css_computed_style *style)
+{
+	css_fixed l;
+	css_unit u;
+	return get_flex_basis(style, &l, &u) == CSS_FLEX_BASIS_CONTENT ?
+			style->i.flex_basis : CSS_SIZE_NO_KEYWORD;
+}
+
 bool css_computed_flow_root(const css_computed_style *style)
 {
 	return get_display(style) == CSS_DISPLAY_FLOW_ROOT;
@@ -797,6 +815,9 @@ uint8_t css_computed_min_height(const css_computed_style *style,
 		css_fixed *length, css_unit *unit)
 {
 	uint8_t min_height = get_min_height(style, length, unit);
+
+	if (min_height == CSS_MIN_HEIGHT_KEYWORD)
+		min_height = CSS_MIN_HEIGHT_AUTO;
 
 	if (min_height == CSS_MIN_HEIGHT_AUTO) {
 		uint8_t display = get_display(style);
@@ -907,6 +928,24 @@ uint8_t css_computed_ns_translate_x(const css_computed_style *style,
 		css_fixed *length, css_unit *unit)
 {
 	return get_ns_translate_x(style, length, unit);
+}
+
+uint8_t css_computed_ns_outline_offset(const css_computed_style *style,
+		css_fixed *length, css_unit *unit)
+{
+	return get_ns_outline_offset(style, length, unit);
+}
+
+uint8_t css_computed_ns_objpos_x(const css_computed_style *style,
+		css_fixed *length, css_unit *unit)
+{
+	return get_ns_objpos_x(style, length, unit);
+}
+
+uint8_t css_computed_ns_objpos_y(const css_computed_style *style,
+		css_fixed *length, css_unit *unit)
+{
+	return get_ns_objpos_y(style, length, unit);
 }
 
 uint8_t css_computed_ns_radius_tl(const css_computed_style *style,
@@ -1444,6 +1483,17 @@ uint8_t css_computed_word_break(const css_computed_style *style)
 	return get_word_break(style);
 }
 
+uint8_t css_computed_color_scheme(const css_computed_style *style)
+{
+	return get_color_scheme(style);
+}
+
+uint8_t css_computed_ns_tshadow(const css_computed_style *style,
+		lwc_string **text)
+{
+	return get_ns_tshadow(style, text);
+}
+
 uint8_t css_computed_scrollbar_width(const css_computed_style *style)
 {
 	return get_scrollbar_width(style);
@@ -1681,6 +1731,18 @@ css_error css__compute_absolute_values(const css_computed_style *parent,
 	if (error != CSS_OK)
 		return error;
 
+	error = compute_absolute_length(style, &ex_size.data.length,
+			get_ns_outline_offset, set_ns_outline_offset);
+	if (error != CSS_OK)
+		return error;
+	error = compute_absolute_length(style, &ex_size.data.length,
+			get_ns_objpos_x, set_ns_objpos_x);
+	if (error != CSS_OK)
+		return error;
+	error = compute_absolute_length(style, &ex_size.data.length,
+			get_ns_objpos_y, set_ns_objpos_y);
+	if (error != CSS_OK)
+		return error;
 	error = compute_absolute_length(style, &ex_size.data.length,
 			get_ns_radius_tl, set_ns_radius_tl);
 	if (error != CSS_OK)

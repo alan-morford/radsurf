@@ -224,7 +224,7 @@ static bool html_process_inserted_link(html_content *c, dom_node *node)
 	nserror error;
 
 	/* Handle stylesheet loading */
-	html_css_process_link(c, (dom_node *)node);
+	html_css_process_link(c, (dom_node *)node, true);
 
 	/* try Generic link handling */
 
@@ -761,6 +761,13 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
 			}
 		}
 	}
+#ifdef __webos__
+	if (exc == DOM_NO_ERR && htmlc->webos_custom) {
+		extern void nsweb_custom_inserted(html_content *c,
+				struct dom_node *node);
+		nsweb_custom_inserted(htmlc, (struct dom_node *) node);
+	}
+#endif
 	dom_node_unref(node);
 }
 
@@ -881,8 +888,12 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
 			case DOM_HTML_ELEMENT_TYPE_SCRIPT:
 			case DOM_HTML_ELEMENT_TYPE_HEAD:
 			case DOM_HTML_ELEMENT_TYPE_META:
-			case DOM_HTML_ELEMENT_TYPE_LINK:
 			case DOM_HTML_ELEMENT_TYPE_TITLE:
+				break;
+			case DOM_HTML_ELEMENT_TYPE_LINK:
+				/* a new rel, href or media: another sheet */
+				html_css_process_link(htmlc,
+						(dom_node *)node, false);
 				break;
 			default:
 				if (!quiet)

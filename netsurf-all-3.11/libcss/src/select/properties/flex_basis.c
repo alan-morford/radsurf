@@ -29,6 +29,11 @@ css_error css__cascade_flex_basis(uint32_t opv, css_style *style,
 		case FLEX_BASIS_CONTENT:
 			value = CSS_FLEX_BASIS_CONTENT;
 			break;
+		case FLEX_BASIS_MIN_CONTENT:
+			/* (which keyword, as the length) */
+			value = CSS_FLEX_BASIS_CONTENT;
+			length = CSS_SIZE_MIN_CONTENT;
+			break;
 		case FLEX_BASIS_SET:
 			value = CSS_FLEX_BASIS_SET;
 			length = *((css_fixed *) style->bytecode);
@@ -69,6 +74,9 @@ css_error css__copy_flex_basis(
 	css_fixed length = 0;
 	css_unit unit = CSS_UNIT_PX;
 	uint8_t type = get_flex_basis(from, &length, &unit);
+
+	if (type == CSS_FLEX_BASIS_CONTENT)
+		length = from->i.flex_basis;	/* which keyword */
 
 	if (from == to) {
 		return CSS_OK;

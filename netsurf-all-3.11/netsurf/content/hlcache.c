@@ -119,7 +119,8 @@ static void hlcache_clean(void *force_clean_flag)
 		if (entry->content == NULL)
 			continue;
 
-		if (content_count_users(entry->content) != 0)
+		if (content_count_users(entry->content) != 0 ||
+		    entry->content->telling > 0)
 			continue;
 
 		if (content__get_status(entry->content) == CONTENT_STATUS_LOADING) {

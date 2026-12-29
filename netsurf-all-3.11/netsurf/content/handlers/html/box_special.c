@@ -776,6 +776,9 @@ box_body(dom_node *n,
 	css_computed_background_color(box->style, &color);
 	if (nscss_color_is_transparent(color)) {
 		content->background_colour = NS_TRANSPARENT;
+		/* (the canvas is dark when the root element asks for that) */
+		if (content->page == NULL && content->dark_canvas)
+			content->background_colour = 0x121212;
 	} else {
 		content->background_colour = nscss_color_to_ns(color);
 	}
@@ -864,6 +867,113 @@ box_canvas(dom_node *n,
 	/* This is replaced content */
 	box->flags |= IS_REPLACED | REPLACE_DIM;
 
+	return true;
+}
+
+
+static char *imgsrc_attr(dom_node *n, const char *name);
+static bool imgsrc_is_tag(dom_node *n, const char *tag);
+
+static bool box_node_has(dom_node *n, const char *name)
+{
+	dom_string *k = NULL;
+	bool has = false;
+
+	if (dom_string_create((const uint8_t *) name, strlen(name), &k) !=
+			DOM_NO_ERR)
+		return false;
+	if (dom_element_has_attribute(n, k, &has) != DOM_NO_ERR)
+		has = false;
+	dom_string_unref(k);
+	return has;
+}
+
+/**
+ * <video>: its poster, and a play button if a tap can play it
+ *
+ * The button is not for what a page plays by itself as decoration
+ * (autoplay without controls), nor where only a script has the video
+ * (blob: addresses).
+ */
+static bool
+box_video(dom_node *n,
+	  html_content *content,
+	  struct box *box,
+	  bool *convert_children)
+{
+	char *src, *poster;
+	dom_string *s = NULL;
+	nsurl *url = NULL;
+	bool ok = true;
+
+	/* what is inside is for browsers without <video> */
+	*convert_children = false;
+
+	if (box->style && ns_computed_display(box->style,
+			box_is_root(n)) == CSS_DISPLAY_NONE)
+		return true;
+
+	box->flags |= IS_REPLACED | REPLACE_DIM;
+
+	src = imgsrc_attr(n, "src");
+	if (src == NULL) {
+		dom_node *c = NULL, *next;
+		dom_node_get_first_child(n, &c);
+		while (c != NULL) {
+			if (src == NULL && imgsrc_is_tag(c, "source"))
+				src = imgsrc_attr(c, "src");
+			next = NULL;
+			dom_node_get_next_sibling(c, &next);
+			dom_node_unref(c);
+			c = next;
+		}
+	}
+	if (src != NULL && content->enable_scripting &&
+	    strncasecmp(src, "blob:", 5) != 0 &&
+	    strncasecmp(src, "data:", 5) != 0) {
+		if (box_node_has(n, "controls") || !box_node_has(n, "autoplay"))
+			box->flags |= PLAY_BUTTON;
+	}
+	free(src);
+
+	poster = imgsrc_attr(n, "poster");
+	if (poster == NULL || nsoption_bool(foreground_images) == false) {
+		free(poster);
+		return true;
+	}
+	if (dom_string_create((const uint8_t *) poster, strlen(poster), &s) ==
+			DOM_NO_ERR) {
+		if (box_extract_link(content, s, content->base_url, &url) &&
+		    url != NULL) {
+			ok = html_fetch_object(content, url, box, image_types,
+					false);
+			nsurl_unref(url);
+		}
+		dom_string_unref(s);
+	}
+	free(poster);
+	return ok;
+}
+
+
+/**
+ * <audio controls>: a bar with a button, the time and how far it is
+ */
+static bool
+box_audio(dom_node *n,
+	  html_content *content,
+	  struct box *box,
+	  bool *convert_children)
+{
+	if (!content->enable_scripting)
+		return true;	/* what is inside may have a link */
+	*convert_children = false;
+	if (box->style && ns_computed_display(box->style,
+			box_is_root(n)) == CSS_DISPLAY_NONE)
+		return true;
+	box->flags |= IS_REPLACED | REPLACE_DIM;
+	if (box_node_has(n, "controls"))
+		box->flags |= PLAY_BUTTON;
 	return true;
 }
 
@@ -1308,26 +1418,6 @@ static bool imgsrc_type_ok(const char *type)
 	return false;
 }
 
-/* tiny media query check for a 1024x768 light-mode landscape screen */
-static bool imgsrc_media_ok(const char *media)
-{
-	const char *p;
-	if (media == NULL)
-		return true;
-	if (strstr(media, "dark") || strstr(media, "portrait") ||
-	    strstr(media, "print"))
-		return false;
-	if ((p = strstr(media, "min-width")) != NULL) {
-		p = strchr(p, ':');
-		if (p && strtod(p + 1, NULL) > 1024) return false;
-	}
-	if ((p = strstr(media, "max-width")) != NULL) {
-		p = strchr(p, ':');
-		if (p && strtod(p + 1, NULL) < 1024) return false;
-	}
-	return true;
-}
-
 /**
  * Work out the URL to fetch for an img element.
  * \return malloced URL string or NULL
@@ -1362,7 +1452,8 @@ char *html_image_source(dom_node *img)
 				if (imgsrc_is_tag(c, "source")) {
 					char *t = imgsrc_attr(c, "type");
 					char *m = imgsrc_attr(c, "media");
-					if (imgsrc_type_ok(t) && imgsrc_media_ok(m)) {
+					if (imgsrc_type_ok(t) &&
+					    (m == NULL || html_media_matches(img, m))) {
 						set = imgsrc_attr(c, "data-srcset");
 						if (set == NULL)
 							set = imgsrc_attr(c, "srcset");
@@ -1529,7 +1620,7 @@ struct svgbuf {
 	char *d;
 	size_t len, cap;
 	bool fail;
-	char colour[8];
+	char colour[10];
 	int uses;
 	html_content *c;
 	const css_computed_style *root_style;
@@ -1823,9 +1914,14 @@ static void svg_attrs(struct svgbuf *b, dom_node *n, const char **skip)
 	dom_namednodemap_unref(m);
 }
 
-static void svg_hex(char out[8], css_color col)
+static void svg_hex(char out[10], css_color col)
 {
-	snprintf(out, 8, "#%06x", (unsigned) (col & 0xffffff));
+	/* (with its alpha when it has one) */
+	if ((col >> 24) == 0xff)
+		snprintf(out, 10, "#%06x", (unsigned) (col & 0xffffff));
+	else
+		snprintf(out, 10, "#%06x%02x", (unsigned) (col & 0xffffff),
+				(unsigned) (col >> 24));
 }
 
 static bool svg_has_attr(dom_node *n, const char *name)
@@ -1851,7 +1947,7 @@ static int svg_paint(struct svgbuf *b, dom_node *n,
 		css_color col = 0, pcol = 0;
 		uint8_t t, pt = 0;
 		bool differs;
-		char v[8];
+		char v[10];
 		const char *val;
 
 		t = k == 0 ? css_computed_fill(st, &col) :
@@ -2032,7 +2128,7 @@ static void svg_serialise(struct svgbuf *b, dom_node *n, int depth,
 		int nskip = 0;
 		css_select_results *res = NULL;
 		const css_computed_style *st = own;
-		char saved[8];
+		char saved[10];
 
 		if (st == NULL && b->c != NULL && pst != NULL) {
 			/* <use> copies select a node again: drop its old
@@ -2135,8 +2231,7 @@ box_svg(dom_node *n,
 
 	memset(&b, 0, sizeof b);
 	css_computed_color(box->style, &col);
-	snprintf(b.colour, sizeof b.colour, "#%06x",
-			(unsigned) (col & 0xffffff));
+	svg_hex(b.colour, col);
 
 	/* intrinsic size: the CSS size in px (CSS beats the presentation
 	 * attributes), then the width/height attributes, then the viewBox,
@@ -2963,6 +3058,14 @@ convert_special_elements(dom_node *node,
 
 	case DOM_HTML_ELEMENT_TYPE_IMG:
 		res = box_image(node, content, box, convert_children);
+		break;
+
+	case DOM_HTML_ELEMENT_TYPE_AUDIO:
+		res = box_audio(node, content, box, convert_children);
+		break;
+
+	case DOM_HTML_ELEMENT_TYPE_VIDEO:
+		res = box_video(node, content, box, convert_children);
 		break;
 
 	case DOM_HTML_ELEMENT_TYPE_INPUT:

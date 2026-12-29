@@ -34,6 +34,12 @@ bool convert_special_elements(dom_node *node, html_content *content, struct box 
 
 #ifdef __webos__
 char *html_image_source(dom_node *img);
+
+/**
+ * Does a media query match for the page a node is in, as @media would have it?
+ * (ns_web.c)
+ */
+bool html_media_matches(dom_node *node, const char *query);
 #endif
 
 #endif

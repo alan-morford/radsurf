@@ -2421,6 +2421,25 @@ int js_touch(jsthread *thread, struct dom_node *node, int phase, int x, int y, i
 }
 
 /* exported interface documented in js.h */
+bool js_call_with_node(jsthread *thread, const char *fn, struct dom_node *node)
+{
+	bool r = false;
+
+	if (thread == NULL || thread->pending_destroy)
+		return false;
+	dukky_enter_thread(thread);
+	duk_get_global_string(CTX, fn);
+	if (duk_is_function(CTX, -1) && dukky_push_node(CTX, node)) {
+		dukky_reset_start_time(CTX);
+		r = dukky_pcall(CTX, 1, true) == 0 &&
+			duk_is_boolean(CTX, -1) && duk_get_boolean(CTX, -1);
+	}
+	duk_pop(CTX);
+	dukky_leave_thread(thread);
+	return r;
+}
+
+/* exported interface documented in js.h */
 void js_element_scrolled(jsthread *thread, struct dom_node *node)
 {
 	if (thread == NULL || thread->pending_destroy)
@@ -2474,9 +2493,10 @@ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc,
 
 #ifdef NETSURF_JS_QUICKJS
 	if (strcmp(type, "DOMContentLoaded") == 0 ||
-	    strcmp(type, "scroll") == 0) {
+	    strcmp(type, "scroll") == 0 || strcmp(type, "resize") == 0) {
 		dukky_enter_thread(thread);
 		duk_get_global_string(CTX, type[0] == 's' ? "__nsFireScroll" :
+				type[0] == 'r' ? "__nsFireResize" :
 				"__nsFireReady");
 		if (duk_is_function(CTX, -1)) {
 			dukky_reset_start_time(CTX);

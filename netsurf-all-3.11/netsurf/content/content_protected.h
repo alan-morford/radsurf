@@ -268,6 +268,12 @@ struct content {
 	 */
 	struct content_user *user_list;
 	/**
+	 * Broadcasts to the users in progress: one removed meanwhile stays in
+	 * the list, without a callback, until they are over.
+	 */
+	unsigned int telling;
+	bool users_gone;
+	/**
 	 * Full text for status bar.
 	 */
 	char status_message[120];

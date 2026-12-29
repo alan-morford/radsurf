@@ -50,6 +50,7 @@ struct gui_window {
 	struct fbtk_widget_s *home; /**< home button (webOS) */
 	struct fbtk_widget_s *right[3]; /**< share, new card, bookmarks (webOS) */
 
+	char *url_kept; /**< the page an address typed but not used is kept over */
 	int throbber_index;
 	float progress; /**< animated load progress (webOS) */
 	bool progress_capped; /**< the bar is complete, or was not wanted */

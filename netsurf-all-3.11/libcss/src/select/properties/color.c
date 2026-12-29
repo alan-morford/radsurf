@@ -63,6 +63,10 @@ css_error css__initial_color(css_select_state *state)
 	if (error != CSS_OK)
 		return error;
 
+	/* text on a dark canvas starts white */
+	if (get_color_scheme(state->computed) == CSS_COLOR_SCHEME_DARK)
+		hint.data.color = 0xffffffff;
+
 	return css__set_color_from_hint(&hint, state->computed);
 }
 

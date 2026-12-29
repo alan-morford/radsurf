@@ -340,6 +340,9 @@ css_error css__stylesheet_style_destroy(css_style *style);
 css_error css__stylesheet_merge_style(css_style *target, css_style *style);
 
 /** Helper function to avoid distinct buildOPV call */
+/* FLAG_START_SIDE while a logical property is parsed (see language.c) */
+extern uint8_t css__side_flag;
+
 static inline css_error css__stylesheet_style_appendOPV(css_style *style,
 		opcode_t opcode, uint8_t flags, uint16_t value)
 {
@@ -347,7 +350,7 @@ static inline css_error css__stylesheet_style_appendOPV(css_style *style,
 		style->sheet->uses_revert = true;
 	}
 	return css__stylesheet_style_append(style,
-			buildOPV(opcode, flags, value));
+			buildOPV(opcode, flags | css__side_flag, value));
 }
 
 /** Helper function to set inherit generic value */

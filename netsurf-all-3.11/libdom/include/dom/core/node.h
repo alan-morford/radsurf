@@ -628,4 +628,11 @@ void dom_set_class_change_fn(dom_class_change_fn fn);
 /** A selector looks at style attributes: their changes count as others do */
 void dom_style_attr_is_selected(void);
 
+/**
+ * Give a node and all under it to another document; it is taken out of its
+ * tree first.  The caller holds a reference to it.
+ */
+dom_exception dom_node_adopt_to(struct dom_node *node,
+		struct dom_document *doc);
+
 #endif

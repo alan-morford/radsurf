@@ -94,6 +94,12 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#endif
 #ifdef WITH_NSPSL
 #include <nspsl.h>
 #endif
@@ -153,6 +159,19 @@ struct cookie_internal_data {
 
 /** the cookie being set comes from a script */
 static bool urldb_cookie_from_script;
+
+/* Several processes can use one cookie file at a time (on webOS each window
+ * is a process).  They share a journal: every change to a cookie is a line
+ * at its end, in the format of the cookie file, and each process reads what
+ * is new there before it uses cookies.  See urldb_share_cookies(). */
+struct path_data;
+static int cookie_journal = -1;		/**< its descriptor, or -1 */
+static off_t cookie_journal_at;		/**< read up to here */
+static bool cookie_journal_reading;	/**< applying lines of it */
+static bool urldb_save_session;		/**< write session cookies too */
+static void cookie_journal_add(const struct cookie_internal_data *c,
+		const struct path_data *p, bool removed);
+static void cookie_journal_sync(void);
 
 
 /**
@@ -302,6 +321,10 @@ static struct search_node *search_trees[NUM_SEARCH_TREES] = {
 #define MIN_COOKIE_FILE_VERSION 100
 /** Current cookie database file version */
 #define COOKIE_FILE_VERSION 102
+/** longest line of the cookie journal */
+#define COOKIE_LINE_MAX (16 * 1024)
+/** growth of the cookie journal after which it is written anew */
+#define COOKIE_JOURNAL_LONG (512 * 1024)
 /** loaded cookie file version */
 static int loaded_cookie_file_version;
 
@@ -2357,6 +2380,7 @@ urldb_insert_cookie(struct cookie_internal_data *c,
 	if (d) {
 		if (c->expires != -1 && c->expires < now) {
 			/* remove cookie */
+			cookie_journal_add(d, p, true);
 			if (d->next)
 				d->next->prev = d->prev;
 			else
@@ -2372,6 +2396,16 @@ urldb_insert_cookie(struct cookie_internal_data *c,
 			urldb_free_cookie(c);
 		} else {
 			/* replace d with c */
+			if (strcmp(d->value, c->value) != 0 ||
+			    d->secure != c->secure ||
+			    d->http_only != c->http_only ||
+			    (d->expires == -1) != (c->expires == -1) ||
+			    c->expires < d->expires ||
+			    c->expires - d->expires > 24 * 60 * 60)
+				cookie_journal_add(c, p, false);
+			else
+				/* (as the others have it) */
+				c->expires = d->expires;
 			c->prev = d->prev;
 			c->next = d->next;
 			if (c->next)
@@ -2389,6 +2423,7 @@ urldb_insert_cookie(struct cookie_internal_data *c,
 			cookie_manager_add((struct cookie_data *)c);
 		}
 	} else {
+		cookie_journal_add(c, p, false);
 		c->prev = p->cookies_end;
 		c->next = NULL;
 		if (p->cookies_end)
@@ -2592,6 +2627,7 @@ urldb_delete_cookie_paths(const char *domain,
 			if (strcmp(c->domain, domain) == 0 &&
 			    strcmp(c->path, path) == 0 &&
 			    strcmp(c->name, name) == 0) {
+				cookie_journal_add(c, p, true);
 				if (c->prev) {
 					c->prev->next = c->next;
 				} else {
@@ -2652,6 +2688,35 @@ urldb_delete_cookie_hosts(const char *domain,
 
 
 /**
+ * Write one cookie as a line of the cookie file
+ */
+static void urldb_save_cookie_line(FILE *fp,
+		const struct cookie_internal_data *c,
+		const struct path_data *p, time_t expires)
+{
+	if (strpbrk(c->name, "\t\n") != NULL ||
+	    strpbrk(c->value, "\t\n") != NULL ||
+	    strpbrk(c->path, "\t\n") != NULL)
+		return;	/* cannot be told from the next field */
+
+	fprintf(fp,
+		"%d\t%s\t%d\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t"
+		"%s\t%s\t%d\t%s\t%s\t%s\n",
+		c->version, c->domain,
+		/* (2: known to be for the host alone) */
+		c->domain[0] == '.' ? 1 : 2, c->path,
+		c->path_from_set, c->secure,
+		c->http_only,
+		(int)expires, (int)c->last_used,
+		c->no_destroy, c->name, c->value,
+		c->value_was_quoted,
+		p->scheme ? lwc_string_data(p->scheme) : "unused",
+		p->url ? nsurl_access(p->url) : "unused",
+		c->comment && strpbrk(c->comment, "\t\n") == NULL ?
+				c->comment : "");
+}
+
+/**
  * Save a path subtree's cookies
  *
  * \param fp File pointer to write to
@@ -2669,27 +2734,13 @@ static void urldb_save_cookie_paths(FILE *fp, struct path_data *parent)
 			struct cookie_internal_data *c;
 
 			for (c = p->cookies; c != NULL; c = c->next) {
-				if (c->expires == -1 || c->expires < now) {
+				if (c->expires == -1 ? !urldb_save_session :
+						c->expires < now) {
 					/* Skip expired & session cookies */
 					continue;
 				}
 
-				fprintf(fp,
-					"%d\t%s\t%d\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t"
-					"%s\t%s\t%d\t%s\t%s\t%s\n",
-					c->version, c->domain,
-					/* (2: known to be for the host alone) */
-					c->domain[0] == '.' ? 1 : 2, c->path,
-					c->path_from_set, c->secure,
-					c->http_only,
-					(int)c->expires, (int)c->last_used,
-					c->no_destroy, c->name, c->value,
-					c->value_was_quoted,
-					p->scheme ? lwc_string_data(p->scheme) :
-					"unused",
-					p->url ? nsurl_access(p->url) :
-					"unused",
-					c->comment ? c->comment : "");
+				urldb_save_cookie_line(fp, c, p, c->expires);
 			}
 		}
 
@@ -3761,6 +3812,7 @@ urldb_iterate_entries(bool (*callback)(nsurl *url, const struct url_data *data))
 /* exported interface documented in content/urldb.h */
 void urldb_iterate_cookies(bool (*callback)(const struct cookie_data *data))
 {
+	cookie_journal_sync();
 	int i;
 
 	assert(callback);
@@ -3782,6 +3834,8 @@ bool urldb_set_cookie(const char *header, nsurl *url, nsurl *referer)
 	bool match;
 
 	assert(url && header);
+
+	cookie_journal_sync();
 
 	/* Get defragmented URL, as 'urlt' */
 	if (nsurl_defragment(url, &urlt) != NSERROR_OK)
@@ -4088,6 +4142,8 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 
 	assert(url != NULL);
 
+	cookie_journal_sync();
+
 	/* The URL must exist in the db in order to find relevant cookies, since
 	 * we search up the tree from the URL node, and cookies from further
 	 * up also apply. */
@@ -4356,11 +4412,143 @@ bool urldb_set_cookie_from_script(const char *header, nsurl *url)
 void urldb_delete_cookie(const char *domain, const char *path,
 			 const char *name)
 {
+	cookie_journal_sync();
 	urldb_delete_cookie_hosts(domain, path, name, &db_root);
 }
 
 
-/* exported interface documented in content/urldb.h */
+/**
+ * Read one cookie from a line of the cookie file
+ *
+ * \param s        the line, without its newline (altered)
+ * \param session  what is for the session only stays; else it goes
+ * \return false when there is no memory
+ */
+static bool urldb_load_cookie_line(char *s, bool session)
+{
+	char *p = s, *end = s + strlen(s),
+		*domain, *path, *name, *value, *scheme, *url,
+		*comment;
+	int version, domain_specified, path_specified,
+		secure, http_only, no_destroy, value_quoted;
+	time_t expires, last_used;
+	struct cookie_internal_data *c;
+
+	/* (one tab between fields: a value can be empty) */
+#define FIND_T {				\
+		for (; *p && *p != '\t'; p++)	\
+			; /* do nothing */	\
+		if (p >= end) {			\
+			NSLOG(netsurf, INFO, "Overran input");	\
+			return true;		\
+		}				\
+		*p++ = '\0';			\
+	}
+
+	/* One cookie/line */
+
+	/* Parse input */
+	FIND_T; version = atoi(s);
+	domain = p; FIND_T;
+	domain_specified = atoi(p); FIND_T;
+	path = p; FIND_T;
+	path_specified = atoi(p); FIND_T;
+	secure = atoi(p); FIND_T;
+	if (loaded_cookie_file_version > 101) {
+		/* Introduced in version 1.02 */
+		http_only = atoi(p); FIND_T;
+	} else {
+		http_only = 0;
+	}
+	expires = (time_t)atoi(p); FIND_T;
+	last_used = (time_t)atoi(p); FIND_T;
+	no_destroy = atoi(p); FIND_T;
+	name = p; FIND_T;
+	value = p; FIND_T;
+	if (loaded_cookie_file_version > 100) {
+		/* Introduced in version 1.01 */
+		value_quoted = atoi(p); FIND_T;
+	} else {
+		value_quoted = 0;
+	}
+	scheme = p; FIND_T;
+	url = p; FIND_T;
+
+	/* Comment may have no content, so don't
+	 * use macros as they'll break */
+	for (; *p && *p == '\t'; p++)
+		; /* do nothing */
+	comment = p;
+
+	assert(p <= end);
+
+	/* Now create cookie */
+	c = malloc(sizeof(struct cookie_internal_data));
+	if (!c)
+		return false;
+
+	c->name = strdup(name);
+	c->value = strdup(value);
+	c->value_was_quoted = value_quoted;
+	c->comment = strdup(comment);
+	c->domain_from_set = domain_specified == 1;
+	c->legacy = domain[0] != '.' && domain_specified != 2;
+	c->domain = strdup(domain);
+	c->path_from_set = path_specified;
+	c->path = strdup(path);
+	c->expires = expires == -1 && !session ? 1 : expires;
+	c->last_used = last_used;
+	c->secure = secure;
+	c->http_only = http_only;
+	c->version = version;
+	c->no_destroy = no_destroy;
+
+	if (!(c->name && c->value && c->comment &&
+	      c->domain && c->path)) {
+		urldb_free_cookie(c);
+		return false;
+	}
+
+	if (c->domain[0] != '.') {
+		lwc_string *scheme_lwc = NULL;
+		nsurl *url_nsurl = NULL;
+
+		/* (a damaged line is left out) */
+		if (scheme[0] == 'u' ||
+		    nsurl_create(url, &url_nsurl) != NSERROR_OK) {
+			urldb_free_cookie(c);
+			return true;
+		}
+		scheme_lwc = nsurl_get_component(url_nsurl,
+						 NSURL_SCHEME);
+		if (scheme_lwc == NULL) {
+			nsurl_unref(url_nsurl);
+			urldb_free_cookie(c);
+			return true;
+		}
+
+		/* And insert it into database */
+		if (!urldb_insert_cookie(c, scheme_lwc, url_nsurl)) {
+			/* Cookie freed for us */
+			nsurl_unref(url_nsurl);
+			lwc_string_unref(scheme_lwc);
+			return false;
+		}
+		nsurl_unref(url_nsurl);
+		lwc_string_unref(scheme_lwc);
+
+	} else {
+		if (!urldb_insert_cookie(c, NULL, NULL)) {
+			/* Cookie freed for us */
+			return false;
+		}
+	}
+
+#undef FIND_T
+	return true;
+}
+
+/* exported interface documented in netsurf/cookie_db.h */
 void urldb_load_cookies(const char *filename)
 {
 	FILE *fp;
@@ -4372,46 +4560,19 @@ void urldb_load_cookies(const char *filename)
 	if (!fp)
 		return;
 
-#define FIND_T {				\
-		for (; *p && *p != '\t'; p++)	\
-			; /* do nothing */	\
-		if (p >= end) {			\
-			NSLOG(netsurf, INFO, "Overran input");	\
-			continue;		\
-		}				\
-		*p++ = '\0';			\
-	}
-
-#define SKIP_T {				\
-		for (; *p && *p == '\t'; p++)	\
-			; /* do nothing */	\
-		if (p >= end) {			\
-			NSLOG(netsurf, INFO, "Overran input");	\
-			continue;		\
-		}				\
-	}
-
 	while (fgets(s, sizeof s, fp)) {
-		char *p = s, *end = 0,
-			*domain, *path, *name, *value, *scheme, *url,
-			*comment;
-		int version, domain_specified, path_specified,
-			secure, http_only, no_destroy, value_quoted;
-		time_t expires, last_used;
-		struct cookie_internal_data *c;
-
 		if(s[0] == 0 || s[0] == '#')
 			/* Skip blank lines or comments */
 			continue;
 
 		s[strlen(s) - 1] = '\0'; /* lose terminating newline */
-		end = s + strlen(s);
 
 		/* Look for file version first
 		 * (all input is ignored until this is read)
 		 */
 		if (strncasecmp(s, "Version:", 8) == 0) {
-			FIND_T; SKIP_T; loaded_cookie_file_version = atoi(p);
+			loaded_cookie_file_version =
+					atoi(s + 8 + strspn(s + 8, " \t"));
 
 			if (loaded_cookie_file_version <
 			    MIN_COOKIE_FILE_VERSION) {
@@ -4426,105 +4587,130 @@ void urldb_load_cookies(const char *filename)
 			continue;
 		}
 
-		/* One cookie/line */
-
-		/* Parse input */
-		FIND_T; version = atoi(s);
-		SKIP_T; domain = p; FIND_T;
-		SKIP_T; domain_specified = atoi(p); FIND_T;
-		SKIP_T; path = p; FIND_T;
-		SKIP_T; path_specified = atoi(p); FIND_T;
-		SKIP_T; secure = atoi(p); FIND_T;
-		if (loaded_cookie_file_version > 101) {
-			/* Introduced in version 1.02 */
-			SKIP_T; http_only = atoi(p); FIND_T;
-		} else {
-			http_only = 0;
-		}
-		SKIP_T; expires = (time_t)atoi(p); FIND_T;
-		SKIP_T; last_used = (time_t)atoi(p); FIND_T;
-		SKIP_T; no_destroy = atoi(p); FIND_T;
-		SKIP_T; name = p; FIND_T;
-		SKIP_T; value = p; FIND_T;
-		if (loaded_cookie_file_version > 100) {
-			/* Introduced in version 1.01 */
-			SKIP_T;	value_quoted = atoi(p); FIND_T;
-		} else {
-			value_quoted = 0;
-		}
-		SKIP_T; scheme = p; FIND_T;
-		SKIP_T; url = p; FIND_T;
-
-		/* Comment may have no content, so don't
-		 * use macros as they'll break */
-		for (; *p && *p == '\t'; p++)
-			; /* do nothing */
-		comment = p;
-
-		assert(p <= end);
-
-		/* Now create cookie */
-		c = malloc(sizeof(struct cookie_internal_data));
-		if (!c)
+		if (!urldb_load_cookie_line(s, true))
 			break;
-
-		c->name = strdup(name);
-		c->value = strdup(value);
-		c->value_was_quoted = value_quoted;
-		c->comment = strdup(comment);
-		c->domain_from_set = domain_specified == 1;
-		c->legacy = domain[0] != '.' && domain_specified != 2;
-		c->domain = strdup(domain);
-		c->path_from_set = path_specified;
-		c->path = strdup(path);
-		c->expires = expires;
-		c->last_used = last_used;
-		c->secure = secure;
-		c->http_only = http_only;
-		c->version = version;
-		c->no_destroy = no_destroy;
-
-		if (!(c->name && c->value && c->comment &&
-		      c->domain && c->path)) {
-			urldb_free_cookie(c);
-			break;
-		}
-
-		if (c->domain[0] != '.') {
-			lwc_string *scheme_lwc = NULL;
-			nsurl *url_nsurl = NULL;
-
-			assert(scheme[0] != 'u');
-
-			if (nsurl_create(url, &url_nsurl) != NSERROR_OK) {
-				urldb_free_cookie(c);
-				break;
-			}
-			scheme_lwc = nsurl_get_component(url_nsurl,
-							 NSURL_SCHEME);
-
-			/* And insert it into database */
-			if (!urldb_insert_cookie(c, scheme_lwc, url_nsurl)) {
-				/* Cookie freed for us */
-				nsurl_unref(url_nsurl);
-				lwc_string_unref(scheme_lwc);
-				break;
-			}
-			nsurl_unref(url_nsurl);
-			lwc_string_unref(scheme_lwc);
-
-		} else {
-			if (!urldb_insert_cookie(c, NULL, NULL)) {
-				/* Cookie freed for us */
-				break;
-			}
-		}
 	}
 
-#undef SKIP_T
-#undef FIND_T
-
 	fclose(fp);
+}
+
+/* a change to a cookie: tell the other windows (see cookie_journal) */
+static void cookie_journal_add(const struct cookie_internal_data *c,
+		const struct path_data *p, bool removed)
+{
+	char *line = NULL;
+	size_t len = 0;
+	FILE *fp;
+
+	if (cookie_journal < 0 || cookie_journal_reading)
+		return;
+	fp = open_memstream(&line, &len);
+	if (fp == NULL)
+		return;
+	urldb_save_cookie_line(fp, c, p, removed ? 1 : c->expires);
+	fclose(fp);
+	/* one write at the end of the file, so that lines stay whole */
+	if (line != NULL && len > 0 && len < COOKIE_LINE_MAX &&
+	    write(cookie_journal, line, len) != (ssize_t)len)
+		NSLOG(netsurf, INFO, "cookie journal: not written");
+	free(line);
+}
+
+/* apply what is new in the journal, own changes too: its order counts */
+static void cookie_journal_read(bool session)
+{
+	static char buf[COOKIE_LINE_MAX + 1];
+	int file_version = loaded_cookie_file_version;
+	bool from_script = urldb_cookie_from_script;
+	ssize_t n;
+
+	cookie_journal_reading = true;
+	urldb_cookie_from_script = false;
+	loaded_cookie_file_version = COOKIE_FILE_VERSION;
+	while ((n = pread(cookie_journal, buf, COOKIE_LINE_MAX,
+			cookie_journal_at)) > 0) {
+		char *s = buf, *nl;
+
+		buf[n] = '\0';
+		while ((nl = memchr(s, '\n', buf + n - s)) != NULL) {
+			*nl = '\0';
+			urldb_load_cookie_line(s, session);
+			s = nl + 1;
+		}
+		if (s == buf)
+			break;	/* no whole line */
+		cookie_journal_at += s - buf;
+	}
+	loaded_cookie_file_version = file_version;
+	urldb_cookie_from_script = from_script;
+	cookie_journal_reading = false;
+}
+
+/** size at which to write the journal anew */
+static off_t cookie_journal_next = COOKIE_JOURNAL_LONG;
+
+static void cookie_journal_sync(void)
+{
+	struct stat st;
+
+	if (cookie_journal < 0 || cookie_journal_reading ||
+	    fstat(cookie_journal, &st) != 0 ||
+	    st.st_size == cookie_journal_at)
+		return;
+	if (st.st_size < cookie_journal_at)
+		cookie_journal_at = 0;	/* begun anew */
+	cookie_journal_read(true);
+
+	/* long: write it anew with just what there is now, if no other
+	 * process is at some place in it */
+	if (cookie_journal_at > cookie_journal_next) {
+		if (flock(cookie_journal, LOCK_EX | LOCK_NB) == 0) {
+			char *all = NULL;
+			size_t len = 0;
+			FILE *fp = open_memstream(&all, &len);
+
+			if (fp != NULL) {
+				urldb_save_session = true;
+				urldb_save_cookie_hosts(fp, &db_root);
+				urldb_save_session = false;
+				if (fclose(fp) == 0 && all != NULL &&
+				    ftruncate(cookie_journal, 0) == 0) {
+					cookie_journal_at = 0;
+					if (write(cookie_journal, all, len) ==
+							(ssize_t)len)
+						cookie_journal_at = len;
+				}
+				free(all);
+			}
+		}
+		flock(cookie_journal, LOCK_SH | LOCK_NB);
+		cookie_journal_next = cookie_journal_at + COOKIE_JOURNAL_LONG;
+	}
+}
+
+/* exported interface documented in netsurf/cookie_db.h */
+void urldb_share_cookies(const char *journal, const char *filename)
+{
+	int fd = open(journal, O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+
+	if (fd < 0)
+		return;
+	cookie_journal = fd;
+	cookie_journal_at = 0;
+	/* each process that shares it holds a lock on it */
+	if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+		/* the only one: what is here was not saved, as after a
+		 * crash; and what was for that session has ended */
+		cookie_journal_read(false);
+		if (cookie_journal_at > 0) {
+			urldb_save_cookies(filename);
+			if (ftruncate(fd, 0) == 0)
+				cookie_journal_at = 0;
+		}
+	} else {
+		cookie_journal_read(true);
+	}
+	flock(fd, LOCK_SH | LOCK_NB);
 }
 
 
@@ -4532,12 +4718,20 @@ void urldb_load_cookies(const char *filename)
 void urldb_save_cookies(const char *filename)
 {
 	FILE *fp;
+	char part[640];
+	bool ok;
 	int cookie_file_version = max(loaded_cookie_file_version,
 				      COOKIE_FILE_VERSION);
 
 	assert(filename);
 
-	fp = fopen(filename, "w");
+	cookie_journal_sync();
+
+	/* a new file that takes the place of the old one when it is whole */
+	if (snprintf(part, sizeof part, "%s.%d", filename, (int)getpid()) >=
+			(int)sizeof part)
+		return;
+	fp = fopen(part, "w");
 	if (!fp)
 		return;
 
@@ -4557,7 +4751,9 @@ void urldb_save_cookies(const char *filename)
 
 	urldb_save_cookie_hosts(fp, &db_root);
 
-	fclose(fp);
+	ok = !ferror(fp);
+	if (fclose(fp) != 0 || !ok || rename(part, filename) != 0)
+		unlink(part);
 }
 
 

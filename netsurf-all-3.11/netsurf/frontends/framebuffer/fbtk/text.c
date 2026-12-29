@@ -99,7 +99,9 @@ fb_text_font_style(fbtk_widget_t *widget, int *font_height, int *padding,
 	font_style->flags = FONTF_WEBOS_UI;
 #endif
 	font_style->background = widget->bg;
-	font_style->foreground = widget->fg;
+	/* widget colours are 0xAABBGGRR; in a font style the top byte is how
+	 * transparent the text is */
+	font_style->foreground = widget->fg & 0xFFFFFF;
 }
 
 /** Text redraw callback.
@@ -208,7 +210,7 @@ fb_redraw_text(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 					       widget->u.text.text, ss);
 			fs.background = WEBOS_SELECT_COLOUR;
 #ifdef __webos__
-			fs.foreground = 0xFF000000;
+			fs.foreground = 0x000000;
 #endif
 			if (se > ss)
 				ctx.plot->text(&ctx, &fs, x + xs, y,
@@ -678,6 +680,16 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 			break;
 		}
 
+#ifdef __webos__
+		/* the on-screen keyboard gives capitals and signs ready
+		 * made, without saying that Shift is held */
+		value = webos_key_char(value);
+		if (value < 32 || value > 126)
+			break;
+#else
+		value = fbtk_keycode_to_ucs4(value, modifier);
+#endif
+
 		/* allow for new character and null */
 		temp = realloc(widget->u.text.text, widget->u.text.len + 2);
 		if (temp == NULL) {
@@ -688,8 +700,7 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		memmove(widget->u.text.text + widget->u.text.idx + 1,
 				widget->u.text.text + widget->u.text.idx,
 				widget->u.text.len - widget->u.text.idx);
-		widget->u.text.text[widget->u.text.idx] =
-				fbtk_keycode_to_ucs4(value, modifier);
+		widget->u.text.text[widget->u.text.idx] = value;
 		widget->u.text.idx++;
 		widget->u.text.len++;
 		widget->u.text.text[widget->u.text.len] = '\0';

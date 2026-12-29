@@ -129,3 +129,8 @@ NS_LEN_FUNCS(itrans_y, 0, CSS_UNIT_PX)
 NS_LEN_FUNCS(irotate, 0, CSS_UNIT_PX)
 NS_LEN_FUNCS(iscale_x, INTTOFIX(1), CSS_UNIT_PX)
 NS_LEN_FUNCS(iscale_y, INTTOFIX(1), CSS_UNIT_PX)
+/* outline-offset */
+NS_LEN_FUNCS(outline_offset, 0, CSS_UNIT_PX)
+/* object-position */
+NS_LEN_FUNCS(objpos_x, INTTOFIX(50), CSS_UNIT_PCT)
+NS_LEN_FUNCS(objpos_y, INTTOFIX(50), CSS_UNIT_PCT)

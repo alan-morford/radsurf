@@ -39,4 +39,7 @@ css_error css_unit_compute_absolute_font_size(
 		css_fixed font_size_default,
 		css_hint *size);
 
+/** The length as long the other way, for calc() as well */
+css_fixed css__opposite_length(css_fixed length, css_unit unit);
+
 #endif

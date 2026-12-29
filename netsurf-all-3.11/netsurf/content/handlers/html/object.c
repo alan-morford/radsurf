@@ -367,7 +367,9 @@ html_object_callback(hlcache_handle *object,
 
 				w = content_get_width(box->background);
 				if (hunit == CSS_UNIT_PCT) {
-					l = (width - w) * hpos / INTTOFIX(100);
+					l = css_calc_px(box->style,
+							&c->unit_len_ctx,
+							hpos, width - w);
 				} else {
 					l = FIXTOINT(css_unit_len2device_px(
 							box->style,
@@ -377,7 +379,9 @@ html_object_callback(hlcache_handle *object,
 
 				h = content_get_height(box->background);
 				if (vunit == CSS_UNIT_PCT) {
-					t = (height - h) * vpos / INTTOFIX(100);
+					t = css_calc_px(box->style,
+							&c->unit_len_ctx,
+							vpos, height - h);
 				} else {
 					t = FIXTOINT(css_unit_len2device_px(
 							box->style,

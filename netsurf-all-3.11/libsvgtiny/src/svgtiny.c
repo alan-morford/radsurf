@@ -565,6 +565,10 @@ static void svgtiny_grad_string_ref(struct svgtiny_parse_state_gradient *grad)
 	if (grad->gradient_y2 != NULL) {
 		dom_string_ref(grad->gradient_y2);
 	}
+	if (grad->gradient_fx != NULL)
+		dom_string_ref(grad->gradient_fx);
+	if (grad->gradient_fy != NULL)
+		dom_string_ref(grad->gradient_fy);
 }
 
 /**
@@ -589,6 +593,11 @@ static void svgtiny_grad_string_cleanup(
 		dom_string_unref(grad->gradient_y2);
 		grad->gradient_y2 = NULL;
 	}
+	if (grad->gradient_fx != NULL)
+		dom_string_unref(grad->gradient_fx);
+	if (grad->gradient_fy != NULL)
+		dom_string_unref(grad->gradient_fy);
+	grad->gradient_fx = grad->gradient_fy = NULL;
 }
 
 /**
@@ -663,6 +672,8 @@ svgtiny_code svgtiny_parse(struct svgtiny_diagram *diagram,
 		for (k = 0; k != diagram->shape_count; k++) {
 			free(diagram->shape[k].path);
 			free(diagram->shape[k].text);
+			free(diagram->shape[k].fill_gradient);
+			free(diagram->shape[k].stroke_gradient);
 		}
 		free(diagram->shape);
 		diagram->shape = NULL;
@@ -773,6 +784,7 @@ svgtiny_code svgtiny_parse(struct svgtiny_diagram *diagram,
 	state.stroke_width = 1;
 	state.evenodd = false;
 	state.opacity = state.fill_opacity = state.stroke_opacity = 1;
+	state.fill_colour_a = state.stroke_colour_a = 1;
 
 	/* parse tree */
 	code = svgtiny_parse_svg(svg, state);
@@ -2102,6 +2114,19 @@ float svgtiny_parse_length(dom_string *s, int viewport_size,
 	return ret;
 }
 
+/** the length of a colour in a style attribute: a function may have spaces */
+static size_t svgtiny_colour_len(const char *s)
+{
+	size_t n = strcspn(s, "(; ");
+
+	if (s[n] == '(') {
+		n += strcspn(s + n, ");");
+		if (s[n] == ')')
+			n++;
+	}
+	return n;
+}
+
 /** An opacity: a number or percentage; anything else leaves it as it is */
 static void svgtiny_parse_opacity(const char *s, float *o, bool within)
 {
@@ -2217,7 +2242,7 @@ void svgtiny_parse_paint_attributes(dom_element *node,
 			s += 5;
 			while (*s == ' ')
 				s++;
-			value = strndup(s, strcspn(s, "; "));
+			value = strndup(s, svgtiny_colour_len(s));
 			_svgtiny_parse_color(value, &state->fill, &state->fill_grad, state);
 			free(value);
 		}
@@ -2225,7 +2250,7 @@ void svgtiny_parse_paint_attributes(dom_element *node,
 			s += 7;
 			while (*s == ' ')
 				s++;
-			value = strndup(s, strcspn(s, "; "));
+			value = strndup(s, svgtiny_colour_len(s));
 			_svgtiny_parse_color(value, &state->stroke, &state->stroke_grad, state);
 			free(value);
 		}
@@ -2244,6 +2269,44 @@ void svgtiny_parse_paint_attributes(dom_element *node,
 }
 
 
+/** rgb(1, 2, 3), rgba(1, 2, 3, .5), rgb(1 2 3 / 50%): false if it is not */
+static bool svgtiny_rgb_function(const char *s, svgtiny_colour *c, float *alpha)
+{
+	float v[4] = { 0, 0, 0, 1 };
+	int n;
+
+	s += 3;
+	if (*s == 'a' || *s == 'A')
+		s++;
+	if (*s++ != '(')
+		return false;
+	for (n = 0; n < 4; n++) {
+		char *end;
+		while (*s == ' ' || *s == ',' || *s == '/')
+			s++;
+		if (*s == ')')
+			break;
+		v[n] = strtof(s, &end);
+		if (end == s)
+			return false;
+		s = end;
+		if (*s == '%') {
+			v[n] *= n == 3 ? .01f : 2.55f;
+			s++;
+		}
+		if (v[n] < 0)
+			v[n] = 0;
+		if (v[n] > (n == 3 ? 1 : 255))
+			v[n] = n == 3 ? 1 : 255;
+	}
+	if (n < 3)
+		return false;
+	*c = svgtiny_RGB((int) lroundf(v[0]), (int) lroundf(v[1]),
+			(int) lroundf(v[2]));
+	*alpha = v[3];
+	return true;
+}
+
 /**
  * Parse a colour.
  */
@@ -2256,8 +2319,26 @@ static void _svgtiny_parse_color(const char *s, svgtiny_colour *c,
 	float rf, gf, bf;
 	size_t len = strlen(s);
 	char *id = 0, *rparen;
+	float alpha = 1;
 
-	if (len == 4 && s[0] == '#') {
+	if ((len == 5 || len == 9) && s[0] == '#') {
+		/* with an alpha */
+		unsigned int a;
+		if (len == 5 && sscanf(s + 1, "%1x%1x%1x%1x",
+				&r, &g, &b, &a) == 4) {
+			*c = svgtiny_RGB(r | r << 4, g | g << 4, b | b << 4);
+			alpha = a / 15.f;
+		} else if (len == 9 && sscanf(s + 1, "%2x%2x%2x%2x",
+				&r, &g, &b, &a) == 4) {
+			*c = svgtiny_RGB(r, g, b);
+			alpha = a / 255.f;
+		}
+
+	} else if (strncasecmp(s, "rgb", 3) == 0 &&
+			svgtiny_rgb_function(s, c, &alpha)) {
+		/* done */
+
+	} else if (len == 4 && s[0] == '#') {
 		if (sscanf(s + 1, "%1x%1x%1x", &r, &g, &b) == 3)
 			*c = svgtiny_RGB(r | r << 4, g | g << 4, b | b << 4);
 
@@ -2276,7 +2357,8 @@ static void _svgtiny_parse_color(const char *s, svgtiny_colour *c,
 			*c = svgtiny_RGB(r, g, b);
 		}
 
-	} else if (len == 4 && strcmp(s, "none") == 0) {
+	} else if ((len == 4 && strcmp(s, "none") == 0) ||
+			(len == 11 && strcasecmp(s, "transparent") == 0)) {
 		*c = svgtiny_TRANSPARENT;
 
 	} else if (len == 12 && strcasecmp(s, "currentColor") == 0) {
@@ -2310,6 +2392,10 @@ static void _svgtiny_parse_color(const char *s, svgtiny_colour *c,
 		if (named_color)
 			*c = named_color->color;
 	}
+	if (c == &state->fill)
+		state->fill_colour_a = alpha;
+	else if (c == &state->stroke)
+		state->stroke_colour_a = alpha;
 }
 
 void svgtiny_parse_color(dom_string *s, svgtiny_colour *c,
@@ -2466,17 +2552,29 @@ svgtiny_code svgtiny_add_path(float *p, unsigned int n,
 		struct svgtiny_parse_state *state)
 {
 	struct svgtiny_shape *shape;
+	struct svgtiny_gradient *fill = NULL, *stroke = NULL;
+	svgtiny_colour fill_flat = state->fill, stroke_flat = state->stroke;
 
 	if (state->fill == svgtiny_LINEAR_GRADIENT)
-		return svgtiny_add_path_linear_gradient(p, n, state);
+		fill = svgtiny_make_gradient(p, n, &state->fill_grad, state,
+				&fill_flat);
+	if (state->stroke == svgtiny_LINEAR_GRADIENT)
+		stroke = svgtiny_make_gradient(p, n, &state->stroke_grad,
+				state, &stroke_flat);
 
 	svgtiny_transform_path(p, n, state);
 
 	shape = svgtiny_add_shape(state);
 	if (!shape) {
 		free(p);
+		free(fill);
+		free(stroke);
 		return svgtiny_OUT_OF_MEMORY;
 	}
+	shape->fill = fill_flat;
+	shape->stroke = stroke_flat;
+	shape->fill_gradient = fill;
+	shape->stroke_gradient = stroke;
 	shape->path = p;
 	shape->path_length = n;
 	state->diagram->shape_count++;
@@ -2502,6 +2600,7 @@ struct svgtiny_shape *svgtiny_add_shape(struct svgtiny_parse_state *state)
 	shape->path = 0;
 	shape->path_length = 0;
 	shape->text = 0;
+	shape->fill_gradient = shape->stroke_gradient = NULL;
 	shape->fill = state->fill;
 	shape->stroke = state->stroke;
 	shape->stroke_width = lroundf((float) state->stroke_width *
@@ -2511,9 +2610,9 @@ struct svgtiny_shape *svgtiny_add_shape(struct svgtiny_parse_state *state)
 	shape->evenodd = state->evenodd;
 	/* (what overlaps inside a group with opacity shows through) */
 	shape->fill_alpha = lroundf(255 * state->opacity *
-			state->fill_opacity);
+			state->fill_opacity * state->fill_colour_a);
 	shape->stroke_alpha = lroundf(255 * state->opacity *
-			state->stroke_opacity);
+			state->stroke_opacity * state->stroke_colour_a);
 
 	return shape;
 }
@@ -2572,6 +2671,8 @@ void svgtiny_free(struct svgtiny_diagram *svg)
 	for (i = 0; i != svg->shape_count; i++) {
 		free(svg->shape[i].path);
 		free(svg->shape[i].text);
+		free(svg->shape[i].fill_gradient);
+		free(svg->shape[i].stroke_gradient);
 	}
 
 	free(svg->shape);

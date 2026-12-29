@@ -291,6 +291,10 @@ const stringmap_entry stringmap[LAST_KNOWN] = {
 	SMAP("animation-fill-mode"),
 	SMAP("-webkit-animation-fill-mode"),
 	SMAP("scrollbar-width"),
+	SMAP("text-shadow"),
+	SMAP("color-scheme"),
+	SMAP("outline-offset"),
+	SMAP("object-position"),
 
 	SMAP("inherit"),
 	SMAP("unset"),

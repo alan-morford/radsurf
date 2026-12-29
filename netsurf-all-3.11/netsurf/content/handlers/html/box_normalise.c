@@ -39,6 +39,15 @@
 #include "html/box_manipulate.h"
 #include "html/box_normalise.h"
 
+/** is a table cell box made for a caption? */
+static inline bool lh__box_is_caption(const struct box *b)
+{
+	return b->type == BOX_TABLE_CELL && b->style != NULL &&
+			css_computed_display_static(b->style) ==
+			CSS_DISPLAY_TABLE_CAPTION;
+}
+
+
 /* Define to enable box normalise debug */
 #undef BOX_NORMALISE_DEBUG
 
@@ -714,6 +723,20 @@ box_normalise_table(struct box *table, const struct box *root, html_content * c)
 	col_info.spans[1].auto_row = false;
 	col_info.num_rows = 0;
 
+	/* caption-side: bottom */
+	child = table->children;
+	if (child != NULL && child->next != NULL &&
+	    lh__box_is_caption(child) &&
+	    css_computed_caption_side(child->style) ==
+			CSS_CAPTION_SIDE_BOTTOM) {
+		table->children = child->next;
+		child->next->prev = NULL;
+		child->prev = table->last;
+		child->next = NULL;
+		table->last->next = child;
+		table->last = child;
+	}
+
 	for (child = table->children; child != NULL; child = next_child) {
 		next_child = child->next;
 		switch (child->type) {
@@ -813,6 +836,17 @@ box_normalise_table(struct box *table, const struct box *root, html_content * c)
 
 	table->columns = col_info.num_columns;
 	table->rows = col_info.num_rows;
+
+	/* a caption is as wide as the table */
+	for (row_group = table->children; row_group != NULL;
+			row_group = row_group->next) {
+		struct box *row = row_group->children;
+		for (; row != NULL; row = row->next)
+			if (row->children != NULL &&
+			    row->children->next == NULL &&
+			    lh__box_is_caption(row->children))
+				row->children->columns = table->columns;
+	}
 
 	if (table->children == NULL) {
 		struct box *row;

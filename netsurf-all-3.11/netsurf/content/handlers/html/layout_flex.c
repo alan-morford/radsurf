@@ -534,7 +534,9 @@ static inline bool layout_flex__base_and_main_sizes(
 		item->auto_min_h = 0;
 		if ((item->basis == CSS_FLEX_BASIS_SET || auto_height) &&
 		    b->style != NULL && b->height != AUTO &&
-		    css_computed_min_height_is_auto(b->style) &&
+		    (css_computed_min_height_is_auto(b->style) ||
+		     css_computed_min_height_keyword(b->style) !=
+				CSS_SIZE_NO_KEYWORD) &&
 		    css_computed_overflow_y(b->style) ==
 				CSS_OVERFLOW_VISIBLE)
 			item->auto_min_h = b->height;
@@ -551,7 +553,12 @@ static inline bool layout_flex__base_and_main_sizes(
 			item->base_size = layout_aspect_width(b,
 					item->ratio_h);
 		} else {
-			item->base_size = content_max_width - delta_outer_main;
+			item->base_size = (item->basis ==
+					CSS_FLEX_BASIS_CONTENT &&
+					css_computed_flex_basis_keyword(
+						b->style) ==
+					CSS_SIZE_MIN_CONTENT ? b->min_width :
+					content_max_width) - delta_outer_main;
 		}
 	}
 
@@ -590,10 +597,17 @@ static inline bool layout_flex__base_and_main_sizes(
  * \param[in] available_width  Available width in pixels
  */
 /** justify-content, with the physical and writing-mode sides as flex ones */
-static uint8_t layout_flex__justify(const struct box *flex)
+static uint8_t layout_flex__justify(const struct box *flex, bool overflow)
 {
 	uint8_t jc = css_computed_justify_content(flex->style);
 	bool reversed = lh__flex_order_reversed(flex);
+
+	if (jc == CSS_JUSTIFY_CONTENT_SAFE_CENTER)
+		jc = overflow ? CSS_JUSTIFY_CONTENT_START :
+				CSS_JUSTIFY_CONTENT_CENTER;
+	else if (jc == CSS_JUSTIFY_CONTENT_SAFE_END)
+		jc = overflow ? CSS_JUSTIFY_CONTENT_START :
+				CSS_JUSTIFY_CONTENT_FLEX_END;
 
 	/* a column has no left and right: start */
 	if (jc == CSS_JUSTIFY_CONTENT_RIGHT || jc == CSS_JUSTIFY_CONTENT_LEFT)
@@ -621,7 +635,7 @@ void layout_flex_static_position(const struct box *flex,
 {
 	int main_pos, cross_pos;
 
-	switch (layout_flex__justify(flex)) {
+	switch (layout_flex__justify(flex, false)) {
 	case CSS_JUSTIFY_CONTENT_CENTER:
 	case CSS_JUSTIFY_CONTENT_SPACE_AROUND:
 	case CSS_JUSTIFY_CONTENT_SPACE_EVENLY:
@@ -1295,7 +1309,8 @@ static bool layout_flex__place_line_items_main(
 		} else if (n > 0) {
 			int lead = 0;
 
-			switch (layout_flex__justify(ctx->flex)) {
+			switch (layout_flex__justify(ctx->flex,
+					free_main < 0)) {
 			case CSS_JUSTIFY_CONTENT_FLEX_END:
 				lead = free_main;
 				break;
@@ -1419,7 +1434,7 @@ static bool layout_flex__place_line_items_main(
 
 	/* items aligned by their first baselines (CSS Flexbox 8.3) */
 	if (ctx->horizontal) {
-		int above = 0, below = 0;
+		int above = 0, below = INT_MIN;
 
 		for (size_t i = line->first; i < item_count; i++) {
 			struct flex_item_data *item = &ctx->item.data[i];
@@ -1437,7 +1452,7 @@ static bool layout_flex__place_line_items_main(
 			below = max(below, h - bl);
 		}
 		line->ascent = above;
-		if (line->cross_size < above + below)
+		if (below != INT_MIN && line->cross_size < above + below)
 			line->cross_size = above + below;
 	}
 
@@ -1499,6 +1514,13 @@ static bool layout_flex__pct_height_child(const struct box *b)
 		if (c->style != NULL &&
 		    css_computed_height(c->style, &v, &u) == CSS_HEIGHT_SET &&
 		    u == CSS_UNIT_PCT)
+			return true;
+		/* (0%, as "flex: 1" says, comes to the same) */
+		if (c->style != NULL && b->type == BOX_FLEX &&
+		    !lh__flex_main_is_horizontal(b) &&
+		    css_computed_flex_basis(c->style, &v, &u) ==
+				CSS_FLEX_BASIS_SET &&
+		    u == CSS_UNIT_PCT && v != 0)
 			return true;
 	}
 	return false;
@@ -1589,7 +1611,10 @@ static void layout_flex__place_line_items_cross(struct flex_ctx *ctx,
 			continue;
 		}
 
-		switch (lh__box_align_self(ctx->flex, b)) {
+		switch (cross_free_space < 0 &&
+				lh__box_align_is_safe(ctx->flex, b) ?
+				CSS_ALIGN_SELF_FLEX_START :
+				lh__box_align_self(ctx->flex, b)) {
 		default:
 			/* Fall through. */
 		case CSS_ALIGN_SELF_STRETCH:
@@ -1625,6 +1650,12 @@ static void layout_flex__place_line_items_cross(struct flex_ctx *ctx,
 				if (!layout_flex_item(ctx, item, b->width)) {
 					return;
 				}
+			} else if (cross_free_space == 0 && ctx->horizontal &&
+					!lh__box_is_absolute(b) &&
+					lh__box_size_cross_is_auto(true, b)) {
+				/* definite all the same, for the offsets of
+				 * relatively positioned boxes in it */
+				b->flags |= DEFINITE_H;
 			}
 			/* Fall through. */
 		case CSS_ALIGN_SELF_BASELINE:
@@ -1684,6 +1715,12 @@ static void layout_flex__place_lines(struct flex_ctx *ctx)
 	} else if (n > 0) {
 		switch (css_computed_align_content(ctx->flex->style)) {
 		case CSS_ALIGN_CONTENT_FLEX_START:
+			break;
+		case CSS_ALIGN_CONTENT_SAFE_END:
+			lead = max(free_cross, 0);
+			break;
+		case CSS_ALIGN_CONTENT_SAFE_CENTER:
+			lead = max(free_cross, 0) / 2;
 			break;
 		case CSS_ALIGN_CONTENT_FLEX_END:
 			lead = free_cross;

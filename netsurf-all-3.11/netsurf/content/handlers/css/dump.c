@@ -1929,6 +1929,50 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		fprintf(stream, " ");
 	}
 
+	/* text-shadow */
+	{
+		lwc_string *t = NULL;
+		const char *p;
+		char *e;
+		css_fixed fs = 0;
+		css_unit fu = CSS_UNIT_PX;
+		int k, layers = 0;
+		css_computed_ns_tshadow(style, &t);
+		css_computed_font_size(style, &fs, &fu);
+		fprintf(stream, "text-shadow:");
+		for (p = t != NULL ? lwc_string_data(t) : NULL;
+				p != NULL && *p != '\0'; layers++) {
+			float v[3];
+			css_color sc = 0;
+			for (k = 0; k < 3; k++) {
+				v[k] = strtof(p, &e);
+				if (*e == 'm') {
+					v[k] *= FIXTOFLT(fs);
+					e++;
+				}
+				p = *e == ' ' ? e + 1 : e;
+			}
+			if (*p == 'c')
+				css_computed_color(style, &sc);
+			else
+				sc = strtoul(p, NULL, 16);
+			if ((sc >> 24) == 0xff)
+				fprintf(stream, "%s rgb(%u, %u, %u)",
+					layers ? "," : "", (sc >> 16) & 0xff,
+					(sc >> 8) & 0xff, sc & 0xff);
+			else
+				fprintf(stream, "%s rgba(%u, %u, %u, %.3g)",
+					layers ? "," : "", (sc >> 16) & 0xff,
+					(sc >> 8) & 0xff, sc & 0xff,
+					(sc >> 24) / 255.0);
+			fprintf(stream, " %gpx %gpx %gpx", v[0], v[1], v[2]);
+			p = strchr(p, ' ');
+			if (p != NULL)
+				p++;
+		}
+		fprintf(stream, layers ? " " : " none ");
+	}
+
 	/* box-shadow (the outer ones), clip-path */
 	{
 		lwc_string *t = NULL;
@@ -1939,9 +1983,16 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		if (t != NULL) {
 			const char *p = lwc_string_data(t);
 			fprintf(stream, "box-shadow:");
-			while (p != NULL && sscanf(p, "%f %f %f %f %x",
-					&sv[0], &sv[1], &sv[2], &sv[3],
-					&sc) == 5) {
+			while (p != NULL) {
+				bool inset = false;
+				if (sscanf(p, "%f %f %f %f i%x", &sv[0],
+						&sv[1], &sv[2], &sv[3],
+						&sc) == 5)
+					inset = true;
+				else if (sscanf(p, "%f %f %f %f %x", &sv[0],
+						&sv[1], &sv[2], &sv[3],
+						&sc) != 5)
+					break;
 				if ((sc >> 24) == 0xff)
 					fprintf(stream, " rgb(%u, %u, %u)",
 						(sc >> 16) & 0xff,
@@ -1954,6 +2005,8 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 						(sc >> 24) / 255.0);
 				fprintf(stream, " %gpx %gpx %gpx %gpx",
 						sv[0], sv[1], sv[2], sv[3]);
+				if (inset)
+					fprintf(stream, " inset");
 				for (i = 0; p != NULL && i < 5; i++) {
 					p = strchr(p, ' ');
 					if (p != NULL)

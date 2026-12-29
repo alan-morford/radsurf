@@ -49,6 +49,15 @@ css_select_ctx *html_shadow_select_ctx(struct html_content *c,
 		dom_document_fragment *root);
 
 /**
+ * A rebuild of the boxes is about to select the styles in a shadow tree, or
+ * to keep them.
+ *
+ * \return whether its stylesheets are those of the last time
+ */
+bool html_shadow_styled(struct html_content *c,
+		struct dom_document_fragment *root);
+
+/**
  * A stylesheet made by a script, for html_shadow_adopt().
  *
  * It is parsed when first needed, and once for equal texts.
@@ -76,6 +85,10 @@ void html_shadow_templates(struct html_content *c);
 
 /** Turn one <template shadowrootmode> into its parent's shadow root */
 bool html_shadow_from_template(struct html_content *c, dom_node *tpl);
+
+/** is a stylesheet in one of the shadow trees' selection contexts? */
+bool html_shadow_uses(struct html_content *c,
+		const struct css_stylesheet *sheet);
 
 /** Selection contexts may hold stylesheets that are to go: drop them */
 void html_shadow_flush(struct html_content *c);

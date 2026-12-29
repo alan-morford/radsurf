@@ -32,6 +32,15 @@
 		(FIXTOINT(FDIV(((a) * (b)), F_100))))
 
 /**
+ * A length to whole pixels, towards zero: FIXTOINT takes -4.004 (that is
+ * -0.2em at 20px) to -5, but 4.004 to 4.
+ */
+static inline int lh__toint(css_fixed v)
+{
+	return v < 0 ? -FIXTOINT(-v) : FIXTOINT(v);
+}
+
+/**
  * A percentage of base, which may be an expression such as 100% - 2em, for
  * a box with the given style; not below 0 when it is a size.
  */
@@ -306,6 +315,14 @@ static inline bool lh__have_border(
 	return border_style_funcs[side](style) != CSS_BORDER_STYLE_NONE;
 }
 
+/** is a table cell box made for a caption? */
+static inline bool lh__box_is_caption(const struct box *b)
+{
+	return b->type == BOX_TABLE_CELL && b->style != NULL &&
+			css_computed_display_static(b->style) ==
+			CSS_DISPLAY_TABLE_CAPTION;
+}
+
 static inline bool lh__box_is_absolute(const struct box *b)
 {
 	return css_computed_position(b->style) == CSS_POSITION_ABSOLUTE ||
@@ -453,8 +470,25 @@ static inline enum css_align_self_e lh__box_align_self(
 	if (align_self == CSS_ALIGN_SELF_AUTO) {
 		align_self = css_computed_align_items(flex->style);
 	}
+	if (align_self == CSS_ALIGN_SELF_SAFE_CENTER)
+		return CSS_ALIGN_SELF_CENTER;
+	if (align_self == CSS_ALIGN_SELF_SAFE_END)
+		return CSS_ALIGN_SELF_FLEX_END;
 
 	return align_self;
+}
+
+/** Is an item at the start instead if there is no room ("safe center")? */
+static inline bool lh__box_align_is_safe(
+		const struct box *flex,
+		const struct box *item)
+{
+	uint8_t align = css_computed_align_self(item->style);
+
+	if (align == CSS_ALIGN_SELF_AUTO)
+		align = css_computed_align_items(flex->style);
+	return align == CSS_ALIGN_SELF_SAFE_CENTER ||
+			align == CSS_ALIGN_SELF_SAFE_END;
 }
 
 /** Add a percentage, or an expression with one, to fixed + frac * base. */
@@ -665,12 +699,58 @@ static inline int layout_aspect_width(const struct box *box, int height)
 	return w < 0 ? 0 : w;
 }
 
+static inline int lh__pct_height_base(const css_unit_ctx *unit_len_ctx,
+		const struct box *box, int viewport_height);
+
+/**
+ * A box's height within its min-height and max-height.  While its contents
+ * are laid out it still has the height it was given; percentages are of
+ * the height that it will have.
+ */
+static inline int lh__height_limited(const css_unit_ctx *unit_len_ctx,
+		const struct box *box)
+{
+	int h = box->height, not_content = 0, lim, base, i;
+
+	if (box->style == NULL || h == AUTO || box->type == BOX_TABLE_CELL)
+		return h;
+	if (css_computed_box_sizing(box->style) == CSS_BOX_SIZING_BORDER_BOX)
+		not_content = box->padding[TOP] + box->padding[BOTTOM] +
+				box->border[TOP].width +
+				box->border[BOTTOM].width;
+	for (i = 0; i < 2; i++) {
+		css_fixed v = 0;
+		css_unit u = CSS_UNIT_PX;
+
+		if (i == 0 ? css_computed_max_height(box->style, &v, &u) !=
+				CSS_MAX_HEIGHT_SET :
+		    ns_computed_min_height(box->style, &v, &u) !=
+				CSS_MIN_HEIGHT_SET)
+			continue;
+		if (u == CSS_UNIT_PCT) {
+			base = lh__pct_height_base(unit_len_ctx, box, -1);
+			if (base == AUTO)
+				continue;
+			lim = lh__pct(unit_len_ctx, box->style, v, base, true);
+		} else {
+			lim = FIXTOINT(css_unit_len2device_px(box->style,
+					unit_len_ctx, v, u));
+		}
+		lim -= not_content;
+		if (lim < 0)
+			lim = 0;
+		if (i == 0 ? h > lim : h < lim)
+			h = lim;
+	}
+	return h;
+}
+
 /**
  * The height that a box's percentage heights are of, or AUTO when its
  * containing block has none of its own (CSS 2.1 10.5).
  */
-static inline int lh__pct_height_base(const struct box *box,
-		int viewport_height)
+static inline int lh__pct_height_base(const css_unit_ctx *unit_len_ctx,
+		const struct box *box, int viewport_height)
 {
 	const struct box *cb = NULL;
 
@@ -699,7 +779,7 @@ static inline int lh__pct_height_base(const struct box *box,
 				CSS_HEIGHT_SET ||
 		     css_computed_aspect_ratio(cb->style, &v) ==
 				CSS_ASPECT_RATIO_SET)))
-			return cb->height;
+			return lh__height_limited(unit_len_ctx, cb);
 	}
 	/* the root element or its child (HTML or BODY) */
 	if ((!box->parent || !box->parent->parent) && viewport_height >= 0)
@@ -795,8 +875,8 @@ static inline void layout_find_dimensions(
 					FIXTOINT(unit_len_ctx->viewport_height),
 					true);
 			} else if (unit == CSS_UNIT_PCT) {
-				int base = lh__pct_height_base(box,
-						viewport_height);
+				int base = lh__pct_height_base(unit_len_ctx,
+						box, viewport_height);
 				/* percentage height not permissible: treat
 				 * height as auto */
 				*height = base == AUTO ? AUTO :
@@ -910,7 +990,8 @@ static inline void layout_find_dimensions(
 
 		if (type == CSS_MAX_HEIGHT_SET) {
 			if (unit == CSS_UNIT_PCT) {
-				int base = lh__pct_height_base(box, -1);
+				int base = lh__pct_height_base(unit_len_ctx,
+						box, -1);
 				*max_height = base == AUTO ? -1 :
 					lh__pct(unit_len_ctx, style, value,
 						base, true);
@@ -939,7 +1020,8 @@ static inline void layout_find_dimensions(
 
 		if (type == CSS_MIN_HEIGHT_SET) {
 			if (unit == CSS_UNIT_PCT) {
-				int base = lh__pct_height_base(box, -1);
+				int base = lh__pct_height_base(unit_len_ctx,
+						box, -1);
 				*min_height = base == AUTO ? 0 :
 					lh__pct(unit_len_ctx, style, value,
 						base, true);
@@ -972,7 +1054,7 @@ static inline void layout_find_dimensions(
 					margin[i] = lh__pct(unit_len_ctx, style, value,
 							available_width, false);
 				} else {
-					margin[i] = FIXTOINT(css_unit_len2device_px(
+					margin[i] = lh__toint(css_unit_len2device_px(
 							style, unit_len_ctx,
 							value, unit));
 				}

@@ -14,6 +14,7 @@
  * color-mix(), whose value is not known at parse time.
  */
 
+#include <libcss/computed.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -361,7 +362,12 @@ static bool channels(const parserutils_vector *v, int32_t *ctx,
 
 	k->a = 1;
 	for (i = 0; i < 3; i++) {
-		if (!component(next(v, ctx), pct[i], i == hue, &k->c[i]))
+		t = next(v, ctx);
+		/* hsl() with commas: only percentages after the hue */
+		if (i > 0 && commas && hue == 0 && t != NULL &&
+				t->type == CSS_TOKEN_NUMBER)
+			return false;
+		if (!component(t, pct[i], i == hue, &k->c[i]))
 			return false;
 		t = look(v, ctx);
 		if (t == NULL)
@@ -571,6 +577,10 @@ css_error css__parse_colour_function(css_language *c,
 		depth--;
 		if (!ok)
 			return CSS_INVALID;
+		if (css_get_prefer_dark()) {
+			*value = v2;
+			*result = r2;
+		}
 		*ctx = p;
 		return CSS_OK;
 	} else if (is_name(f, "color")) {

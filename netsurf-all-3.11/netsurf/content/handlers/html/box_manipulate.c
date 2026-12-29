@@ -127,6 +127,7 @@ box_create(css_select_results *styles,
 	box->x = box->y = 0;
 	box->width = UNKNOWN_WIDTH;
 	box->measured_layout = 0;
+	box->laid_run = 0;
 	box->height = 0;
 	box->descendant_x0 = box->descendant_y0 = 0;
 	box->descendant_x1 = box->descendant_y1 = 0;

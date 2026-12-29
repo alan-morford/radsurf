@@ -570,6 +570,9 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
 		nscss_has_for = ctx->record ? ctx->html : NULL;
 		nscss_selecting = n;
 
+		css_select_parent_rtl(ctx->parent_style != NULL &&
+			css_computed_direction(ctx->parent_style) ==
+				CSS_DIRECTION_RTL);
 		/* Select style for node */
 		error = css_select_style(ctx->ctx, n, unit_len_ctx, media,
 				inline_style, &selection_handler, ctx, &styles);
@@ -2530,6 +2533,14 @@ css_error node_has_state(void *pw, void *node, lwc_string *state, bool *match)
 	size_t l = lwc_string_length(state), i;
 
 	*match = false;
+	/* (default.css: what is on a page that asked for a dark canvas) */
+	if (l == 7 && memcmp(n, "ns-dark", 7) == 0) {
+		const nscss_select_ctx *sc = pw;
+		*match = sc->parent_style != NULL &&
+				css_computed_color_scheme(sc->parent_style) ==
+				CSS_COLOR_SCHEME_DARK;
+		return CSS_OK;
+	}
 	if (l == 8 && strncasecmp(n, "any-link", 8) == 0)
 		return node_is_link(pw, node, match);
 	if (l == 9 && strncasecmp(n, "read-only", 9) == 0) {
@@ -2686,21 +2697,23 @@ static void nscss_clear_node(dom_node *n)
 	}
 }
 
-/** n, whose style alone was forgotten, has one again: if it makes another
- * container of it, the styles inside that asked for one are outdated */
-static void nscss_container_now(dom_node *n, void *nd)
+/** forget the styles of the elements in n that asked about a container,
+ * except of itself */
+static void nscss_container_outdated(dom_node *n, const dom_node *itself)
 {
-	uint32_t *b = dom_node_style_bits(n), was = *b;
-	dom_node *e, *x;
+	dom_node *e = dom_node_ref(n), *x;
 
-	*b &= NSCSS_WAS_KNOWN - 1;
-	if ((was & NSCSS_WAS_KNOWN) == 0 ||
-	    (was >> NSCSS_WAS_SHIFT) == css_node_data_container(nd))
-		return;
-	e = dom_node_ref(n);
 	while (e != NULL) {
-		if (e != n && (*dom_node_style_bits(e) & DOM_STYLE_DEP_CQ))
+		dom_node *s = (dom_node *) dom_node_shadow_root(e);
+
+		if (e != itself && (*dom_node_style_bits(e) & DOM_STYLE_DEP_CQ))
 			nscss_clear_node(e);
+		for (s = s != NULL ? nscss_next_element(s, true) : NULL;
+		     s != NULL; s = x) {
+			nscss_container_outdated(s, itself);
+			x = nscss_next_element(s, false);
+			dom_node_unref(s);
+		}
 		x = nscss_next_element(e, true);
 		while (x == NULL && e != n) {
 			dom_node *up = NULL;
@@ -2716,6 +2729,23 @@ static void nscss_container_now(dom_node *n, void *nd)
 		dom_node_unref(e);
 		e = x;
 	}
+}
+
+/** n, whose style alone was forgotten, has one again: if it makes another
+ * container of it, the styles inside that asked for one are outdated */
+static void nscss_container_now(dom_node *n, void *nd)
+{
+	uint32_t *b = dom_node_style_bits(n), was = *b;
+	dom_node *top = n;
+
+	*b &= NSCSS_WAS_KNOWN - 1;
+	if ((was & NSCSS_WAS_KNOWN) == 0 ||
+	    (was >> NSCSS_WAS_SHIFT) == css_node_data_container(nd))
+		return;
+	/* (what is slotted into its shadow tree is inside it as well) */
+	while (dom_node_containing_shadow(top) != NULL)
+		top = dom_node_shadow_host(dom_node_containing_shadow(top));
+	nscss_container_outdated(top, n);
 }
 
 /* exported function documented in css/select.h */
@@ -2948,11 +2978,12 @@ static dom_node *nscss_next_element(dom_node *n, bool child)
  * \param up      nscss_reach_of() the innermost element around it that there
  *                is another answer about, or 0
  * \param up_end  the same for answers about what comes after it
+ * \param depth   how many nodes parent is inside of, less one
  */
 static void nscss_restyle_children(dom_node *parent, bool cq, uint8_t up,
 		uint8_t up_end,
 		const struct nscss_names_list *names,
-		unsigned int depth)
+		int depth)
 {
 	bool prior = false;	/* a sibling so far differs, or went */
 	bool before = false;	/* ... or came: other counts from here on */
@@ -3050,6 +3081,7 @@ static void nscss_restyle_children(dom_node *parent, bool cq, uint8_t up,
 static bool nscss_has_recheck(nscss_select_ctx *ctx)
 {
 	html_content *html = ctx->html;
+	css_select_ctx *own = ctx->ctx;
 	struct nscss_has *t = html->webos_has;
 	unsigned int i;
 
@@ -3069,6 +3101,7 @@ static bool nscss_has_recheck(nscss_select_ctx *ctx)
 		if ((b & (DOM_STYLE_SUB | DOM_STYLE_CHILDREN |
 			  DOM_STYLE_DEP_HAS_NEXT)) == 0)
 			continue;
+		ctx->ctx = own;
 		nscss_scope_begin(ctx, n);
 		if (css_select_has_again(ctx->ctx, n, t->a[i].list,
 				&html->unit_len_ctx, &html->media,
@@ -3080,6 +3113,7 @@ static bool nscss_has_recheck(nscss_select_ctx *ctx)
 			nscss_why(n, "has", match);
 		}
 	}
+	ctx->ctx = own;
 	return true;
 }
 
@@ -3139,6 +3173,99 @@ static void nscss_restyle_sheets(nscss_select_ctx *ctx, dom_node *root,
 	}
 }
 
+/** forget the styles of what is in the slots of host's shadow tree */
+static void nscss_clear_slotted(dom_node *host)
+{
+	dom_node *n = nscss_next_element(host, true), *x;
+
+	while (n != NULL) {
+		dom_node *outer = dom_node_shadow_host(
+				dom_node_containing_shadow(n));
+
+		nscss_clear_node(n);
+		/* (in another slot it can be inside other containers) */
+		nscss_container_outdated(n, NULL);
+		/* a slot passes on what is in it */
+		if (outer != NULL && dom_slot_next_assigned(n, NULL) != NULL)
+			nscss_clear_slotted(outer);
+		x = nscss_next_element(n, false);
+		dom_node_unref(n);
+		n = x;
+	}
+}
+
+/** a shadow tree, after the tree its host is in */
+static void nscss_restyle_shadow(struct html_content *html, dom_node *host,
+		dom_document_fragment *root, bool cq, bool part)
+{
+	bool same = html_shadow_styled(html, root);
+	uint32_t b = *dom_node_style_bits(root);
+	dom_node *n, *x;
+	void *nd = NULL;
+
+	if (part) {
+		/* its rules can ask anything of the host, which has lost its
+		 * style if any of that changed */
+		get_libcss_node_data(NULL, host, &nd);
+		if (nd == NULL || !same) {
+			nscss_webos_clear_node_data((dom_node *) root);
+			nscss_clear_node(host);
+			nscss_clear_slotted(host);
+		} else if (cq || (b & DOM_STYLE_DIRTY)) {
+			nscss_restyle_children((dom_node *) root, cq, 0, 0,
+					NULL, -1);
+			if (b & DOM_STYLE_DIRTY & ~DOM_STYLE_SUB_INLINE)
+				nscss_clear_slotted(host);
+		}
+	}
+	for (n = nscss_next_element((dom_node *) root, true); n != NULL;
+	     n = x) {
+		nscss_webos_restyle_shadows(html, n, cq, part);
+		x = nscss_next_element(n, false);
+		dom_node_unref(n);
+	}
+}
+
+/* exported function documented in css/select.h */
+void nscss_webos_restyle_shadows(struct html_content *html,
+		struct dom_node *root, bool cq, bool part)
+{
+	bool in_shadow;
+	dom_node *n, *x;
+
+	if (!dom_shadow_used())
+		return;
+	in_shadow = dom_node_containing_shadow(root) != NULL;
+	n = dom_node_ref(root);
+	while (n != NULL) {
+		dom_document_fragment *s = dom_node_shadow_root(n);
+		bool is_part = false;
+
+		/* parts have rules in the tree around theirs, which can ask
+		 * about anything there */
+		if (part && in_shadow && dom_element_has_attribute(n,
+				corestring_dom_part, &is_part) == DOM_NO_ERR &&
+		    is_part)
+			nscss_clear_node(n);
+		if (s != NULL)
+			nscss_restyle_shadow(html, n, s, cq, part);
+		x = nscss_next_element(n, true);
+		while (x == NULL && n != root) {
+			dom_node *up = NULL;
+			x = nscss_next_element(n, false);
+			if (x != NULL)
+				break;
+			dom_node_get_parent_node(n, &up);
+			dom_node_unref(n);
+			n = up;
+			if (n == NULL)
+				return;
+		}
+		dom_node_unref(n);
+		n = x;
+	}
+}
+
 /* exported function documented in css/select.h */
 void nscss_webos_restyle_changed(struct html_content *html,
 		struct dom_node *root, bool cq,
@@ -3158,6 +3285,7 @@ void nscss_webos_restyle_changed(struct html_content *html,
 		nscss_why(root, "too many :has", 0);
 		nscss_webos_has_forget(html);
 		nscss_webos_clear_node_data(root);
+		nscss_webos_restyle_shadows(html, root, cq, false);
 		return;
 	}
 	b = *dom_node_style_bits(root);
@@ -3183,6 +3311,7 @@ void nscss_webos_restyle_changed(struct html_content *html,
 		nscss_selecting = NULL;
 		nscss_has_for = NULL;
 	}
+	nscss_webos_restyle_shadows(html, root, cq, true);
 }
 #endif
 

@@ -43,6 +43,7 @@
 
 #include <PDL.h>
 
+#include <libcss/libcss.h>
 #include "utils/utf8.h"
 #include "utils/log.h"
 #include "netsurf/misc.h"
@@ -63,6 +64,7 @@ extern bool (*dukky_user_abort)(void);
 static bool js_bridge;
 static int screen_height = 768;
 static char *launch_url = NULL;
+static bool launch_search;	/* it is words to search for */
 static bool kbd_wanted = false;
 static bool kbd_shown = false;
 static bool kbd_over = false;	/* the system says it is on screen */
@@ -403,6 +405,10 @@ void webos_early_init(int *pargc, char **argv)
 			char *u = json_get_string(a, "target");
 			if (u == NULL)
 				u = json_get_string(a, "url");
+			if (u == NULL) {
+				u = json_get_string(a, "search");
+				launch_search = u != NULL;
+			}
 			if (u != NULL) {
 				free(launch_url);
 				launch_url = u;
@@ -424,6 +430,12 @@ void webos_early_init(int *pargc, char **argv)
 const char *webos_launch_url(void)
 {
 	return launch_url;
+}
+
+/* exported interface documented in webos.h */
+bool webos_launch_search(void)
+{
+	return launch_search;
 }
 
 /* exported interface documented in webos.h */
@@ -1453,13 +1465,14 @@ static void webos_prefs_refresh(void)
 	snprintf(tmp, sizeof(tmp),
 		 "{\"enableJavascript\":%s,"
 		 "\"loadImages\":%s,\"blockAds\":%s,\"doNotTrack\":%s,"
-		 "\"mobileSites\":%s,"
+		 "\"mobileSites\":%s,\"preferDark\":%s,"
 		 "\"fontSize\":%d,\"searchProvider\":%d,\"providers\":[",
 		 nsoption_bool(enable_javascript) ? "true" : "false",
 		 nsoption_bool(foreground_images) ? "true" : "false",
 		 nsoption_bool(block_advertisements) ? "true" : "false",
 		 nsoption_bool(do_not_track) ? "true" : "false",
 		 nsoption_bool(webos_mobile_ua) ? "true" : "false",
+		 nsoption_bool(prefer_dark_mode) ? "true" : "false",
 		 nsoption_int(font_size),
 		 nsoption_int(search_provider));
 	json_raw(&buf, &len, &cap, tmp);
@@ -1580,6 +1593,10 @@ static void webos_set_pref(const char *name, const char *value)
 	} else if (strcmp(name, "mobileSites") == 0) {
 		nsoption_set_bool(webos_mobile_ua, b);
 		webos_gui_site_refresh();
+	} else if (strcmp(name, "preferDark") == 0) {
+		relayout = b != nsoption_bool(prefer_dark_mode);
+		nsoption_set_bool(prefer_dark_mode, b);
+		css_set_prefer_dark(b);
 	} else if (strcmp(name, "fontSize") == 0) {
 		int v = atoi(value);
 		if (v >= 80 && v <= 300) {
@@ -1607,8 +1624,9 @@ static void webos_set_pref(const char *name, const char *value)
 		return;
 	}
 	webos_prefs_save();
+	/* (all of it for the look: style sheets are kept as parsed) */
 	if (relayout)
-		webos_gui_reload();
+		webos_gui_reload(strcmp(name, "preferDark") == 0);
 }
 
 /* exported interface documented in webos.h */
@@ -2526,6 +2544,8 @@ static void webos_run_command(char **a)
 	NSLOG(netsurf, INFO, "js command %s(%s, %s)", a[0], a[1], a[2]);
 	if (strcmp(a[0], "navigate") == 0) {
 		webos_gui_navigate(a[1]);
+	} else if (strcmp(a[0], "search") == 0) {
+		webos_gui_search(a[1]);
 	} else if (strcmp(a[0], "setPref") == 0) {
 		webos_set_pref(a[1], a[2]);
 	} else if (strcmp(a[0], "clear") == 0) {
@@ -2583,6 +2603,12 @@ static void webos_run_command(char **a)
 	} else if (strcmp(a[0], "cardHidden") == 0) {
 		framebuffer_schedule(a[1][0] == '1' ? 3000 : -1,
 				     webos_bg_trim, NULL);
+		if (a[1][0] != '1')
+			webos_video_back(false);
+	} else if (strcmp(a[0], "audioState") == 0) {
+		webos_audio_told(a[1]);
+	} else if (strcmp(a[0], "videoFailed") == 0) {
+		webos_video_back(true);
 	}
 }
 
@@ -2660,6 +2686,7 @@ void webos_user_options(void)
 {
 	/* user preferences, written by the preferences view */
 	nsoption_read(WEBOS_USER_DIR "/Choices", NULL);
+	css_set_prefer_dark(nsoption_bool(prefer_dark_mode));
 	if (access(WEBOS_USER_DIR "/cache.clear", F_OK) == 0) {
 		rm_tree(WEBOS_USER_DIR "/cache");
 		mkdir_p(WEBOS_USER_DIR "/cache");

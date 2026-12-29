@@ -63,6 +63,7 @@ struct html_stylesheet {
 	bool modified;
 	bool unused;
 	bool removed;	/**< element no longer in the document */
+	struct nsurl *url; /**< a <link>'s address, NULL for others */
 };
 
 

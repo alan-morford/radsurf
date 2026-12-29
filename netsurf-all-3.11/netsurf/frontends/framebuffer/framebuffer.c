@@ -341,10 +341,68 @@ static int fbpath_edge_cmp(const void *a, const void *b)
 	return d < 0 ? -1 : d > 0;
 }
 
+/* paint coverage with a gradient */
+static void fbpath_gradient(const struct plot_gradient *g,
+		const nsfb_bbox_t *loc, const uint8_t *cov, int w, int h)
+{
+	const float cc = 1 - g->fx * g->fx - g->fy * g->fy;
+	uint32_t *px = malloc((size_t) w * sizeof(*px));
+	int x, y;
+
+	if (px == NULL)
+		return;
+	for (y = 0; y < h; y++, cov += w) {
+		nsfb_bbox_t row = { loc->x0, loc->y0 + y, loc->x1,
+				loc->y0 + y + 1 };
+		const float py = row.y0 + 0.5f;
+		float u = g->m[0] * (row.x0 + 0.5f) + g->m[2] * py + g->m[4];
+		float v = g->m[1] * (row.x0 + 0.5f) + g->m[3] * py + g->m[5];
+		bool any = false;
+
+		for (x = 0; x < w; x++, u += g->m[0], v += g->m[1]) {
+			float t = u;
+			uint32_t c, a;
+			int i;
+
+			if (cov[x] == 0) {
+				px[x] = 0;
+				continue;
+			}
+			if (g->radial) {
+				/* where the ray from the focus through here
+				 * meets the circle: at 1 / t */
+				const float dx = u - g->fx, dy = v - g->fy;
+				const float dd = dx * dx + dy * dy;
+				const float df = dx * g->fx + dy * g->fy;
+				t = (df + sqrtf(df * df + dd * cc)) / cc;
+			}
+			if (g->spread == 2) {
+				t -= floorf(t);
+			} else if (g->spread == 1) {
+				t = fabsf(t);
+				t -= 2 * floorf(t / 2);
+				if (t > 1)
+					t = 2 - t;
+			}
+			i = !(t > 0) ? 0 : t >= 1 ? PLOT_GRADIENT_STEPS - 1 :
+				(int) (t * (PLOT_GRADIENT_STEPS - 1) + 0.5f);
+			c = g->ramp[i];
+			a = (c >> 24) * cov[x] / 255;
+			px[x] = a << 24 | (c & 0xffffff);
+			if (a != 0)
+				any = true;
+		}
+		if (any)
+			nsfb_plot_bitmap(nsfb, &row, px, w, 1, w, true);
+	}
+	free(px);
+}
+
 /* scan convert the edges and blend them in colour c: edges sorted by top,
  * an active list of those crossing the sub-scanline, crossings kept in
  * order by insertion sort (few per line) */
-static bool fbpath_fill(struct fbpath *pa, colour c, bool evenodd)
+static bool fbpath_fill(struct fbpath *pa, colour c, bool evenodd,
+		const struct plot_gradient *grad)
 {
 	nsfb_bbox_t clip, loc;
 	int x0, y0, x1, y1, w, h, y, k;
@@ -357,7 +415,7 @@ static bool fbpath_fill(struct fbpath *pa, colour c, bool evenodd)
 	if (pa->n == 0)
 		return true;
 	/* the colour's own alpha (top byte is 255 - alpha) scales coverage */
-	calpha = 255 - ((c >> 24) & 0xff);
+	calpha = grad != NULL ? 255 : 255 - ((c >> 24) & 0xff);
 	c &= 0xffffff;
 	if (calpha == 0)
 		return true;
@@ -465,7 +523,10 @@ static bool fbpath_fill(struct fbpath *pa, colour c, bool evenodd)
 	loc.y0 = y0;
 	loc.x1 = x1;
 	loc.y1 = y1;
-	nsfb_plot_glyph8(nsfb, &loc, cov, w, c);
+	if (grad != NULL)
+		fbpath_gradient(grad, &loc, cov, w, h);
+	else
+		nsfb_plot_glyph8(nsfb, &loc, cov, w, c);
 
 	free(cov);
 	free(acc);
@@ -524,8 +585,10 @@ framebuffer_plot_path(const struct redraw_context *ctx,
 	float scale = sqrtf(fabsf(transform[0] * transform[3] -
 				  transform[1] * transform[2]));
 	struct fbpath pa = { 0 };
-	bool fill = pstyle->fill_colour != NS_TRANSPARENT;
-	bool stroke = pstyle->stroke_colour != NS_TRANSPARENT &&
+	bool fill = pstyle->fill_colour != NS_TRANSPARENT ||
+		pstyle->fill_gradient != NULL;
+	bool stroke = (pstyle->stroke_colour != NS_TRANSPARENT ||
+		 pstyle->stroke_gradient != NULL) &&
 		pstyle->stroke_width > 0;
 	nserror res = NSERROR_OK;
 
@@ -634,7 +697,8 @@ done:
 		}
 		if (res == NSERROR_OK && !fbpath_fill(&pa,
 			ctx->mask ? ctx->mask_colour : pstyle->fill_colour,
-			pstyle->fill_evenodd))
+			pstyle->fill_evenodd,
+			ctx->mask ? NULL : pstyle->fill_gradient))
 			res = NSERROR_NOMEM;
 	}
 
@@ -658,7 +722,8 @@ done:
 			a = b;
 		}
 		if (!fbpath_fill(&pa, ctx->mask ? ctx->mask_colour :
-				pstyle->stroke_colour, false))
+				pstyle->stroke_colour, false,
+				ctx->mask ? NULL : pstyle->stroke_gradient))
 			res = NSERROR_NOMEM;
 	}
 
@@ -796,13 +861,28 @@ framebuffer_plot_bitmap(const struct redraw_context *ctx,
 	/* Optimise tiled plots of 1x1 bitmaps by replacing with a flat fill
 	 * of the area.  Can only be done when image is fully opaque. */
 	if ((bmwidth == 1) && (bmheight == 1)) {
-		if ((*(nsfb_colour_t *)bmptr & 0xff000000) != 0) {
-			if (!nsfb_plot_rectangle_fill(nsfb, &clipbox,
-						      *(nsfb_colour_t *)bmptr)) {
-				return NSERROR_INVALID;
-			}
-			return NSERROR_OK;
+		nsfb_colour_t px = *(nsfb_colour_t *)bmptr;
+
+		loc = clipbox;
+		if (!repeat_x) {
+			loc.x0 = max(clipbox.x0, x);
+			loc.x1 = min(clipbox.x1, x + width);
 		}
+		if (!repeat_y) {
+			loc.y0 = max(clipbox.y0, y);
+			loc.y1 = min(clipbox.y1, y + height);
+		}
+		if (loc.x0 >= loc.x1 || loc.y0 >= loc.y1 ||
+		    (bmformat == NSFB_FMT_ABGR8888 && (px >> 24) == 0))
+			return NSERROR_OK;
+		if (bmformat != NSFB_FMT_ABGR8888 || (px >> 24) == 0xff) {
+			if (!nsfb_plot_rectangle_fill(nsfb, &loc,
+					px & 0xffffff))
+				return NSERROR_INVALID;
+		} else {
+			nsfb_plot_bitmap(nsfb, &loc, &px, 1, 1, 1, true);
+		}
+		return NSERROR_OK;
 	}
 
 	/* Optimise tiled plots of bitmaps scaled to 1x1 by replacing with
