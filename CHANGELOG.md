@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.6.0 (Release Candidate 1), not released yet
+
+### New
+- Video: tap play and it opens in the TouchPad's own video player, including many live streams.
+- Sound: music, podcasts and radio play on the page and keep going in the background. Links straight to a radio stream or sound file open a small player.
+- Just Type: search the web with RadSurf from the webOS search. Other apps can also open addresses and searches in RadSurf.
+- Prefer Dark Pages: a setting that shows the dark version of sites that have one.
+
+### Sign-ins and forms
+- eBay and Facebook sign-ins work, and new windows stay signed in.
+- Enter in a form does the same as tapping its button.
+- The field you're typing in is highlighted on sites that do this.
+- Tap and hold in a field selects its text. Paste only shows when there is something to paste.
+- Fixed: Capitals couldn't be typed in the address bar with the on-screen keyboard.
+
+### Websites
+- Pages look closer to how they should: columns, shadows, gradients, picture placement, menus and buttons.
+- Save links work, such as downloading a picture you made on duck.ai, and more attach buttons open the file picker.
+- A page can open only one window per tap, never by itself.
+- Ad blocking also stops a script that tries to bring blocked ads back. last.fm went from 55 seconds to under 5.
+- DuckDuckGo searches go straight to the results.
+- weather.com opens instead of saying "Access Denied".
+
+### Fixes
+- A crash after the screen size changed, a crash on Facebook, and pages that could freeze RadSurf.
+- A white page after going Back from a link that opened in a new window.
+- Addresses no longer show an extra ":443".
+- Back from a search result goes to the search, not to the page before it.
+- Pages that jumped to the top and back while something on them was updating, such as Wikipedia's mobile pages while music plays.
+- Parts of some pages stayed blank although they had loaded.
+
+### Known issues
+- YouTube and other embedded players, and copy-protected video, don't play.
+- Facebook opens after signing in but is very slow. Other heavy sites, such as AP News, NPR and Gmail, are slow too.
+- If a video doesn't appear, close any Video Player card that is still open and tap play again.
+- If RadSurf closes, jumps back to the Home screen, or gives you too many cards errors in webOS, please use Report in the drop down menu.
+
 ## 0.5.1, 2026-12-27
 
 ### Privacy Enhancements

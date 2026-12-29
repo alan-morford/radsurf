@@ -2,7 +2,7 @@
 
 A fast, light web browser for the **HP TouchPad** (webOS 3.0.5 and webOS Community Edition 3.x), built on the [NetSurf](https://www.netsurf-browser.org/) 3.11 engine with a modern JavaScript engine ([QuickJS-ng](https://github.com/quickjs-ng/quickjs)).
 
-**Current version: 0.5.1.** See [CHANGELOG.md](CHANGELOG.md) for what's new. It is usable for everyday browsing and stable in testing, but expect rough edges on some sites. Please report pages that break: use **Report** in the app menu, or open an issue here.
+**Current version: 0.6.0 (Release Candidate 1).** See [CHANGELOG.md](CHANGELOG.md) for what's new. It is usable for everyday browsing and stable in testing, but expect rough edges on some sites. Please report pages that break: use **Report** in the app menu, or open an issue here.
 
 ## Why
 
@@ -58,6 +58,12 @@ Taken on an HP TouchPad.
 - The page moves up when the on-screen keyboard would cover what you type.
 - System screenshots (Power + Home) include the page.
 
+- Paste and Copy buttons in web page text fields: Paste only shows when there is something to paste.
+
+### Video and sound
+- **Video:** tap play and it opens in the TouchPad's own video player, including many live streams (MP4 and HLS).
+- **Sound:** music, podcasts and radio play on the page and keep going in the background. A link straight to a radio stream or sound file opens a small player.
+
 ### Toolbar and menus
 - **Back, forward and Home.**
 - **Address bar:** type an address or search words, a lock on HTTPS pages, and a loading line that always completes. Sites from your history and bookmarks complete as you type and show in a list below ("wi" finds Wikipedia); erase the completed part and Enter takes just what is left. Tap once to select the address, again for arrows and **Cut / Copy / Paste**, again to place the cursor; the keyboard's cursor tool moves the cursor.
@@ -74,6 +80,7 @@ Taken on an HP TouchPad.
   - **Report:** emails the address of a page that does not work well, with a crash log and a short report attached.
   - **Help.**
 - **Home page** (the Home button): a page you choose in Preferences, or the start page with your 15 most visited sites, shown with their icons; bookmarked ones are marked. Tap and hold a tile to bookmark it.
+- **Just Type:** search the web with RadSurf from the webOS search. Other apps can open addresses and searches in RadSurf too.
 - **Update check:** tells you when a newer RadSurf is released and installs it through Preware.
 
 ### Preferences
@@ -83,6 +90,7 @@ Taken on an HP TouchPad.
 - Block advertisements.
 - Ask sites not to track me (Do Not Track).
 - Request mobile sites.
+- Prefer dark pages, on sites that have a dark version.
 - Text size: Small, Medium, Large, Extra Large.
 - Clear history, cookies or cache.
 
@@ -98,7 +106,8 @@ Taken on an HP TouchPad.
 - Custom elements, Shadow DOM with slots, and Web Workers (run on the main thread).
 - localStorage and IndexedDB, kept between visits, plus sessionStorage.
 - WebAssembly, with integer code compiled to native ARM.
-- `window.open` popups, shown over the page that opened them.
+- `window.open` popups, shown over the page that opened them, one for each tap.
+- `<audio>` and `<video>`, and encryption functions in `crypto.subtle` (AES, HMAC and key derivation).
 - Canvas 2D drawing.
 - `Intl` date and number formatting.
 - Compiled scripts are cached on disk, so returning to a site is faster.
@@ -109,7 +118,9 @@ Taken on an HP TouchPad.
 - Cascade layers (`@layer`), `@supports`, nested `@media`, and range media queries (`width >= 50rem`).
 - Modern selectors: `:is()`, `:where()`, `:not()` lists and `:scope`.
 - `display: contents`, logical properties (`margin-inline`, `inset-block`...), `aspect-ratio`, `object-fit`.
-- Rounded corners, linear gradients, `background-size`, CSS masks, and `translate`, `rotate` and `scale` transforms.
+- Multi-column layout.
+- `:focus`, `:focus-visible` and `:focus-within`, and `color-scheme`.
+- Rounded corners, box and text shadows, linear, radial and conic gradients, `background-size`, CSS masks, and `translate`, `rotate` and `scale` transforms.
 - `#rgba` colours.
 - Icon web fonts (WOFF and WOFF2), so site icons show; text uses the TouchPad's own fonts.
 
@@ -118,7 +129,7 @@ Taken on an HP TouchPad.
 - Responsive images (`srcset`, `<picture>`) and lazy loading.
 - Inline and external SVG.
 - WebP, PNG, JPEG and GIF.
-- HTTPS via OpenSSL 1.1.1 with a current certificate bundle, and Brotli and gzip compression.
+- HTTPS via OpenSSL 1.1.1 with a current certificate bundle, HTTP/2, and Brotli and gzip compression.
 
 ### Privacy and identity
 - RadSurf identifies itself honestly as NetSurf. The one exception is Google's sign-in page (`accounts.google.com`), which refuses other browsers, so RadSurf calls itself Chrome there and nowhere else. Compatibility comes from implementing the standards.
@@ -128,10 +139,10 @@ Taken on an HP TouchPad.
 
 ## Install
 
-1. Download `com.radsurf.browser_0.5.1_all.ipk` from [Releases](https://github.com/alan-morford/radsurf/releases).
+1. Download `com.radsurf.browser_0.6.0_all.ipk` from [Releases](https://github.com/alan-morford/radsurf/releases).
 2. Install it with Preware, WebOS Quick Install, or from a shell on the device:
 
-       luna-send -n 1 palm://com.palm.appinstaller/installNoVerify '{"subscribe":true,"target":"/media/internal/com.radsurf.browser_0.5.1_all.ipk"}'
+       luna-send -n 1 palm://com.palm.appinstaller/installNoVerify '{"subscribe":true,"target":"/media/internal/com.radsurf.browser_0.6.0_all.ipk"}'
 
 RadSurf installs as its own app. It does not replace the stock browser or earlier NetSurf test builds.
 
@@ -144,7 +155,7 @@ RadSurf installs as its own app. It does not replace the stock browser or earlie
   - **Find in Page** searches the page for a word.
   - **New Private Card** opens a card that leaves nothing behind on the TouchPad except files you download.
   - **Disable JavaScript on This Site** turns scripts off for just that site.
-  - **Preferences**: home page, search engine, JavaScript, images, ad blocking, Do Not Track, mobile sites, text size, and clearing history, cookies and cache.
+  - **Preferences**: home page, search engine, JavaScript, images, ad blocking, Do Not Track, mobile sites, dark pages, text size, and clearing history, cookies and cache.
   - **Report** emails the address of a page that does not work well, with a crash log and a short report attached.
   - **Help**.
 - **Files:** settings and history live in `/media/internal/.netsurf/`; cookies and sites' stored data in the app's `private` folder. Downloads go to `/media/internal/downloads`.
@@ -162,9 +173,9 @@ The email includes the page address, and the attached files name the sites you v
 ## Known limitations
 
 - Very script-heavy sites (large React/Next.js apps) can keep the CPU busy for many seconds after the page appears. Scrolling stays responsive during that time, but new content fills in slowly.
-- AP News and NPR can take over two minutes to load, NFL, eBay and Gmail are slow, eBay sign-in fails, and Box can lock up.
-- No audio or video playback, and no Flash.
-- Not yet supported in CSS: radial and conic gradients, `text-shadow`, and 3D transforms. Page text uses the TouchPad's own fonts, not the site's.
+- AP News and NPR can take over two minutes to load, NFL, eBay and Gmail are slow, and Box can lock up. Facebook opens after signing in but is very slow.
+- YouTube and other embedded players, copy-protected video and WebM video don't play. No Flash.
+- Not yet supported in CSS: 3D transforms. Page text uses the TouchPad's own fonts, not the site's.
 - Some layouts are still off: for example, column content on nytimes.com.
 - Text input relies on the webOS on-screen keyboard. Hardware keyboards are lightly tested.
 
