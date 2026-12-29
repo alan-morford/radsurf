@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0 (Release Candidate 1), not released yet
+## 0.6.0 (Release Candidate 1), 2026-12-29
 
 ### New
 - Video: tap play and it opens in the TouchPad's own video player, including many live streams.

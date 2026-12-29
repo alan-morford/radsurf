@@ -146,6 +146,14 @@ Taken on an HP TouchPad.
 
 RadSurf installs as its own app. It does not replace the stock browser or earlier NetSurf test builds.
 
+### Removing RadSurf
+
+Removing RadSurf deletes its cookies, sites' stored data and bookmarks. **Your saved passwords, history and settings stay on the TouchPad**, so they are back if you install it again. Before you give your TouchPad away:
+
+1. In RadSurf, open **Preferences** from the app menu. Tap **Saved Passwords**, then **Delete All**, and tap it again to confirm.
+2. Remove RadSurf.
+3. Connect the TouchPad to a computer in USB Drive mode and delete the hidden `.netsurf` folder.
+
 ## Using it
 
 - **Gestures:** tap, drag to scroll (flick for momentum), pinch to zoom, tap and hold to select text. Tap and hold a link to open it in a new card, share it or copy it. Tap and hold an image to save it to Photos or set it as wallpaper.
