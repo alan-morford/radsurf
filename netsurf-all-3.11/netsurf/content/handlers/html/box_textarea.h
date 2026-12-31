@@ -40,6 +40,16 @@ bool box_textarea_create_textarea(struct html_content *html,
 
 
 /**
+ * Give a text control's widget the placeholder of its element, which scripts
+ * may set, change or remove at any time
+ *
+ * \param box     box with gadget; nothing is done if that has no text widget
+ * \param node    DOM node for form element
+ */
+void box_textarea_placeholder_text(struct box *box, struct dom_node *node);
+
+
+/**
  * Handle form textarea keypress input
  *
  * \param html    html content object

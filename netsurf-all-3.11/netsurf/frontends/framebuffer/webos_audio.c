@@ -40,6 +40,7 @@ static struct {
 	double t, dur;		/* dur < 0: not known */
 	double start, volume;	/* asked for, while a stream is opened */
 	bool relayed;
+	double length;		/* (relayed:) of it all; < 0 not known */
 	bool hold;		/* loaded, to be played later */
 } snd;
 
@@ -103,6 +104,7 @@ static void audio_relayed(const char *url, const char *why)
 		audio_drop("error");
 		return;
 	}
+	snd.length = webos_relay_length();
 	audio_send(snd.hold ? "load" : "play", url, 0, snd.volume);
 }
 
@@ -205,6 +207,13 @@ void webos_audio_told(const char *text)
 	if (sscanf(text, "%u %23s %lf %lf", &id, what, &t, &dur) != 4 ||
 	    id != snd.id || id == 0)
 		return;
+	/* (the card cannot tell how long the joined pieces are) */
+	if (snd.relayed && snd.length > 0)
+		dur = snd.length;
+	/* (an MP3 is endless to the card until it has played some of it, and
+	 * players leave what is endless alone) */
+	else if (dur == -2 && t < 4)
+		dur = -1;
 	snd.t = t;
 	snd.dur = dur;
 	if (strcmp(what, "error") == 0 || strcmp(what, "stopped") == 0) {

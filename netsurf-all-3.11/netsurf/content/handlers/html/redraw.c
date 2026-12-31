@@ -628,6 +628,68 @@ static bool html_redraw_play(int x, int y, int width, int height,
 }
 
 
+/** a number in an attribute, or what it is without one */
+static double bar_number(dom_node *n, const char *name, double other)
+{
+	dom_string *k = NULL, *v = NULL;
+	double d = other;
+	char *end;
+
+	if (dom_string_create((const uint8_t *) name, strlen(name), &k) !=
+			DOM_NO_ERR)
+		return other;
+	if (dom_element_get_attribute(n, k, &v) == DOM_NO_ERR && v != NULL) {
+		d = strtod(dom_string_data(v), &end);
+		if (end == dom_string_data(v) || !isfinite(d))
+			d = other;
+		dom_string_unref(v);
+	}
+	dom_string_unref(k);
+	return d;
+}
+
+/**
+ * The filled part of a <progress> or <meter>
+ *
+ * It has the element's own text colour if that has one, as pages that style
+ * their bars set it, or blue (green for a <meter>).
+ */
+static bool html_redraw_bar(struct box *box, bool meter, int x, int y,
+		int width, int height, const struct redraw_context *ctx)
+{
+	plot_style_t st = *plot_style_fill_white;
+	double from, to, at;
+	css_color c = 0, up = 0;
+	struct box *p = box->parent;
+	struct rect rc;
+
+	from = meter ? bar_number(box->node, "min", 0) : 0;
+	to = bar_number(box->node, "max", 1);
+	if (to <= from) {
+		if (meter)
+			return true;
+		to = 1;
+	}
+	at = (bar_number(box->node, "value", from) - from) / (to - from);
+	if (at <= 0)
+		return true;
+	if (at > 1)
+		at = 1;
+	while (p != NULL && p->style == NULL)
+		p = p->parent;
+	css_computed_color(box->style, &c);
+	if (p != NULL)
+		css_computed_color(p->style, &up);
+	st.stroke_type = PLOT_OP_TYPE_NONE;
+	st.fill_colour = p != NULL && c != up ? nscss_color_to_ns(c) :
+			meter ? 0x0010a010 : 0x00ff7500;
+	rc.x0 = x;
+	rc.y0 = y;
+	rc.x1 = x + (int) (width * at + 0.5);
+	rc.y1 = y + height;
+	return ctx->plot->rectangle(ctx, &st, &rc) == NSERROR_OK;
+}
+
 /**
  * The bar of an <audio controls>: modern.js knows its places too.
  */
@@ -5073,6 +5135,14 @@ bool html_redraw_box(const html_content *html, struct box *box,
 		    ctx->plot->bitmap(ctx, bitmap, x + padding_left, y + padding_top,
 				      width, height, current_background_color,
 				      BITMAPF_NONE) != NSERROR_OK)
+			return false;
+	} else if (box->node != NULL && box->style != NULL &&
+		   (tag_type == DOM_HTML_ELEMENT_TYPE_PROGRESS ||
+		    tag_type == DOM_HTML_ELEMENT_TYPE_METER)) {
+		if (!html_redraw_bar(box,
+				tag_type == DOM_HTML_ELEMENT_TYPE_METER,
+				x + padding_left, y + padding_top,
+				width, height, ctx))
 			return false;
 	} else if (tag_type == DOM_HTML_ELEMENT_TYPE_VIDEO) {
 		/* (the button is drawn below) */

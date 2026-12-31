@@ -1022,7 +1022,7 @@ static void grid_size_axis(struct gctx *g, int axis, int avail,
 			 * several tracks, a flexible one among them, is 0
 			 * (CSS Grid 6.6): it does not widen auto minimums */
 			if (axis == 0 && spans_flex && it->auto_min &&
-					avail >= 0 && !use_min) {
+					!use_min) {
 				bool fixed_min = true;
 				for (i = s; i < e; i++)
 					if (t[i].mn.t == GS_MIN ||
@@ -1038,20 +1038,27 @@ static void grid_size_axis(struct gctx *g, int axis, int avail,
 			 * tracks and minmax(0, 1fr) never do: the item
 			 * overflows its area instead */
 			if (minc > sum) {
-				float extra = minc - sum;
+				float extra = minc - sum, flex = 0;
 				int cnt = 0;
 				for (i = s; i < e; i++)
 					if (intrinsic(t[i].mn.t) &&
 					    !t[i].collapsed &&
 					    (!spans_flex ||
 					     t[i].mx.t == GS_FR))
+					{
 						cnt++;
+						if (spans_flex)
+							flex += t[i].mx.v;
+					}
+				/* (flexible ones by their factors, 12.5) */
 				for (i = s; i < e && cnt > 0; i++)
 					if (intrinsic(t[i].mn.t) &&
 					    !t[i].collapsed &&
 					    (!spans_flex ||
 					     t[i].mx.t == GS_FR))
-						base[i] += extra / cnt;
+						base[i] += flex > 0 ? extra *
+							t[i].mx.v / flex :
+							extra / cnt;
 			}
 			if (!spans_flex && maxc > lsum && nlint > 0) {
 				float extra = maxc - lsum;
@@ -1177,20 +1184,32 @@ static void grid_size_axis(struct gctx *g, int axis, int avail,
 				base[i] = lim[i];
 			}
 		}
-		/* items in flexible tracks: their max-content */
+		/* items that cross flexible tracks: the fr at which those
+		 * tracks, with the others crossed and the gaps, hold their
+		 * max-content (CSS Grid 12.7) */
 		for (j = 0; j < g->nitems; j++) {
 			struct gitem *it = &g->items[j];
-			int s = it->s[axis];
-			if (s < 0 || s >= n || it->e[axis] - s != 1 ||
-					t[s].mx.t != GS_FR || t[s].mx.v <= 0)
+			int s = it->s[axis], e = it->e[axis], nvis = 0;
+			float left, flex = 0;
+
+			if (s < 0 || e > n || e <= s)
 				continue;
-			{
-				int c = axis == 0 ? (use_min ? it->minc :
-						it->maxc) : it->hc;
-				float f = t[s].mx.v >= 1 ? c / t[s].mx.v : c;
-				if (f > fr)
-					fr = f;
+			left = axis == 0 ? (use_min ? it->minc : it->maxc) :
+					it->hc;
+			for (i = s; i < e; i++) {
+				if (!t[i].collapsed)
+					nvis++;
+				if (t[i].mx.t == GS_FR)
+					flex += t[i].mx.v;
+				else
+					left -= base[i];
 			}
+			if (flex <= 0)
+				continue;
+			if (nvis > 1)
+				left -= (nvis - 1) * a->gap;
+			if (left / max(flex, 1) > fr)
+				fr = left / max(flex, 1);
 		}
 		for (i = 0; i < n; i++)
 			if (t[i].mx.t == GS_FR)

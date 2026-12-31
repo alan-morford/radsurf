@@ -1,0 +1,18 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>styles swapped as Next.js does</title>
+<link rel="stylesheet" data-n-p="" href="data:text/css,.old{width:155px}"><noscript data-n-css="true"></noscript></head><body>
+<p id="r">running</p><div id="a" class="a">a</div><div id="b" class="b">b</div><div id="o" class="old">o</div>
+<script>
+/* a route change of Next.js 9/10 (soundcloud.com, 2026-12-30): the new page's
+ * styles go in with media="x", text after insertion; then the attribute goes,
+ * they move behind the noscript, and the old page's links are removed */
+function add(href,css){var s=document.createElement('style');s.setAttribute('data-n-href',href);s.setAttribute('media','x');document.head.appendChild(s);s.appendChild(document.createTextNode(css))}
+function swap(list){[].forEach.call(document.querySelectorAll('style[data-n-href]'),function(e){list.indexOf(e.getAttribute('data-n-href'))>=0?e.removeAttribute('media'):e.setAttribute('media','x')});
+var o=document.querySelector('noscript[data-n-css]');list.forEach(function(h){var r=document.querySelector('style[data-n-href="'+h+'"]');if(r){o.parentNode.insertBefore(r,o.nextSibling);o=r}});
+[].forEach.call(document.querySelectorAll('link[data-n-p]'),function(l){l.parentNode.removeChild(l)});getComputedStyle(document.body,'height')}
+function w(i){return document.getElementById(i).offsetWidth}var o=[];function t(n,ok,v){o.push((ok?'PASS ':'FAIL ')+n+' '+v)}
+setTimeout(function(){t('old link',w('o')===155,w('o'));add('one','.a{width:111px}');add('two','.b{width:122px}');
+setTimeout(function(){t('waiting',w('a')!==111&&w('b')!==122,w('a'));swap(['one']);t('one now',w('a')===111&&w('b')!==122,w('a')+' '+w('b'));
+setTimeout(function(){t('one later',w('a')===111&&w('b')!==122&&w('o')!==155,w('a')+' '+w('b')+' '+w('o'));swap(['two']);
+setTimeout(function(){t('two',w('a')!==111&&w('b')===122,w('a')+' '+w('b'));swap(['one','two']);
+setTimeout(function(){t('both',w('a')===111&&w('b')===122,w('a')+' '+w('b'));o.forEach(function(x){console.log('SMT '+x)});document.getElementById('r').textContent=o.join(' / ');console.log('SMT done')},500)},500)},500)},500)},500);
+</script></body></html>

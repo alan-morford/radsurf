@@ -51,6 +51,48 @@ bool user_agent_site_mobile(struct nsurl *url);
  * \param keep whether the choice is saved */
 void user_agent_site_set(struct nsurl *url, bool mobile, bool keep);
 
+/** A page asked for as a mobile one only led back to itself (some sites have
+ * a rule for "webOS" that goes nowhere): give its site a plainer agent until
+ * RadSurf ends.
+ * \param url the page, or NULL for the one being fetched
+ * \param most how plain: 1 without "webOS", 2 the desktop agent
+ * \return true if there is one still to try, false if all were */
+bool user_agent_site_plainer(struct nsurl *url, int most);
+
+/** A site refused a page to the agent it was asked with (403).
+ * \return true if there is another name of ours to try, once */
+bool user_agent_site_refused(struct nsurl *url);
+
+/** What the page now fetched is asked for as: "mobile", "desktop" ... */
+const char *user_agent_kind(void);
+
+/** Whether a page is a mobile one, as far as can be told: it was asked for as
+ * one, or its address is that of a mobile site. */
+bool user_agent_page_mobile(struct nsurl *url);
+
+/** The page being fetched is somewhere else: a redirect. */
+void user_agent_page_sent(struct nsurl *from, struct nsurl *to);
+
+/** The desktop site's address for a page of a mobile site (many go on
+ * showing it to a desktop browser).
+ * \return the address, owned by the caller, or NULL if it is no such page */
+struct nsurl *user_agent_desktop_url(struct nsurl *url);
+
+/** A file of choices as it was when last read */
+struct site_file {
+	bool known;
+	long long time, size;
+	unsigned long long ino;
+};
+
+/** Whether a file of choices per site is to be read (again): the first time,
+ * and after another window changed it. */
+bool site_file_changed(const char *path, struct site_file *was);
+
+/** The page to open instead of one on a mobile site that is known to be shut
+ * to us, owned by the caller, or NULL to open what was asked for. */
+struct nsurl *user_agent_page_instead(struct nsurl *url);
+
 /** Whether the user allowed adverts on a site ("Allow Ads"). */
 bool site_ads_allowed(struct nsurl *url);
 

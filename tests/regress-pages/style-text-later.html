@@ -1,0 +1,17 @@
+<!DOCTYPE html><title>rules added to a style element as text, later</title>
+<style data-emotion="css-global x">body{margin:0}</style><body>
+<div class=c1 id=c1>a</div><div class=c2 id=c2>b</div><div class=c3 id=c3>c</div><div class=c4 id=c4>d</div><div id=late></div>
+<script>
+var out=[],W=function(i){var e=document.getElementById(i);return e?e.offsetWidth:-1};function ck(n,ok,x){out.push((ok?'ok ':'BAD ')+n+(ok?'':' '+x))}
+function T(k){var s=document.createElement('style');s.setAttribute('data-emotion',k);s.appendChild(document.createTextNode(''));s.setAttribute('data-s','');return s}
+var last=null;function put(k,rules){rules.forEach(function(r){var s=T(k);document.head.insertBefore(s,last?last.nextSibling:document.head.firstChild);last=s;s.appendChild(document.createTextNode(r))})}
+function step(fs){if(!fs.length){console.log('STYLETEXT '+out.join(', '));return}fs[0]();setTimeout(function(){step(fs.slice(1))},1500)}
+setTimeout(function(){step([
+function(){put('css c1',['.c1{width:201px;}','.c1:hover{color:red;}'])},
+function(){ck('new style, text after',W('c1')==201,W('c1'));put('css c2',['.c2{width:202px;}'])},
+function(){ck('second',W('c2')==202,W('c2'));var d=document.createElement('div');d.className='c5';d.id='c5';d.textContent='e';put('css c5',['.c5{width:205px;}','@media (max-width: 400px){.c5{width:1px;}}']);document.getElementById('late').appendChild(d)},
+function(){ck('with a new box',W('c5')==205,W('c5'));last.appendChild(document.createTextNode('.c3{width:203px;}'))},
+function(){ck('more text in the same',W('c3')==203,W('c3'));var f=document.createDocumentFragment(),s=T('css c4');s.appendChild(document.createTextNode('.c4{width:204px;}'));f.appendChild(s);document.head.appendChild(f)},
+function(){ck('filled before',W('c4')==204,W('c4'));for(var i=0;i<60;i++)put('css n'+i,['.n'+i+'{width:'+(300+i)+'px;}']);var d=document.createElement('div');d.id='n59';d.className='n59';d.textContent='n';document.getElementById('late').appendChild(d)},
+function(){ck('sixty more',W('n59')==359,W('n59'));ck('others still',W('c1')==201&&W('c5')==205,W('c1')+'/'+W('c5'))}])},600);
+</script>

@@ -200,6 +200,7 @@ enyo.kind({
 		this.$.plugin.addCallback("cfBlocked", enyo.bind(this, "cfBlocked"), true);
 		this.$.plugin.addCallback("updateChunk", enyo.bind(this, "updateChunk"), true);
 		this.$.plugin.addCallback("updateDone", enyo.bind(this, "updateDone"), true);
+		this.$.plugin.addCallback("keepScreenOn", enyo.bind(this, "keepScreenOn"), true);
 		this.$.plugin.addCallback("pageLoaded", enyo.bind(this, "pageLoaded"), true);
 		this.$.plugin.addCallback("loginSubmitted", enyo.bind(this, "loginSubmitted"), true);
 		this.$.plugin.addCallback("loginTapped", enyo.bind(this, "loginTapped"), true);
@@ -239,11 +240,13 @@ enyo.kind({
 			enyo.job("netsurf-restart", enyo.bind(this, "restartPlugin", ""), 50);
 		}
 		this.tellVisible("1");
+		this.screenApply();
 	},
 	windowDeactivated: function() {
 		this.hidden = true;
 		this.$.prefs.lock();
 		this.tellVisible("0");
+		this.screenApply();
 	},
 	tellVisible: function(v) {
 		if (this.$.plugin)
@@ -306,6 +309,7 @@ enyo.kind({
 		var now = new Date().getTime();
 		this.ready = false;
 		this.dead = true;
+		this.keepScreenOn("0");
 		/* the card is closing: never start a process it would orphan */
 		if (this.closing) {
 			return;
@@ -653,6 +657,24 @@ enyo.kind({
 		});
 		NetSurfStore.saveDownloads([]);
 		this.$.downloads.setDownloads(this.downloadList);
+	},
+	/* the screen stays on while a page loads ("1"), and the system counts its
+	 * time from the end of that ("0").  At most three minutes for one load */
+	keepScreenOn: function(inOn) {
+		var on = inOn == "1";
+		clearTimeout(this.screenTimer);
+		if (on) {
+			this.screenTimer = setTimeout(enyo.bind(this, "keepScreenOn", "0"), 180000);
+		}
+		this.screenOn = on;
+		this.screenApply();
+	},
+	screenApply: function() {
+		var on = !!this.screenOn && !this.hidden;
+		if (on != !!this.screenSet && window.PalmSystem) {
+			this.screenSet = on;
+			enyo.windows.setWindowProperties(window, {blockScreenTimeout: on});
+		}
 	},
 	/* a page finished loading: remember it, for history and sharing */
 	/* ---- saved logins (logins.js) ---- */

@@ -91,6 +91,9 @@ struct jsheap {
 	char *page; /**< the page's own URL, as its inline scripts' name */
 	uint64_t own_checked;
 	uint64_t hot_checked;
+	/** a long run's memory use, see dukky_makes_progress() */
+	uint64_t grow_run, grow_checked, grow_last;
+	size_t grow_peak;
 };
 
 /* DEBUG: memory reports */
@@ -1115,6 +1118,39 @@ bool dukky_in_wasm;
 
 #define HOT_BUDGET_MS 2000
 extern bool duk_qjs_stack_file(int idx, char *out, size_t outlen);
+
+/* A long script that keeps building up data is getting somewhere: stopped,
+ * it leaves the page dead (SoundCloud's playlist search makes objects for
+ * every track of every list, 64 s here, and showed its spinner for ever).  A
+ * loop that goes round in circles does not grow and stops at the usual limit.
+ * The user can leave the page at any time. */
+#define JS_EXEC_GROWING_TIMEOUT_MS 100000
+#define GROW_FROM_MS 10000	/* first look at the memory */
+#define GROW_LOOK_MS 2500	/* time between looks (each walks the heap) */
+#define GROW_WITHIN_MS 10000	/* it has to have grown in this time... */
+#define GROW_BYTES (1024 * 1024)	/* ...by this much */
+
+static bool dukky_makes_progress(jsheap *heap, uint64_t now)
+{
+	if (now < heap->exec_start_time + GROW_FROM_MS)
+		return false;
+	if (heap->grow_run != heap->exec_start_time ||
+	    now - heap->grow_checked >= GROW_LOOK_MS) {
+		size_t used = (size_t) mallinfo().uordblks;
+		if (heap->grow_run != heap->exec_start_time) {
+			heap->grow_run = heap->exec_start_time;
+			heap->grow_peak = used;
+			heap->grow_last = 0;
+		} else if (used >= heap->grow_peak + GROW_BYTES) {
+			heap->grow_peak = used;
+			heap->grow_last = now;
+		}
+		heap->grow_checked = now;
+	}
+	return heap->grow_last != 0 &&
+		now - heap->grow_last <= GROW_WITHIN_MS &&
+		now <= heap->exec_start_time + JS_EXEC_GROWING_TIMEOUT_MS;
+}
 /* DEBUG: nonzero while a test-harness script (inject "jsfile") runs: the
  * page time limit does not apply to it */
 unsigned int dukky_debug_budget_ms = 0;
@@ -1182,6 +1218,9 @@ duk_bool_t dukky_check_timeout(void *udata)
 			}
 		}
 	}
+	if (heap->exec_start_time != 0 && heap->exec_budget == 0 && !wasm &&
+	    dukky_debug_budget_ms == 0 && dukky_makes_progress(heap, now))
+		return false;
 	/* a page's own inline script may take longer: that is where sites
 	 * have the "checking your browser" step before the page proper (17 s
 	 * here for Amazon's sign-in).  The user can still leave the page. */

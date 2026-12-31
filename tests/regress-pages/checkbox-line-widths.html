@@ -1,0 +1,16 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>checkbox line widths</title>
+<style>body{font:16px/20px Arial,sans-serif;margin:8px}#s div{border-bottom:1px solid #ccc}
+.c{float:left;margin:0 6px 6px 0}</style></head><body>
+<p id="r">running</p>
+<p><input type="checkbox"> <span>space before this</span> <input type="radio" name="a"> radio <input type="checkbox"><span>no space</span></p>
+<div id="s"></div>
+<script>
+/* every width from 20 to 260 px: a line that ends within the space after a
+ * checkbox used to stop the browser (Spotify's cookie dialog, 2026-12-30) */
+var h='',w,k,t=['checkbox','radio'];
+for(k=0;k<2;k++)for(w=20;w<=260;w++)h+='<div class="c" style="width:'+w+'px"><input type="'+t[k]+'"> <label><span>checkbox label</span></label> <span><b>label</b></span></div>';
+document.getElementById('s').innerHTML=h;
+setTimeout(function(){var n=document.getElementById('s').lastChild.offsetTop;
+document.getElementById('r').textContent=(n>1000?'PASS':'FAIL')+' laid out, last line at '+n;
+console.log('CHECKBOX-LINES done '+n);},500);
+</script></body></html>

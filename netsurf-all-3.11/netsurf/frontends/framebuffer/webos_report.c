@@ -53,7 +53,9 @@ void webos_report_site(const char *url, char *out, size_t size)
 	else if (strncasecmp(url, "https://", 8) == 0)
 		p = url + 8;
 	else {
-		snprintf(out, size, "%s", url[0] == 0 ||
+		snprintf(out, size, "%s",
+				strncmp(url, "about:query/", 12) == 0 ?
+				"(error page)" : url[0] == 0 ||
 				strncmp(url, "about:", 6) == 0 ?
 				"(Home)" : "(no site)");
 		return;
@@ -73,6 +75,120 @@ void webos_report_site(const char *url, char *out, size_t size)
 	out[n] = 0;
 	if (p != end || n == 0)
 		snprintf(out, size, "(no site)");
+}
+
+/** a name in a script, and nothing that a user may have typed */
+static size_t report_name(const char *s)
+{
+	size_t n = 0;
+
+	while ((s[n] >= 'a' && s[n] <= 'z') || (s[n] >= 'A' && s[n] <= 'Z') ||
+			(s[n] >= '0' && s[n] <= '9') || s[n] == '_' ||
+			s[n] == '$')
+		n++;
+	return n > 0 && n <= 40 && !(s[0] >= '0' && s[0] <= '9') ? n : 0;
+}
+
+/** An error in a page's script: its kind, and what our own engine says of it
+ * (what pages make up themselves is left out), and the place. */
+static bool report_error(const char *line, char *out, size_t size)
+{
+	static const char *const kinds[] = { "TypeError", "ReferenceError",
+		"SyntaxError", "RangeError", "InternalError", "URIError",
+		"Error", NULL };
+	/* what the engine says as it is, with % for a name */
+	static const char *const says[] = {
+		"cannot read property '%' of undefined",
+		"cannot read property '%' of null",
+		"cannot set property '%' of undefined",
+		"cannot set property '%' of null",
+		"'%' is not defined", "% is not defined",
+		"% is not initialized", "'%' is read-only",
+		"not a function", "not an object", "not a constructor",
+		"interrupted", "out of memory", "stack overflow",
+		"stack underflow", "nip_catch: no catch op",
+		"undefined is not an object", "null is not an object",
+		"Cannot convert undefined or null to object",
+		"value is not iterable", "unexpected token", "invalid ",
+		"expecting ", "unsupported ", NULL };
+	const char *p = strstr(line, "Uncaught"), *at, *slash;
+	char what[96] = "message left out", site[128], file[41];
+	int i, k;
+	size_t n;
+
+	if (p == NULL || (p != line && strncmp(line, "JS console: ", 12) != 0 &&
+			line[0] != '('))
+		return false;
+	for (k = 0; kinds[k] != NULL; k++) {
+		at = strstr(p, kinds[k]);
+		if (at != NULL && at - p < 48 && at > p && at[-1] == ' ' &&
+		    at[strlen(kinds[k])] == ':')
+			break;
+	}
+	if (kinds[k] == NULL) {
+		snprintf(out, size, "script error (made by the page)");
+		return true;
+	}
+	at += strlen(kinds[k]) + 1;
+	at += strspn(at, " ");
+	for (i = 0; says[i] != NULL; i++) {
+		const char *var = strchr(says[i], '%');
+		size_t pre = var != NULL ? (size_t) (var - says[i]) :
+				strlen(says[i]);
+		if (strncmp(at, says[i], pre) != 0)
+			continue;
+		if (var == NULL) {
+			snprintf(what, sizeof what, "%s", says[i]);
+			break;
+		}
+		n = report_name(at + pre);
+		if (n > 0 && strncmp(at + pre + n, var + 1,
+				strlen(var + 1)) == 0) {
+			snprintf(what, sizeof what, "%.*s%.*s%s", (int) pre,
+					at, (int) n, at + pre, var + 1);
+			break;
+		}
+	}
+	n = (size_t) snprintf(out, size, "script error: %s: %s", kinds[k],
+			what);
+	/* where: (https://site/dir/file.js?x:line:col) */
+	at = strstr(at, "(http");
+	if (at == NULL || n >= size)
+		return true;
+	at++;
+	webos_report_site(at, site, sizeof site);
+	p = at + strcspn(at, ") \t");
+	{
+		const char *q = at + strcspn(at, "?#) \t"), *c = p;
+		unsigned int l = 0, m = 0;
+		slash = q;
+		while (slash > at && slash[-1] != '/')
+			slash--;
+		for (i = 0; slash + i < q && i < 40; i++) {
+			char ch = slash[i];
+			if (ch == ':' || ch == ';' || ch == '@' || ch == '%' ||
+			    ch == '=' || (unsigned char) ch <= ' ')
+				break;
+			file[i] = ch;
+		}
+		file[i] = 0;
+		/* (only what is named as a script is: the rest of an address
+		 * may be anybody's) */
+		if (strstr(file, ".js") == NULL && strstr(file, ".mjs") == NULL)
+			file[0] = 0;
+		/* the last two numbers */
+		for (i = 0; c > at && i < 2; ) {
+			c--;
+			if (*c == ':')
+				i++;
+			else if (*c < '0' || *c > '9')
+				break;
+		}
+		if (i == 2)
+			sscanf(c, ":%9u:%9u", &l, &m);
+		snprintf(out + n, size - n, " at %s %s %u:%u", site, file, l, m);
+	}
+	return true;
 }
 
 /* exported function documented in webos_report.h */
@@ -101,8 +217,29 @@ bool webos_report_line(const char *line, char *out, size_t size)
 	} else if (IS("script goes to ")) {
 		webos_report_site(line + 15, site, sizeof site);
 		snprintf(out, size, "script goes to %s", site);
+	} else if (report_error(line, out, size)) {
+		/* a page's script failed */
+	} else if (IS("ASKED as ") && strspn(line + 9,
+			"abcdefghijklmnopqrstuvwxyz, ") == strlen(line + 9)) {
+		snprintf(out, size, "asked as %s", line + 9);
+	} else if (IS("redirect loop: asking ") ||
+			IS("sent in circles: asking ") ||
+			IS("refused: asking ")) {
+		snprintf(out, size, "%.*s, asking again as another",
+				(int) strcspn(line, ":"), line);
+	} else if (sscanf(line, "page fetch %7[A-Z] %3u %n",
+			site, &u, &n) == 2 && n > 0) {
+		char verb[8];
+		snprintf(verb, sizeof verb, "%s", site);
+		webos_report_site(line + n, site, sizeof site);
+		snprintf(out, size, "%s to %s: error %u", verb, site, u);
+	} else if (IS("page fetch failed ")) {
+		webos_report_site(line + 18, site, sizeof site);
+		snprintf(out, size, "request to %s failed", site);
 	} else if (sscanf(line, "REBOX %9u took %9u ms (boxes %9u",
 			&u, &v, &w) == 3) {
+		if (v < 100)	/* (these crowd out the rest) */
+			return false;
 		snprintf(out, size, "layout %u: %u ms, %u boxes", u, v, w);
 	} else if (sscanf(line, "memory gauge %9u", &u) == 1) {
 		snprintf(out, size, "tablet low on memory, level %u", u);
@@ -156,7 +293,7 @@ static bool report_log(FILE *out, const char *path)
 {
 	size_t len = 0;
 	char *d = report_tail(path, REPORT_LOG_MAX, &len), *p, *next;
-	char line[256];
+	char line[256], last[256] = "";
 	unsigned int lines = 0, skip;
 	int pass;
 
@@ -168,11 +305,18 @@ static bool report_log(FILE *out, const char *path)
 			*p = ' ';
 	skip = 0;
 	for (pass = 0; pass < 2; pass++) {
+		last[0] = 0;
 		for (p = d; *p != 0; p = next) {
 			char *e = p + strcspn(p, "\n"), was = *e;
 			next = was != 0 ? e + 1 : e;
 			*e = 0;
 			if (webos_report_line(p, line, sizeof line)) {
+				/* the same over and over is told once */
+				if (strcmp(line, last) == 0) {
+					*e = was;
+					continue;
+				}
+				memcpy(last, line, sizeof last);
 				if (pass == 0)
 					lines++;
 				else if (skip > 0)
@@ -267,7 +411,8 @@ bool webos_report_write(const char *path, const char *version,
 	fprintf(out, "RadSurf %s\nWritten ", version);
 	report_time(out, time(NULL));
 	fprintf(out, "\n\nPage addresses are shortened to the site's name. "
-			"What pages wrote is left out.\n\n");
+			"What pages wrote is left out; of errors in their "
+			"scripts the kind and the place are told.\n\n");
 
 	f = fopen("/etc/palm-build-info", "r");
 	while (f != NULL && fgets(line, sizeof line, f) != NULL)

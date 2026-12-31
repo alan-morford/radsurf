@@ -1510,6 +1510,23 @@ browser_window__handle_fetcherror(struct browser_window *bw,
 }
 
 
+static nserror
+navigate_internal_real(struct browser_window *bw,
+		       struct browser_fetch_parameters *params);
+
+#ifdef __webos__
+static bool is_internal_navigate_url(nsurl *url);
+
+static void browser_window_ask_again(void *p)
+{
+	struct browser_window *bw = p;
+
+	if (bw->loading_content == NULL && bw->current_content != NULL)
+		browser_window_reload(bw, false);
+}
+#endif
+
+
 /**
  * Handle errors during content fetch
  */
@@ -1540,6 +1557,18 @@ browser_window__handle_error(struct browser_window *bw,
 	}
 
 	hlcache_handle_release(c);
+
+#ifdef __webos__
+	if (code == NSERROR_BAD_REDIRECT && bw->parent == NULL &&
+	    !bw->internal_nav && bw->loading_parameters.url != NULL &&
+	    bw->loading_parameters.post_urlenc == NULL &&
+	    bw->loading_parameters.post_multipart == NULL &&
+	    user_agent_site_plainer(NULL, 2)) {
+		/* a mobile page that leads to itself for ever */
+		fprintf(stderr, "redirect loop: asking with a plainer agent\n");
+		return navigate_internal_real(bw, &bw->loading_parameters);
+	}
+#endif
 
 	switch (code) {
 	case NSERROR_BAD_AUTH:
@@ -1645,6 +1674,21 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 		assert(bw->current_content == c);
 
 		res = browser_window_content_done(bw);
+#ifdef __webos__
+		/* refused: some only mind the "webOS" of a mobile browser, or
+		 * a desktop one on Linux that does not say which (a rule for
+		 * robots, it seems).  A bot check is not a refusal. */
+		if (bw->parent == NULL && content_get_http_code(c) == 403 &&
+		    bw->loading_content == NULL &&
+		    bw->current_parameters.post_urlenc == NULL &&
+		    bw->current_parameters.post_multipart == NULL &&
+		    !is_internal_navigate_url(hlcache_handle_get_url(c)) &&
+		    content_get_header(c, "cf-mitigated") == NULL &&
+		    user_agent_site_refused(hlcache_handle_get_url(c))) {
+			fprintf(stderr, "refused: asking with a plainer agent\n");
+			guit->misc->schedule(10, browser_window_ask_again, bw);
+		}
+#endif
 		break;
 
 	case CONTENT_MSG_ERROR:
@@ -1655,6 +1699,12 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 		if (urldb_add_url(event->data.redirect.from)) {
 			urldb_update_url_visit_data(event->data.redirect.from);
 		}
+#ifdef __webos__
+		/* (before it is asked for) */
+		if (bw->parent == NULL && c == bw->loading_content)
+			user_agent_page_sent(event->data.redirect.from,
+					event->data.redirect.to);
+#endif
 		browser_window_refresh_url_bar_internal(bw, event->data.redirect.to);
 		break;
 
@@ -2015,6 +2065,9 @@ nserror browser_window_destroy_internal(struct browser_window *bw)
 	NSLOG(netsurf, INFO,
 	      "Clearing reformat schedule for browser window %p", bw);
 	guit->misc->schedule(-1, scheduled_reformat, bw);
+#ifdef __webos__
+	guit->misc->schedule(-1, browser_window_ask_again, bw);
+#endif
 
 	/* If this brower window is not the root window, and has focus, unset
 	 * the root browser window's focus pointer. */
@@ -2085,6 +2138,9 @@ nserror browser_window_destroy_internal(struct browser_window *bw)
 	/* (the contents may have asked again as they went) */
 	guit->misc->schedule(-1, browser_window_refresh, bw);
 	guit->misc->schedule(-1, scheduled_reformat, bw);
+#ifdef __webos__
+	guit->misc->schedule(-1, browser_window_ask_again, bw);
+#endif
 
 	browser_window_history_destroy(bw);
 
@@ -3739,8 +3795,16 @@ navigate_internal_real(struct browser_window *bw,
 
 	NSLOG(netsurf, INFO, "Loading '%s'", nsurl_access(params->url));
 #ifdef __webos__
-	if (bw->parent == NULL)
+	if (bw->parent == NULL) {
+		nsurl *instead = params->post_urlenc == NULL &&
+				params->post_multipart == NULL ?
+				user_agent_page_instead(params->url) : NULL;
+		if (instead != NULL) {
+			nsurl_unref(params->url);
+			params->url = instead;
+		}
 		user_agent_page(params->url);
+	}
 #endif
 
 	fetch_is_post = (params->post_urlenc != NULL || params->post_multipart != NULL);
@@ -4204,6 +4268,18 @@ nsurl *browser_window_loading_url(const struct browser_window *bw)
 
 
 /* Exported interface, documented in netsurf/browser_window.h */
+nsurl *browser_window_page_url(const struct browser_window *bw)
+{
+	nsurl *url = browser_window_access_url(bw);
+
+	if (bw->loading_parameters.url != NULL &&
+	    is_internal_navigate_url(url))
+		return bw->loading_parameters.url;
+	return url;
+}
+
+
+/* Exported interface, documented in netsurf/browser_window.h */
 bool browser_window_is_loading(struct browser_window *bw)
 {
 	return bw != NULL && bw->loading_content != NULL;
@@ -4404,6 +4480,19 @@ nserror browser_window_reload(struct browser_window *bw, bool all)
 	if ((bw->current_content) == NULL ||
 	    (bw->loading_content) != NULL) {
 		return NSERROR_INVALID;
+	}
+
+	reload_url = browser_window_page_url(bw);
+	if (reload_url != hlcache_handle_get_url(bw->current_content)) {
+		/* an error page stands in for a page: that one is tried again */
+		nserror res;
+		nsurl_ref(reload_url);
+		res = browser_window_navigate(bw, reload_url, NULL,
+				bw->loading_parameters.flags &
+					BW_NAVIGATE_HISTORY,
+				NULL, NULL, NULL);
+		nsurl_unref(reload_url);
+		return res;
 	}
 
 	if (all && content_get_type(bw->current_content) == CONTENT_HTML) {

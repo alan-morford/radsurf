@@ -1,0 +1,6 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>progress and meter</title><style>
+.p{position:absolute;left:0;top:300px;height:2px;width:100%;border:none;color:#f50;background:transparent}</style></head><body>
+<p>One third blue: <progress max="3" value="1">TEXT</progress></p><p>Empty: <progress>TEXT</progress> full: <progress value="9">TEXT</progress></p>
+<p>Half green: <meter min="10" max="20" value="15">TEXT</meter></p><p>Set by script to 80 %: <progress id="s" max="100">TEXT</progress></p>
+<p>Orange line at 300 px, a quarter of the width; the word TEXT nowhere</p><progress class="p" value="7.5" max="30">TEXT</progress>
+<script>document.getElementById('s').value=80;console.log('BAR done')</script></body></html>

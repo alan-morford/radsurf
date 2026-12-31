@@ -822,6 +822,8 @@ nserror html_object_free_objects(html_content *html)
 		}
 
 		html->object_list = victim->next;
+		if (victim->asked != NULL)
+			nsurl_unref(victim->asked);
 		free(victim);
 	}
 	return NSERROR_OK;
@@ -880,13 +882,33 @@ void html_object_rebox_end(html_content *c, bool commit)
 			 * one url) could leave them never drawn */
 			hlcache_handle_release(victim->content);
 		}
+		if (victim->asked != NULL)
+			nsurl_unref(victim->asked);
 		free(victim);
 	}
 }
 
-/** take over a finished object with this url from the old layout */
+/** can the object go on in a new box: finished, or still on its way (an html
+ * one has a window tied to the box) */
+static bool html_object_portable(const struct content_html_object *o)
+{
+	if (hlcache_handle_get_content(o->content) == NULL)
+		return true;	/* not even the headers are in */
+	switch (content_get_status(o->content)) {
+	case CONTENT_STATUS_DONE:
+		return true;
+	case CONTENT_STATUS_LOADING:
+		return content_get_type(o->content) != CONTENT_HTML;
+	default:
+		return false;
+	}
+}
+
+/** take over an object with this url from the old layout.  The url asked for
+ * counts too: pictures behind a redirect were all fetched again, and gone from
+ * the screen meanwhile, at each change of the page (Google News) */
 static bool html_object_reuse(html_content *c, nsurl *url, struct box *box,
-		bool background)
+		content_type permitted_types, bool background)
 {
 	struct content_html_object **pp, *o;
 
@@ -896,17 +918,23 @@ static bool html_object_reuse(html_content *c, nsurl *url, struct box *box,
 		if (o->content == NULL || o->box == NULL ||
 		    o->background != background)
 			continue;
-		if (content_get_status(o->content) != CONTENT_STATUS_DONE)
+		if (!(o->asked != NULL && nsurl_compare(o->asked, url,
+				NSURL_COMPLETE)) &&
+		    !nsurl_compare(hlcache_handle_get_url(o->content), url,
+				NSURL_COMPLETE))
 			continue;
-		if (!nsurl_compare(hlcache_handle_get_url(o->content), url,
-				   NSURL_COMPLETE))
+		if (o->permitted_types != permitted_types ||
+		    !html_object_portable(o))
 			continue;
 		*pp = o->next;
 		o->box = box;
 		o->next = c->object_list;
 		c->object_list = o;
 		c->num_objects++;
-		html_object_done(box, o->content, background);
+		/* (one still loading is put in place by its callback) */
+		if (hlcache_handle_get_content(o->content) != NULL &&
+		    content_get_status(o->content) == CONTENT_STATUS_DONE)
+			html_object_done(box, o->content, background);
 		return true;
 	}
 	return false;
@@ -932,7 +960,7 @@ html_fetch_object(html_content *c,
 
 #ifdef __webos__
 	if (html_object_spare != NULL &&
-	    html_object_reuse(c, url, box, background))
+	    html_object_reuse(c, url, box, permitted_types, background))
 		return true;
 #endif
 
@@ -956,6 +984,7 @@ html_fetch_object(html_content *c,
 	object->box = box;
 	object->permitted_types = permitted_types;
 	object->background = background;
+	object->asked = nsurl_ref(url);
 
 	error = hlcache_handle_retrieve(url,
 					HLCACHE_RETRIEVE_SNIFF_TYPE,
@@ -967,6 +996,7 @@ html_fetch_object(html_content *c,
 					object->permitted_types,
 					&object->content);
 	if (error != NSERROR_OK) {
+		nsurl_unref(object->asked);
 		free(object);
 		return error != NSERROR_NOMEM;
 	}

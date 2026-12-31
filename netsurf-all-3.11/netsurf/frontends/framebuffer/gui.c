@@ -1479,6 +1479,8 @@ static void framebuffer_run(void)
 		       fbtk_event(fbtk, &event, nevents == 0 ? timeout : 0)) {
 			nevents++;
 #ifdef __webos__
+			if (event.type == NSFB_EVENT_KEY_DOWN)
+				webos_gui_user_active();
 			if ((event.type == NSFB_EVENT_CONTROL) &&
 			    (event.value.controlcode == NSFB_CONTROL_TOUCH2))
 				webos_touch2_event();
@@ -1735,7 +1737,7 @@ void webos_gui_report(void)
 	const char *url = "";
 	if (window_list != NULL && window_list->bw != NULL &&
 			browser_window_has_content(window_list->bw)) {
-		nsurl *u = browser_window_access_url(window_list->bw);
+		nsurl *u = browser_window_page_url(window_list->bw);
 		if (u != NULL)
 			url = nsurl_access(u);
 	}
@@ -1817,7 +1819,7 @@ static void webos_site_state(nsurl *url)
 	snprintf(json, sizeof json, "{\"site\":\"%s\",\"js\":%s,\"mobile\":%s,\"ads\":%s,\"reader\":%s}",
 		 k != NULL ? k : "",
 		 k != NULL && site_js_effective(k) ? "true" : "false",
-		 user_agent_site_mobile(url) ? "true" : "false",
+		 user_agent_page_mobile(url) ? "true" : "false",
 		 site_ads_allowed(url) ? "true" : "false",
 		 webos_reader_is_page(url) ? "true" : "false");
 	webos_js_call("siteState", json);
@@ -1827,18 +1829,54 @@ static void webos_site_state(nsurl *url)
 void webos_gui_site_refresh(void)
 {
 	if (window_list != NULL)
-		webos_site_state(browser_window_access_url(window_list->bw));
+		webos_site_state(browser_window_page_url(window_list->bw));
+}
+
+/* the page a choice for "this site" is about: the one on its way if there is
+ * one, as the menu names that */
+static nsurl *webos_site_page(void)
+{
+	nsurl *u = browser_window_loading_url(window_list->bw);
+	if (u == NULL || strncmp(nsurl_access(u), "about:", 6) == 0)
+		u = browser_window_page_url(window_list->bw);
+	return u;
+}
+
+/* fetch that page again, now that something was chosen for its site */
+static void webos_site_again(nsurl *url, bool all)
+{
+	struct browser_window *bw = window_list->bw;
+
+	if (!browser_window_is_loading(bw)) {
+		browser_window_reload(bw, all);
+		return;
+	}
+	nsurl_ref(url);
+	browser_window_navigate(bw, url, NULL, BW_NAVIGATE_HISTORY,
+				NULL, NULL, NULL);
+	nsurl_unref(url);
 }
 
 void webos_gui_toggle_site_mobile(void)
 {
-	nsurl *url;
+	nsurl *url, *other;
+	bool mobile;
 	if (window_list == NULL)
 		return;
-	url = browser_window_access_url(window_list->bw);
-	user_agent_site_set(url, !user_agent_site_mobile(url), !webos_private);
+	url = webos_site_page();
+	mobile = !user_agent_page_mobile(url);
+	other = mobile ? NULL : user_agent_desktop_url(url);
+	user_agent_site_set(url, mobile, !webos_private);
+	if (other != NULL) {
+		/* the address itself is the mobile site's */
+		webos_site_state(other);
+		browser_window_navigate(window_list->bw, other, NULL,
+				BW_NAVIGATE_HISTORY, NULL, NULL, NULL);
+		nsurl_unref(other);
+		return;
+	}
 	webos_site_state(url);
-	browser_window_reload(window_list->bw, true);
+	webos_site_again(url, true);
 }
 
 void webos_gui_toggle_site_ads(void)
@@ -1846,10 +1884,10 @@ void webos_gui_toggle_site_ads(void)
 	nsurl *url;
 	if (window_list == NULL)
 		return;
-	url = browser_window_access_url(window_list->bw);
+	url = webos_site_page();
 	site_ads_set(url, !site_ads_allowed(url), !webos_private);
 	webos_site_state(url);
-	browser_window_reload(window_list->bw, true);
+	webos_site_again(url, true);
 }
 
 void webos_gui_toggle_site_js(void)
@@ -1858,7 +1896,7 @@ void webos_gui_toggle_site_js(void)
 	char *key;
 	if (window_list == NULL)
 		return;
-	url = browser_window_access_url(window_list->bw);
+	url = webos_site_page();
 	key = site_js_key(url);
 	if (key == NULL)
 		return;
@@ -1867,7 +1905,7 @@ void webos_gui_toggle_site_js(void)
 	      site_js_effective(key) ? "on" : "off", key);
 	free(key);
 	webos_site_state(url);
-	browser_window_reload(window_list->bw, false);
+	webos_site_again(url, false);
 }
 #endif
 
@@ -4974,7 +5012,7 @@ static int webos_url_strip(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	/* (the page on its way, if one is) */
 	u = browser_window_loading_url(gw->bw);
 	if (u == NULL)
-		u = browser_window_access_url(gw->bw);
+		u = browser_window_page_url(gw->bw);
 	if (u == NULL)
 		return r;
 	free(gw->url_kept);
@@ -5426,7 +5464,7 @@ static void webos_back_update(void *p)
 /** The window under a closed one is on screen again */
 static void webos_window_show(struct gui_window *gw)
 {
-	nsurl *u = browser_window_access_url(gw->bw);
+	nsurl *u = browser_window_page_url(gw->bw);
 
 	webos_keyboard_dismiss();
 	fbtk_set_mapping(gw->window, true);
@@ -5487,6 +5525,10 @@ gui_window_create(struct browser_window *bw,
 	return gw;
 }
 
+#ifdef __webos__
+static void webos_screen_update(bool again);
+#endif
+
 static void
 gui_window_destroy(struct gui_window *gw)
 {
@@ -5514,6 +5556,9 @@ gui_window_destroy(struct gui_window *gw)
 		framebuffer_schedule(0, webos_back_update, NULL);
 #endif
 	gui_window_remove_from_window_list(gw);
+#ifdef __webos__
+	webos_screen_update(false);
+#endif
 
 	fbtk_destroy_widget(gw->window);
 
@@ -5763,6 +5808,42 @@ throbber_advance(void *pw)
 static void webos_progress_hide(void *pw);
 
 
+/* when the user last touched the page or a key, or asked for an address */
+static uint64_t webos_user_time;
+
+/* exported interface documented in webos.h */
+void webos_gui_user_active(void)
+{
+	nsu_getmonotonic_ms(&webos_user_time);
+}
+
+/**
+ * Keep the screen on for as long as the page in front loads: webOS starts to
+ * count its time only after that.  Not for a page that goes on loading by
+ * itself (a live page that reloads): WEBOS_SCREEN_MS after the last touch the
+ * screen may go off all the same.  (app.js has the same limit for one load.)
+ *
+ * \param again  a load begins: tell the card even if it knows
+ */
+#define WEBOS_SCREEN_MS (180 * 1000)
+static void webos_screen_update(bool again)
+{
+	static bool told;
+	struct gui_window *g = window_list;
+	bool on = g != NULL && (g->page_loading || !g->progress_capped);
+	uint64_t now;
+
+	nsu_getmonotonic_ms(&now);
+	if (webos_user_time == 0)
+		webos_user_time = now;	/* (just started) */
+	if (on && now - webos_user_time > WEBOS_SCREEN_MS)
+		on = false;
+	if (on == told && !(again && on))
+		return;
+	told = on;
+	webos_js_call("keepScreenOn", on ? "1" : "0");
+}
+
 /* The button in the address bar stops for as long as the page loads or the
  * load bar moves, and reloads after */
 static void
@@ -5770,6 +5851,7 @@ webos_stop_button(struct gui_window *g)
 {
 	bool stop = g->page_loading || !g->progress_capped;
 
+	webos_screen_update(false);
 	if (stop == g->stop_shown || g->reload == NULL)
 		return;
 	g->stop_shown = stop;
@@ -6116,11 +6198,13 @@ gui_window_start_throbber(struct gui_window *g)
 				NSURL_PORT | NSURL_PATH, &at, &l) ==
 				NSERROR_OK)
 			fprintf(stderr, "LOAD url=%.200s\n", at);
+			fprintf(stderr, "ASKED as %s\n", user_agent_kind());
 		free(at);
 	}
 	g->progress_capped = false;
 	g->page_loading = true;
 	webos_stop_button(g);
+	webos_screen_update(true);
 	g->progress_shown = false;
 	g->progress_base = fetch_count_over;
 	g->progress_seen = g->progress_quiet = g->progress_settle = 0;

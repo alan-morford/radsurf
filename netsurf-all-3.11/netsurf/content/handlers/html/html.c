@@ -2132,7 +2132,8 @@ bool html_can_begin_conversion(html_content *htmlc)
 
 	for (i = 0; i != htmlc->stylesheet_count; i++) {
 		/* Cannot begin conversion if the stylesheets are modified */
-		if (htmlc->stylesheets[i].modified)
+		if (htmlc->stylesheets[i].modified &&
+		    !htmlc->stylesheets[i].unused)
 			return false;
 	}
 

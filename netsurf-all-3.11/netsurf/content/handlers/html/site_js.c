@@ -13,6 +13,7 @@
 
 #include "utils/nsurl.h"
 #include "utils/nsoption.h"
+#include "utils/useragent.h"
 #include "html/site_js.h"
 
 #ifdef __webos__
@@ -28,7 +29,9 @@ struct site_js {
 
 static struct site_js *list;
 static size_t count, cap;
+#ifndef __webos__
 static bool loaded;
+#endif
 
 static struct site_js *site_js_find(const char *host)
 {
@@ -65,9 +68,18 @@ static void site_js_load(void)
 {
 	char line[300];
 	FILE *f;
+#ifdef __webos__
+	static struct site_file was;
+	/* another window may have changed it: each is a process */
+	if (!site_file_changed(SITE_JS_FILE, &was))
+		return;
+	while (count > 0)
+		free(list[--count].host);
+#else
 	if (loaded)
 		return;
 	loaded = true;
+#endif
 	if (SITE_JS_FILE == NULL || (f = fopen(SITE_JS_FILE, "r")) == NULL)
 		return;
 	while (fgets(line, sizeof line, f) != NULL) {

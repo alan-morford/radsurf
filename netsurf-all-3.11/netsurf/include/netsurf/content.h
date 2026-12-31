@@ -106,6 +106,9 @@ const uint8_t *content_get_source_data(struct hlcache_handle *h, size_t *size);
  */
 long content_get_http_code(struct hlcache_handle *h);
 
+/** A header a content came with, or NULL. */
+const char *content_get_header(struct hlcache_handle *h, const char *name);
+
 
 /**
  * Retrieve title associated with content

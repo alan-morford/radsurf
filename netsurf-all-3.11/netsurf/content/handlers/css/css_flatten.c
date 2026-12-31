@@ -1037,6 +1037,21 @@ static bool held_balanced(const struct css_flatten *f, bool url)
 	return d == 0;
 }
 
+/* can an '@' here begin an at-rule? Not inside an address as in
+ * url(https://cdn.example/@scope/a.png), the rest of the sheet was lost */
+static bool at_rule_place(const struct css_flatten *f)
+{
+	switch (f->prev) {
+	case 0:		/* the beginning, or after a comment */
+	case ' ': case '\t': case '\n': case '\r': case '\f':
+	case ';': case '{': case '}':
+	case '>':	/* "-->" */
+		return f->skip > 0 || style_parent(f) == NULL ||
+				held_balanced(f, false);
+	}
+	return false;
+}
+
 /* the selector list s nested in par, as one not nested; NULL if too long */
 static char *nest_selector(const char *par, const char *s, size_t len)
 {
@@ -2503,7 +2518,7 @@ long css_flatten_chunk(struct css_flatten *f, const char *in, size_t len,
 			f->quote = c;
 			break;
 		case '@':
-			if (!ident_char(f->prev)) {
+			if (at_rule_place(f)) {
 				sel_flush(f);
 				f->mode = M_PRELUDE;
 				f->kw_done = false;

@@ -824,6 +824,25 @@
       if (d) return d;
       return NOSHOW.test(e.tagName) ? 'none' : BLOCKTAG.test(e.tagName) ? 'block' : 'inline';
     }
+    /* is it as wide as its contents: an item of a flex row with nothing
+     * else to go by (not "flex: 1")? Google's bar measures its logo so and
+     * keeps the answer as a min-width; the page's width pushed all else off
+     * the screen. (Styles cost time before the first layout: not for long) */
+    var fitSpent = 0;
+    function fits(el) {
+      var p = el.parentElement, t = Date.now(), r = false, cs, ps;
+      if (!p || fitSpent > 150) return false;
+      try {
+        ps = win.getComputedStyle(p);
+        if (/^(inline-)?flex$/.test(ps.display) && !/^column/.test(ps.flexDirection)) {
+          cs = win.getComputedStyle(el);
+          r = /^(auto|content)?$/.test(cs.flexBasis || '') && !/[\d.]+%/.test((el.style && el.style.width) || '') &&
+            (!(parseFloat(cs.flexGrow) > 0) || p.childElementCount > 1);
+        }
+      } catch (x) {}
+      fitSpent += Date.now() - t;
+      return r;
+    }
     function est(el) {
       if (!el || el.nodeType !== 1 || !el.isConnected) return null;
       var now = Date.now(), c = EST.get(el);
@@ -852,6 +871,7 @@
         var h = 0, sw = el.style && /^[\d.]+px$/.test(el.style.width) ? parseFloat(el.style.width) : -1;
         if (sw >= 0 && (blocky || /inline-|^inline-block/.test(d0))) w = sw;
         if (el.style && /^[\d.]+px$/.test(el.style.height)) h = parseFloat(el.style.height);
+        if (blocky && sw < 0 && w > 0 && !win.__nsrect(doc.documentElement) && fits(el)) { w = 0; againLater(); }
         v = [x, y, w, h, 0, 0, 0, 0, w, h, blocky ? 0 : 1];
       }
       EST.set(el, { t: now, v: v });
@@ -871,16 +891,18 @@
     var askedEarly = false;
     function contentRect(el) {
       var a = rect(el);
-      if (a && !askedEarly && !win.__nsrect(doc.documentElement)) {
-        askedEarly = true;
-        var tries = 0, wait = function () {
-          if (win.__nsrect(doc.documentElement)) {
-            try { win.dispatchEvent(new win.Event('resize')); } catch (x) {}
-          } else if (++tries < 300) setTimeout(wait, 100);
-        };
-        setTimeout(wait, 50);
-      }
+      if (a && !win.__nsrect(doc.documentElement)) againLater();
       return a;
+    }
+    function againLater() {
+      if (askedEarly) return;
+      askedEarly = true;
+      var tries = 0, wait = function () {
+        if (win.__nsrect(doc.documentElement)) {
+          try { win.dispatchEvent(new win.Event('resize')); } catch (x) {}
+        } else if (++tries < 300) setTimeout(wait, 100);
+      };
+      setTimeout(wait, 50);
     }
     /* elementFromPoint: the tap hit test on the current layout */
     if (DP && typeof win.__nselementFromPoint === 'function') {
@@ -933,12 +955,17 @@
         if (h === 'center') return (e0 + e1 - p0 - p1) / 2;
         return e0 < p0 && e1 > p1 ? 0 : e0 < p0 || e1 - e0 > p1 - p0 ? e0 - p0 : e1 > p1 ? e1 - p1 : 0;
       };
-      for (var up = this.parentElement; up && !winScrolls(up); up = up.parentElement) {
+      /* (what is fixed to the screen moves with neither the page nor the
+       * boxes its element is in: Spotify's player bar) */
+      var fixed = function (e) { return win.getComputedStyle(e).position === 'fixed'; }, stay = fixed(this);
+      for (var up = this.parentElement; !stay && up && !winScrolls(up); up = up.parentElement) {
+        stay = fixed(up);
         var at = elScroll(up), b;
         if (!at || !(b = rect(up))) continue;
         var dy = need(b[1] + b[5], b[1] + b[3] - b[7], a[1], a[1] + a[3], how), dx = need(b[0] + b[4], b[0] + b[2] - b[6], a[0], a[0] + a[2], side);
         if (dx || dy) { elScroll(up, at[0] + dx, at[1] + dy); a = rect(this) || a; }
       }
+      if (stay) return;
       if (how === 'nearest') {
         var ny = need(0, v[1], a[1], a[1] + a[3], how);
         if (ny) win.__nsscrollto(doc, v[2], Math.max(0, v[3] + ny));
@@ -8808,6 +8835,12 @@
     SP.getCTM = SP.getScreenCTM = function () { return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0, inverse: function () { return this; }, multiply: function (m) { return m; } }; };
     SP.createSVGPoint = function () { return { x: 0, y: 0, matrixTransform: function () { return { x: this.x, y: this.y }; } }; };
     SP.beginElement = SP.endElement = function () {};
+    /* (animations do not run here; the state is kept for pages that ask) */
+    SP.pauseAnimations = function () { this.__nsPaused = true; };
+    SP.unpauseAnimations = function () { this.__nsPaused = false; };
+    SP.animationsPaused = function () { return !!this.__nsPaused; };
+    SP.getCurrentTime = function () { return 0; };
+    SP.setCurrentTime = function () {};
     force(win, 'SVGElement', SVGElement);
     ['SVGSVGElement', 'SVGGraphicsElement', 'SVGRectElement', 'SVGTextContentElement', 'SVGTextElement', 'SVGPathElement', 'SVGGElement', 'SVGCircleElement'].forEach(function (k) {
       var C = function () { throw new TypeError('Illegal constructor'); };

@@ -1,0 +1,14 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>style media changed after insertion</title></head><body>
+<p id="r">running</p><div id="a" class="a">a</div><div id="b" class="b">b</div><div id="c" class="c">c</div><div id="d" class="d">d</div>
+<script>
+/* Next.js puts a page's styles in with media="x" and takes the attribute away
+ * when the page shows (soundcloud.com, 2026-12-30) */
+function put(css,media){var s=document.createElement('style');if(media)s.setAttribute('media',media);s.appendChild(document.createTextNode(css));document.head.appendChild(s);return s}
+var A=put('.a{width:111px}','x'),B=put('.b{width:122px}','x'),C=put('.c{width:133px}',null),D=put('.d{width:144px}','print');
+function w(i){return document.getElementById(i).offsetWidth}
+setTimeout(function(){var o=[],t=function(n,ok,v){o.push((ok?'PASS ':'FAIL ')+n+' '+v)};
+t('media x is off',w('a')!==111&&w('b')!==122,w('a'));t('no media is on',w('c')===133,w('c'));
+A.removeAttribute('media');B.setAttribute('media','all');C.setAttribute('media','x');D.media='screen';
+setTimeout(function(){t('removed',w('a')===111,w('a'));t('set to all',w('b')===122,w('b'));t('set to x',w('c')!==133,w('c'));t('property',w('d')===144,w('d'));
+A.setAttribute('media','x');setTimeout(function(){t('off again',w('a')!==111,w('a'));o.forEach(function(x){console.log('SMT '+x)});document.getElementById('r').textContent=o.join(' / ');console.log('SMT done')},600)},600)},600);
+</script></body></html>

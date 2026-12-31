@@ -141,6 +141,9 @@ void webos_set_screen_height(int h);
 /** the keyboard was shown or hidden by the system / user */
 void webos_keyboard_state(bool shown);
 
+/** the user did something: a page that loads now keeps the screen on */
+void webos_gui_user_active(void);
+
 /* hybrid (Enyo app + plugin) bridge */
 void webos_js_init(void);
 void webos_js_poll(void);
@@ -264,6 +267,8 @@ struct nsurl;
 void webos_relay_start(struct nsurl *url, struct nsurl *referer, bool sound,
 		void (*ready)(const char *url, const char *why));
 void webos_relay_stop(void);
+/** how long the stream being served is, in seconds; < 0: not known, live */
+double webos_relay_length(void);
 
 /** text into a JSON string at out + o; the new o */
 size_t webos_json_put(char *out, size_t o, size_t size, const char *s);

@@ -1180,6 +1180,7 @@ static void webos_install_stage_dump(void)
 #include <dirent.h>
 #include "utils/nsoption.h"
 #include "utils/nsurl.h"
+#include "utils/useragent.h"
 #include "netsurf/url_db.h"
 #include "netsurf/cookie_db.h"
 #include "content/urldb.h"
@@ -1492,9 +1493,13 @@ static void webos_prefs_refresh(void)
 	pthread_mutex_unlock(&jsq_lock);
 }
 
+/** the preferences file as this window knows it */
+static struct site_file prefs_file;
+
 static void webos_prefs_save(void)
 {
 	nsoption_write(WEBOS_USER_DIR "/Choices", NULL, NULL);
+	(void) site_file_changed(WEBOS_USER_DIR "/Choices", &prefs_file);
 	webos_prefs_refresh();
 }
 
@@ -1573,6 +1578,38 @@ static void rm_tree(const char *path)
 	}
 	closedir(d);
 	rmdir(path);
+}
+
+/* Take over preferences another window saved while this one was away: each is
+ * a process, and the next to save would put its old ones back. */
+static void webos_prefs_again(void)
+{
+	static const enum nsoption_e ids[] = {
+		NSOPTION_enable_javascript, NSOPTION_foreground_images,
+		NSOPTION_background_images, NSOPTION_block_advertisements,
+		NSOPTION_do_not_track, NSOPTION_webos_mobile_ua,
+		NSOPTION_prefer_dark_mode, NSOPTION_font_size,
+		NSOPTION_search_provider,
+	};
+	bool dark = nsoption_bool(prefer_dark_mode);
+	int size = nsoption_int(font_size);
+	int find = nsoption_int(search_provider);
+	unsigned int i;
+
+	if (!site_file_changed(WEBOS_USER_DIR "/Choices", &prefs_file))
+		return;
+	/* (what is as it is by default is not in the file) */
+	for (i = 0; i < sizeof ids / sizeof ids[0]; i++)
+		nsoptions[ids[i]].value = nsoptions_default[ids[i]].value;
+	nsoption_read(WEBOS_USER_DIR "/Choices", NULL);
+	webos_prefs_refresh();
+	if (find != nsoption_int(search_provider))
+		search_web_select_provider(nsoption_int(search_provider));
+	if (dark != nsoption_bool(prefer_dark_mode))
+		css_set_prefer_dark(nsoption_bool(prefer_dark_mode));
+	if (dark != nsoption_bool(prefer_dark_mode) ||
+	    size != nsoption_int(font_size))
+		webos_gui_reload(dark != nsoption_bool(prefer_dark_mode));
 }
 
 static void webos_set_pref(const char *name, const char *value)
@@ -2547,6 +2584,7 @@ static void webos_run_command(char **a)
 	}
 	NSLOG(netsurf, INFO, "js command %s(%s, %s)", a[0], a[1], a[2]);
 	if (strcmp(a[0], "navigate") == 0) {
+		webos_gui_user_active();
 		webos_gui_navigate(a[1]);
 	} else if (strcmp(a[0], "search") == 0) {
 		webos_gui_search(a[1]);
@@ -2609,8 +2647,11 @@ static void webos_run_command(char **a)
 	} else if (strcmp(a[0], "cardHidden") == 0) {
 		framebuffer_schedule(a[1][0] == '1' ? 3000 : -1,
 				     webos_bg_trim, NULL);
-		if (a[1][0] != '1')
+		if (a[1][0] != '1') {
 			webos_video_back(false);
+			webos_prefs_again();
+			webos_gui_site_refresh();
+		}
 	} else if (strcmp(a[0], "audioState") == 0) {
 		webos_audio_told(a[1]);
 	} else if (strcmp(a[0], "videoFailed") == 0) {
@@ -2692,6 +2733,7 @@ void webos_user_options(void)
 {
 	/* user preferences, written by the preferences view */
 	nsoption_read(WEBOS_USER_DIR "/Choices", NULL);
+	(void) site_file_changed(WEBOS_USER_DIR "/Choices", &prefs_file);
 	css_set_prefer_dark(nsoption_bool(prefer_dark_mode));
 	if (access(WEBOS_USER_DIR "/cache.clear", F_OK) == 0) {
 		rm_tree(WEBOS_USER_DIR "/cache");

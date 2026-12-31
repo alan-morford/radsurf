@@ -1,0 +1,26 @@
+<!DOCTYPE html><title>styles moved and added by rule (emotion, styled-components)</title>
+<body><style id=s1 data-emotion="tux a">.a{width:101px}</style><div class=a id=a>a</div>
+<div id=root><style id=s2 data-emotion="tux b">.b{width:102px}</style><div class=b id=b>b</div></div>
+<div class=c id=c>c</div><div class=d id=d>d</div><div class=e id=e>e</div><div class=f id=f>f</div><div class=g id=g>g</div>
+<script>
+var out=[],W=function(i){return document.getElementById(i).offsetWidth};function ck(n,ok){out.push((ok?'ok ':'BAD ')+n)}
+function run(){
+ ck('start',W('a')==101&&W('b')==102);
+ var s1=document.getElementById('s1'),s2=document.getElementById('s2');
+ document.head.appendChild(s1);document.head.appendChild(s2);
+ setTimeout(function(){ck('moved to head',W('a')==101&&W('b')==102);
+  var s=document.createElement('style');s.setAttribute('data-emotion','css');s.appendChild(document.createTextNode(''));document.head.appendChild(s);
+  s.sheet.insertRule('.c{width:103px}',s.sheet.cssRules.length);s.sheet.insertRule('.d{width:104px}',s.sheet.cssRules.length);
+  var t=document.createElement('style');document.head.insertBefore(t,s);t.sheet.insertRule('.e{width:105px}',0);
+  setTimeout(function(){ck('rules inserted',W('c')==103&&W('d')==104&&W('e')==105);
+   var r=document.getElementById('root'),h=r.innerHTML;r.textContent='';
+   var n=document.createElement('div');n.className='b';n.id='b';n.textContent='b';r.appendChild(n);
+   setTimeout(function(){ck('root rebuilt, style in head',W('b')==102);
+    s.sheet.insertRule('.f{width:106px}',s.sheet.cssRules.length);
+    setTimeout(function(){ck('one more rule',W('f')==106&&W('c')==103);
+     var u=document.createElement('style');u.textContent='.g{width:107px}';document.head.appendChild(u);document.head.appendChild(u);
+     setTimeout(function(){ck('appended twice',W('g')==107);
+      [].slice.call(document.querySelectorAll('style[data-emotion]')).forEach(function(x){document.head.appendChild(x)});
+      setTimeout(function(){ck('all moved again',W('a')==101&&W('b')==102);console.log('STYLEMOVED '+out.join(', '))},300)},300)},300)},300)},300)},300)}
+setTimeout(run,500);
+</script>

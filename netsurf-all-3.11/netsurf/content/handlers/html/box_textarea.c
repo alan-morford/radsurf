@@ -338,6 +338,27 @@ static void box_textarea_placeholder_style(struct box *box)
 }
 
 /* Exported interface, documented in box_textarea.h */
+void box_textarea_placeholder_text(struct box *box, struct dom_node *node)
+{
+	dom_string *ph = NULL;
+
+	if (box->gadget == NULL || (box->gadget->type != GADGET_TEXTBOX &&
+			box->gadget->type != GADGET_PASSWORD &&
+			box->gadget->type != GADGET_TEXTAREA) ||
+			box->gadget->data.text.ta == NULL)
+		return;
+
+	if (dom_element_get_attribute(node, corestring_dom_placeholder,
+			&ph) != DOM_NO_ERR)
+		ph = NULL;
+	textarea_set_placeholder(box->gadget->data.text.ta,
+			ph != NULL ? dom_string_data(ph) : NULL,
+			ph != NULL ? dom_string_byte_length(ph) : 0);
+	if (ph != NULL)
+		dom_string_unref(ph);
+}
+
+/* Exported interface, documented in box_textarea.h */
 bool box_textarea_create_textarea(html_content *html,
 		struct box *box, struct dom_node *node)
 {
@@ -431,6 +452,7 @@ bool box_textarea_create_textarea(html_content *html,
 		    (ta_flags & m)) {
 			if (dom_text != NULL)
 				dom_string_unref(dom_text);
+			box_textarea_placeholder_text(box, node);
 			box_textarea_placeholder_style(box);
 			return true;
 		}
@@ -480,17 +502,8 @@ bool box_textarea_create_textarea(html_content *html,
 		return false;
 	box_textarea_max_length(gadget);
 
-	{
-		dom_string *ph = NULL;
-		if (dom_element_get_attribute(node, corestring_dom_placeholder,
-				&ph) == DOM_NO_ERR && ph != NULL) {
-			textarea_set_placeholder(gadget->data.text.ta,
-					dom_string_data(ph),
-					dom_string_byte_length(ph));
-			dom_string_unref(ph);
-		}
-		box_textarea_placeholder_style(box);
-	}
+	box_textarea_placeholder_text(box, node);
+	box_textarea_placeholder_style(box);
 
 	return true;
 }

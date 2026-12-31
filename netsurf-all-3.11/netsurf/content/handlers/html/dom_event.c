@@ -42,6 +42,7 @@
 #include "html/object.h"
 #include "html/css.h"
 #include "html/box.h"
+#include "html/box_textarea.h"
 #include "html/box_construct.h"
 #include "html/form_internal.h"
 #include "html/dom_event.h"
@@ -631,6 +632,7 @@ static void html_texty_element_update(html_content *htmlc, dom_node *node)
 		return; /* No gadget yet (under construction perhaps?) */
 	}
 	form_gadget_sync_with_dom(box->gadget);
+	box_textarea_placeholder_text(box, node);
 	/* And schedule a redraw for the box */
 	html__redraw_a_box(htmlc, box);
 }

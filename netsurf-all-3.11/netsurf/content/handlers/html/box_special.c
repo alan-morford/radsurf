@@ -3064,6 +3064,14 @@ convert_special_elements(dom_node *node,
 		res = box_audio(node, content, box, convert_children);
 		break;
 
+	case DOM_HTML_ELEMENT_TYPE_PROGRESS:
+	case DOM_HTML_ELEMENT_TYPE_METER:
+		/* a bar (html_redraw_bar): what is inside is for browsers
+		 * that do not know them */
+		*convert_children = false;
+		res = true;
+		break;
+
 	case DOM_HTML_ELEMENT_TYPE_VIDEO:
 		res = box_video(node, content, box, convert_children);
 		break;

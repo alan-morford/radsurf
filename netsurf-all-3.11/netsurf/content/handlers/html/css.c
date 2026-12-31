@@ -266,18 +266,6 @@ html_create_style_element(html_content *c, dom_node *style)
 		dom_string_unref(val);
 	}
 
-	/* media contains 'screen' or 'all' or not present */
-	exc = dom_element_get_attribute(style, corestring_dom_media, &val);
-	if (exc == DOM_NO_ERR && val != NULL) {
-		if (strcasestr(dom_string_data(val), "screen") == NULL &&
-				strcasestr(dom_string_data(val),
-						"all") == NULL) {
-			dom_string_unref(val);
-			return NULL;
-		}
-		dom_string_unref(val);
-	}
-
 	/* Extend array */
 	stylesheets = realloc(c->stylesheets,
 			      sizeof(struct html_stylesheet) *
@@ -367,7 +355,8 @@ static void html_css_process_modified_styles(void *pw)
 	bool all_done = true;
 
 	for (i = 0, s = c->stylesheets; i != c->stylesheet_count; i++, s++) {
-		if (c->stylesheets[i].modified) {
+		/* (one that does not apply is parsed when it does) */
+		if (c->stylesheets[i].modified && !c->stylesheets[i].unused) {
 			all_done &= html_css_process_modified_style(c, s);
 		}
 	}
@@ -412,6 +401,33 @@ static bool html_css_in_template(dom_node *node)
 	return in;
 }
 
+/**
+ * Does a <style> apply?  Its media attribute can change at any time: Next.js
+ * puts a page's styles in with media="x" and takes that away to show them.
+ */
+static void html_css_style_applies(html_content *c, struct html_stylesheet *s)
+{
+	dom_string *val = NULL;
+	bool unused = html_css_in_template(s->node);
+
+	if (!unused &&
+	    dom_element_get_attribute(s->node, corestring_dom_media, &val) ==
+			DOM_NO_ERR && val != NULL) {
+		unused = dom_string_byte_length(val) != 0 &&
+			!html_media_matches(s->node, dom_string_data(val));
+		dom_string_unref(val);
+	}
+	if (s->unused == unused)
+		return;
+	s->unused = unused;
+	if (!unused && s->modified)
+		guit->misc->schedule(0, html_css_process_modified_styles, c);
+#ifdef __webos__
+	if (c->had_initial_layout)
+		html_webos_tree_changed(c);
+#endif
+}
+
 bool html_css_update_style(html_content *c, dom_node *style)
 {
 	unsigned int i;
@@ -441,6 +457,7 @@ bool html_css_update_style(html_content *c, dom_node *style)
 	}
 
 	s->modified = true;
+	html_css_style_applies(c, s);
 
 	guit->misc->schedule(0, html_css_process_modified_styles, c);
 
@@ -452,8 +469,6 @@ bool html_css_update_style(html_content *c, dom_node *style)
 bool html_css_process_style(html_content *c, dom_node *node)
 {
 	unsigned int i;
-	dom_string *val;
-	dom_exception exc;
 	struct html_stylesheet *s;
 
 	/* Find sheet */
@@ -467,18 +482,7 @@ bool html_css_process_style(html_content *c, dom_node *node)
 		return false;
 	}
 
-	if (html_css_in_template(node))
-		s->unused = true;
-
-	exc = dom_element_get_attribute(node, corestring_dom_media, &val);
-	if (exc == DOM_NO_ERR && val != NULL) {
-		if (strcasestr(dom_string_data(val), "screen") == NULL &&
-				strcasestr(dom_string_data(val),
-						"all") == NULL) {
-			s->unused = true;
-		}
-		dom_string_unref(val);
-	}
+	html_css_style_applies(c, s);
 
 	return true;
 }
@@ -731,11 +735,17 @@ void html_css_links_media(html_content *htmlc)
 	for (i = STYLESHEET_START; i < htmlc->stylesheet_count; i++) {
 		dom_node *node = htmlc->stylesheets[i].node;
 
-		if (node == NULL || htmlc->stylesheets[i].url == NULL ||
-		    html_css_link_find(htmlc, node) != i ||
+		if (node == NULL ||
 		    dom_html_element_get_tag_type(node, &tag) != DOM_NO_ERR ||
-		    tag != DOM_HTML_ELEMENT_TYPE_LINK ||
 		    !html_css_has_media(node))
+			continue;
+		if (tag == DOM_HTML_ELEMENT_TYPE_STYLE) {
+			html_css_style_applies(htmlc, &htmlc->stylesheets[i]);
+			continue;
+		}
+		if (tag != DOM_HTML_ELEMENT_TYPE_LINK ||
+		    htmlc->stylesheets[i].url == NULL ||
+		    html_css_link_find(htmlc, node) != i)
 			continue;
 		html_css_process_link(htmlc, node, false);
 	}
@@ -1293,8 +1303,10 @@ bool html_css_big_style_settling(html_content *c)
 			}
 		}
 		/* its earlier text goes on styling the page until this is
-		 * ready: that will do if it is most of it */
-		if (size > 256 * 1024 && had < size / 2)
+		 * ready: that will do if it is most of it.  (Smaller ones
+		 * are ready within html_webos_rebox()'s shorter wait;
+		 * IMDb's 228 kB was not, and its menu lay open meanwhile) */
+		if (size > 32 * 1024 && had < size / 2)
 			return true;
 	}
 	return false;

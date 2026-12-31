@@ -337,6 +337,7 @@ static void nsweb_dreq_cb(const fetch_msg *msg, void *p)
 		fprintf(stderr, "page fetch %d failed: %s\n", r->id,
 			msg->type == FETCH_ERROR && msg->data.error ?
 			msg->data.error : "timed out");
+		nsweb_log_url("page fetch failed", r->url);
 		r->f = NULL;
 		nsweb_dreq_finish(r, 0);
 		break;
@@ -701,6 +702,7 @@ static duk_ret_t nsweb_audio(duk_context *ctx)
 	const char *cmd = duk_to_string(ctx, 2);
 	bool hold = strcmp(cmd, "load") == 0;
 	uint64_t now;
+	static uint64_t used;	/* the tap that began the last one */
 
 	duk_push_boolean(ctx, false);
 	if (c == NULL || c->webos_closed)
@@ -709,14 +711,19 @@ static duk_ret_t nsweb_audio(duk_context *ctx)
 		webos_audio_command(c, id, cmd, duk_to_number(ctx, 3));
 	} else {
 		nsu_getmonotonic_ms(&now);
+		/* (a slow page may take longer to get its sound ready: one
+		 * per tap then) */
 		if (!webos_audio_owned(c) && (c->webos_tap_ms == 0 ||
-				now - c->webos_tap_ms > 8000))
+				(now - c->webos_tap_ms > 8000 &&
+				 (now - c->webos_tap_ms > 30000 ||
+				  used == c->webos_tap_ms))))
 			return 1;
 		/* (another page's sound only gives way to one that plays) */
 		if (hold && webos_audio_busy(c)) {
 			duk_push_int(ctx, 2);
 			return 1;
 		}
+		used = c->webos_tap_ms;
 		webos_audio_play(c, n, id, duk_to_string(ctx, 3),
 				nsurl_access(content_get_url(&c->base)),
 				duk_to_boolean(ctx, 4), duk_to_number(ctx, 5),

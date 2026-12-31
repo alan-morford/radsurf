@@ -15,7 +15,8 @@
  * fetches them and serves them as one endless MP4 on the loopback address,
  * under a name nobody can guess.  Nothing is decoded: frames are taken out
  * of the pieces (MPEG-TS, MP4 or bare AAC) and put in fragments with video
- * and sound together.  At most two pieces of a stream are held.
+ * and sound together.  At most two pieces of a stream are held.  Sound in
+ * pieces of MP3 is one MP3 again when they are joined.
  *
  * The player's demuxer is old: it goes by the frames' lengths, not by the
  * fragments' times, and takes the place of a second track in a fragment to
@@ -152,6 +153,7 @@ static struct {
 	bool on, started, sent_any;
 	bool want_sound;	/* there need not be a video */
 	bool raw;		/* TS is passed on as it is */
+	bool mp3;		/* (raw:) not TS, but MP3 */
 	void (*ready)(const char *url, const char *why);
 	nsurl *referer;
 	struct stream v, a;	/* (sound alone is v) */
@@ -1774,6 +1776,26 @@ static size_t id3_read(const uint8_t *b, size_t n, struct mark *m)
 	return at;
 }
 
+/* whether a piece is MP3: its frames can be passed on as they are */
+static bool mp3_is(const uint8_t *b, size_t n)
+{
+	struct mark m;
+	size_t at = id3_read(b, n, &m);
+
+	return n - at >= 4 && b[at] == 0xff && (b[at + 1] & 0xe6) == 0xe2 &&
+		(b[at + 2] & 0xf0) != 0xf0 && (b[at + 2] & 0x0c) != 0x0c;
+}
+
+/* a piece of MP3 without the tags before it, which are not for the player */
+static void mp3_fix(uint8_t *b, size_t *len)
+{
+	struct mark m;
+	size_t at = id3_read(b, *len, &m);
+
+	memmove(b, b + at, *len - at);
+	*len -= at;
+}
+
 /* the frames of a loaded piece that is not MP4 */
 static const char *ts_open(struct stream *t, struct slot *s)
 {
@@ -1785,6 +1807,11 @@ static const char *ts_open(struct stream *t, struct slot *s)
 	const char *bad = NULL;
 	bool other = false, bare = n >= 10 && b[0] != 0x47;
 
+	if (bare && !R.started && R.want_sound && t == &R.v &&
+	    R.a.url == NULL && mp3_is(b, n)) {
+		R.raw = R.mp3 = true;
+		return NULL;
+	}
 	if (bare && memcmp(b, "ID3", 3) != 0 &&
 	    !(b[0] == 0xff && (b[1] & 0xf6) == 0xf0))
 		return "Can't play this stream yet";
@@ -2242,7 +2269,9 @@ static const char *stream_pump(struct stream *t)
 	if (s[0].state == 3 && (t == &R.v || R.v.timed)) {
 		bad = R.raw ? NULL : t->map_use >= 0 ?
 			mp4_open(t, &s[0]) : ts_open(t, &s[0]);
-		if (bad == NULL && R.raw)
+		if (bad == NULL && R.mp3)
+			mp3_fix(s[0].l.buf, &s[0].l.len);
+		else if (bad == NULL && R.raw)
 			bad = ts_fix(s[0].l.buf, &s[0].l.len, &s[0].p);
 		if (bad == NULL) {
 			s[0].state = 4;
@@ -2608,7 +2637,7 @@ static void conn_read(void)
 	}
 	snprintf(ok, sizeof ok, "HTTP/1.1 200 OK\r\nContent-Type: %s\r\n"
 		"Cache-Control: no-store\r\nConnection: close\r\n\r\n",
-		R.raw ? "video/mp2t" : R.vc.stsd == NULL ? "audio/mp4" :
+		R.mp3 ? "audio/mpeg" : R.raw ? "video/mp2t" : R.vc.stsd == NULL ? "audio/mp4" :
 		"video/mp4");
 	put((const uint8_t *) ok, strlen(ok), &at);
 	if (head || R.fd < 0) {
@@ -2709,6 +2738,19 @@ static void relay_step(void *p)
 		list_get(t);
 	}
 	framebuffer_schedule(wait, relay_step, NULL);
+}
+
+/* exported interface documented in webos.h */
+double webos_relay_length(void)
+{
+	double all = 0;
+	int i;
+
+	if (!R.on || R.v.list.n == 0 || !R.v.list.ended)
+		return -1;
+	for (i = 0; i < R.v.list.n; i++)
+		all += R.v.list.p[i].dur;
+	return all;
 }
 
 /* exported interface documented in webos.h */

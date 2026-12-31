@@ -27259,8 +27259,6 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
 
     if (token_is_pseudo_keyword(s, JS_ATOM_of)) {
         is_for_of = true;
-        break_entry.has_iterator = true;
-        break_entry.drop_count += 2;
         if (has_initializer)
             goto initializer_error;
     } else if (s->token.val == TOK_IN) {
@@ -27277,12 +27275,18 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
     }
     if (next_token(s))
         return -1;
+    /* NetSurf: a yield in the expression can return: then there is no
+       iterator (nor object) of this loop to close or drop yet */
+    break_entry.drop_count = 0;
     if (is_for_of) {
         if (js_parse_assign_expr(s))
             return -1;
+        break_entry.has_iterator = true;
+        break_entry.drop_count = 3;
     } else {
         if (js_parse_expr(s))
             return -1;
+        break_entry.drop_count = 1;
     }
     /* close the scope after having evaluated the expression so that
        the TDZ values are in the closures */

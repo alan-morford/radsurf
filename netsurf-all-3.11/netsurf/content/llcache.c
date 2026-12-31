@@ -48,6 +48,7 @@
 #include "utils/time.h"
 #include "utils/http.h"
 #include "utils/nsoption.h"
+#include "utils/useragent.h"
 #include "netsurf/misc.h"
 #include "desktop/gui_internal.h"
 
@@ -184,6 +185,8 @@ struct llcache_object {
 	struct cert_chain *chain;    /**< Certificate chain from the fetch */
 
 	long http_code;		     /**< HTTP response status, or 0 */
+
+	uint32_t agent;		     /**< which user agent asked for it, or 0 */
 
 	llcache_store_state store_state; /**< where the data for the object is stored */
 
@@ -766,6 +769,9 @@ static inline void llcache_invalidate_cache_control_data(llcache_object *object)
 	object->cache.max_age = INVALID_AGE;
 }
 
+/** the header, of our own, that keeps which user agent asked for an object */
+#define AGENT_HEADER "X-RadSurf-Agent"
+
 /**
  * Process a fetch header
  *
@@ -1120,6 +1126,43 @@ static nserror llcache_object_refetch(llcache_object *object)
 	return res;
 }
 
+/** the user agent now, as a number that is not 0 */
+static uint32_t llcache_agent(void)
+{
+	const char *a = user_agent_string();
+	uint32_t h = 2166136261u;
+
+	while (a != NULL && *a != 0)
+		h = (h ^ (uint8_t) *a++) * 16777619u;
+	return h != 0 ? h : 1;
+}
+
+/** whether an object is a page that was sent to a different user agent */
+static bool llcache_other_agent(const llcache_object *object)
+{
+	unsigned long was = 0;
+	bool html = false;
+	size_t i;
+
+	if (object->fetch.state != LLCACHE_FETCH_COMPLETE)
+		/* on its way still, and what it is may not be known */
+		return object->agent != 0 && object->agent != llcache_agent();
+
+	for (i = 0; i < object->num_headers; i++) {
+		const llcache_header *h = &object->headers[i];
+		if (strcasecmp(h->name, AGENT_HEADER) == 0)
+			was = strtoul(h->value, NULL, 16);
+		else if (strcasecmp(h->name, "Content-Type") == 0)
+			html = strncasecmp(h->value, "text/html", 9) == 0;
+		else if (strcasecmp(h->name, "Vary") == 0 &&
+				strcasestr(h->value, "user-agent") != NULL)
+			html = true;
+		if (html && was != 0)
+			return was != llcache_agent();
+	}
+	return false;
+}
+
 /**
  * Kick-off a fetch for an object
  *
@@ -1161,6 +1204,7 @@ static nserror llcache_object_fetch(llcache_object *object, uint32_t flags,
 	object->fetch.redirect_count = redirect_count;
 	object->fetch.retries_remaining = llcache->fetch_attempts;
 	object->fetch.hsts_in_use = hsts_in_use;
+	object->agent = llcache_agent();
 
 	return llcache_object_refetch(object);
 }
@@ -2090,7 +2134,14 @@ llcache_object_retrieve_from_cache(nsurl *url,
 		 */
 	}
 
-	if ((newest != NULL) && (llcache_object_is_fresh(newest))) {
+	if (newest != NULL && llcache_other_agent(newest)) {
+		/* a page made for another browser, as sites told the user's
+		 * choice of mobile or desktop pages do: nor is it one to ask
+		 * about, its tag may be good for both */
+		error = llcache_object_new(url, &obj);
+		if (error != NSERROR_OK)
+			return error;
+	} else if ((newest != NULL) && (llcache_object_is_fresh(newest))) {
 		/* Found a suitable object, and it's still fresh */
 		NSLOG(llcache, DEBUG, "Found fresh %p", newest);
 
@@ -2615,6 +2666,31 @@ static nserror llcache_fetch_notmodified(llcache_object *object,
 	return NSERROR_OK;
 }
 
+/** keep which user agent asked for an object with its headers, which go to
+ * the disc cache too */
+static void llcache_note_agent(llcache_object *object)
+{
+	llcache_header *t;
+	char v[12];
+
+	if (object->agent == 0)
+		return;
+	t = realloc(object->headers, (object->num_headers + 1) * sizeof *t);
+	if (t == NULL)
+		return;
+	object->headers = t;
+	t += object->num_headers;
+	snprintf(v, sizeof v, "%08x", (unsigned int) object->agent);
+	t->name = strdup(AGENT_HEADER);
+	t->value = strdup(v);
+	if (t->name == NULL || t->value == NULL) {
+		free(t->name);
+		free(t->value);
+		return;
+	}
+	object->num_headers++;
+}
+
 /**
  * Process a chunk of fetched data
  *
@@ -2646,6 +2722,7 @@ llcache_fetch_process_data(llcache_object *object,
 		long http_code = fetch_http_code(object->fetch.fetch);
 
 		object->http_code = http_code;
+		llcache_note_agent(object);
 		if ((http_code != 200 && http_code != 203) ||
 		    (nsurl_has_component(object->url, NSURL_QUERY) &&
 		     (object->cache.max_age == INVALID_AGE &&

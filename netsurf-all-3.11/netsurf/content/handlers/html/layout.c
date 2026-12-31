@@ -4596,6 +4596,13 @@ layout_line(struct box *first,
 			b->x = x + space_after;
 
 		} else if (lh__box_is_inline_flow(b)) {
+			if (b->width == UNKNOWN_WIDTH && b != first) {
+				/* pass 1 ended the line before this box, so
+				 * it was not measured: end the line here too */
+				NSLOG(layout, WARNING,
+				      "box %p not measured in pass 1", b);
+				break;
+			}
 			assert(b->width != UNKNOWN_WIDTH);
 
 			x_previous = x;
@@ -4623,8 +4630,10 @@ layout_line(struct box *first,
 			}
 
 			space_before = space_after;
-			if (b->object || b->flags & REPLACE_DIM ||
-					b->flags & IFRAME ||
+			/* (the same space as in pass 1, also after a checkbox:
+			 * or this pass gets further than the boxes measured) */
+			if ((b->type != BOX_INLINE_END &&
+					lh__box_is_replace(b)) ||
 					b->type == BOX_INLINE_BLOCK ||
 					b->type == BOX_INLINE_FLEX)
 				space_after = layout_atomic_space(content, b);

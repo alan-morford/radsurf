@@ -1,0 +1,17 @@
+<!DOCTYPE html><title>an @ inside url() is not an at-rule</title><style>
+div{height:1px}
+.a{background:url(https://x.invalid/a/@b/c.png) 0 0 no-repeat #fff;width:101px}
+@font-face{font-family:zz;src:url(https://x.invalid/npm/@s/f.woff2)}
+.b{width:102px}
+.c{background:url( @x.png );width:103px}
+@media (min-width:1px){.d{background-image:url(/@m/d.png);width:104px}.e{width:105px}}
+@layer q{.f{background:url(//x.invalid/@l/f.png);width:106px}}
+.g{width:107px}/*c*/@media (min-width:1px){.h{width:108px}}@media (min-width:1px){.i{width:109px}}
+.j{width:110px;@media (min-width:1px){height:7px}background:url(/@z.png)}
+.k{width:111px;& .l{background:url(/@z.png);width:112px}}
+@import url(/@late.css);
+.m{width:113px}
+</style><style>@supports (display:block){.n{width:114px;background:url('/@q.png')}}</style><style>@charset "utf-8";@media (min-width:1px){.o{width:115px}}</style>
+<body><script>var o=[],p=document.body;var R=[];function w(c,t,par){var d=document.createElement('div');d.className=c;(par||p).appendChild(d);R.push([c,t,d]);return d}
+var L='abcdefghijklmno';for(var i=0;i<L.length;i++){var k=L[i];w(k,101+i,k=='l'?p.querySelector('.k'):null)}
+setTimeout(function(){R.forEach(function(r){if(r[2].offsetWidth!=r[1])o.push(r[0]+'='+r[2].offsetWidth)});if(p.querySelector('.j').offsetHeight!=7)o.push('jh');console.log('ATURL '+(o.length?'BAD '+o.join(' '):'ok'))},1500)</script>

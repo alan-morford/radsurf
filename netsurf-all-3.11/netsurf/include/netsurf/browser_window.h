@@ -310,6 +310,13 @@ bool browser_window_is_loading(struct browser_window *bw);
 struct nsurl *browser_window_loading_url(const struct browser_window *bw);
 
 /**
+ * The address the user asked for: browser_window_access_url, but while an
+ * error (or login, certificate) page of the browser's own shows in place of
+ * a page, the address of that page.
+ */
+struct nsurl *browser_window_page_url(const struct browser_window *bw);
+
+/**
  * Get a cache handle for the content within a browser window.
  */
 struct hlcache_handle *browser_window_get_content(struct browser_window *bw);

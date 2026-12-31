@@ -1,0 +1,16 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>scrollIntoView, fixed boxes</title>
+<style>body{margin:0;height:4000px}#bar{position:fixed;left:0;right:0;bottom:0;height:60px;background:#036}
+#pan{position:fixed;top:50px;left:0;width:200px;height:100px;overflow:auto;background:#eee}#pan div{height:80px}
+#far{position:absolute;top:2000px;height:20px}#box{height:100px;overflow:auto;margin-top:200px}#box div{height:80px}</style></head><body>
+<p id="r">running</p><div id="box"><div></div><div></div><div id="b3">b3</div></div><div id="bar"><i id="in">bar</i></div>
+<div id="pan"><div></div><div></div><div id="p3">p3</div></div><div id="far">far</div>
+<script>
+setTimeout(function(){var o=[],g=function(i){return document.getElementById(i)},t=function(n,ok,v){o.push((ok?'PASS ':'FAIL ')+n+' '+v)};
+g('bar').scrollIntoView();g('bar').scrollIntoView();t('fixed stays',pageYOffset===0,pageYOffset);
+g('in').scrollIntoView({block:'center'});g('in').scrollIntoView({block:'nearest'});t('in fixed stays',pageYOffset===0,pageYOffset);
+g('p3').scrollIntoView();t('panel in fixed scrolls',g('pan').scrollTop===140&&pageYOffset===0,g('pan').scrollTop+' '+pageYOffset);
+g('b3').scrollIntoView({block:'nearest'});t('panel scrolls',g('box').scrollTop===140&&pageYOffset===0,g('box').scrollTop+' '+pageYOffset);
+g('far').scrollIntoView();t('page scrolls',Math.abs(pageYOffset-2000)<2,pageYOffset);
+g('bar').scrollIntoView();t('fixed stays when scrolled',Math.abs(pageYOffset-2000)<2,pageYOffset);
+o.forEach(function(x){console.log('SIV '+x)});g('r').textContent=o.join(' / ');console.log('SIV done');},700);
+</script></body></html>

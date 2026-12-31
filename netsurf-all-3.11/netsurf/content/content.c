@@ -1248,6 +1248,15 @@ long content_get_http_code(hlcache_handle *h)
 }
 
 
+/* exported interface documented in netsurf/content.h */
+const char *content_get_header(struct hlcache_handle *h, const char *name)
+{
+	struct content *c = hlcache_handle_get_content(h);
+	return c != NULL && c->llcache != NULL ?
+			llcache_handle_get_header(c->llcache, name) : NULL;
+}
+
+
 /* exported interface documented in content/content.h */
 const uint8_t *content_get_source_data(hlcache_handle *h, size_t *size)
 {
