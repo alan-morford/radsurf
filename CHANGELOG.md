@@ -18,6 +18,8 @@ Fixed in this version:
 - Pages that stayed on their opening screen because of a clash with the site's own scripts.
 - Large pages whose scripts were stopped before they had finished.
 - The screen turning off while a page was still loading.
+- Pages that stayed broken because a saved file was damaged, which could happen with two RadSurf windows open. RadSurf now checks saved files and downloads damaged ones again.
+- Saved files taking up far more space than they should. The old ones are removed after the update.
 
 ### Switching between mobile and desktop sites
 - Getting stuck on an error page, or in an endless reload, after switching.

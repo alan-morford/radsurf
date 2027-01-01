@@ -41,6 +41,10 @@
 #include <errno.h>
 #include <time.h>
 #include <stdlib.h>
+#include <sys/file.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <zlib.h>
 #include <nsutils/unistd.h>
 
 #include "netsurf/inttypes.h"
@@ -56,7 +60,7 @@
 #include "content/backing_store.h"
 
 /** Backing store file format version */
-#define CONTROL_VERSION 202
+#define CONTROL_VERSION 203
 
 /**
  * Number of milliseconds after a update before control data
@@ -69,6 +73,15 @@
 
 /** Filename of block file index */
 #define BLOCKS_FNAME "blocks"
+
+/** File locked by the process that may write to the store */
+#define LOCK_FNAME "lock"
+
+/** Added to the path of an old store that is being removed */
+#define OLD_SUFFIX ".old"
+
+/** longest address believed when reading the index */
+#define MAX_URL_LEN (1 << 22)
 
 /** log2 block data address length (64k) */
 #define BLOCK_ADDR_LEN 16
@@ -149,6 +162,7 @@ enum store_entry_flags {
 struct store_entry_element {
 	uint8_t* data; /**< data allocated */
 	uint32_t size; /**< size of entry element on disc */
+	uint32_t sum; /**< crc32 of the element data */
 	block_index_t block; /**< small object data block */
 	uint8_t ref; /**< element data reference count */
 	uint8_t flags; /**< entry flags */
@@ -222,6 +236,17 @@ struct store_state {
 	 * since maintenance was previously done.
 	 */
 	bool blocks_opened;
+
+	/** lock held while this process may write to the store, or -1 */
+	int lock_fd;
+
+	/** another process (browser window) writes to the store: this one
+	 * only reads what its copy of the index says is there
+	 */
+	bool readonly;
+
+	/** control maintenance is scheduled */
+	bool maintenance_due;
 
 
 	/* stats */
@@ -419,7 +444,9 @@ invalidate_element(struct store_state *state,
 		   struct store_entry *bse,
 		   int elem_idx)
 {
-	if (bse->elem[elem_idx].block != 0) {
+	if (state->readonly) {
+		/* not ours to remove */
+	} else if (bse->elem[elem_idx].block != 0) {
 		block_index_t bf;
 		block_index_t bi;
 
@@ -432,6 +459,7 @@ invalidate_element(struct store_state *state,
 
 		/* clear bit in use map */
 		state->blocks[elem_idx][bf].use_map[bi >> 3] &= ~(1U << (bi & 7));
+		state->blocks_dirty = true;
 	} else {
 		char *fname;
 
@@ -742,6 +770,10 @@ static nserror write_entries(struct store_state *state)
 		return NSERROR_SAVE_FAILED;
 	}
 
+	free(tname);
+	free(fname);
+	state->entries_dirty = false;
+
 	NSLOG(netsurf, INFO, "Wrote out %"PRIsizet" entries", weistate.written);
 
 	return NSERROR_OK;
@@ -825,6 +857,9 @@ wr_err:
 		free(fname);
 		return NSERROR_SAVE_FAILED;
 	}
+	free(tname);
+	free(fname);
+	state->blocks_dirty = false;
 
 	return NSERROR_OK;
 }
@@ -884,9 +919,28 @@ static void control_maintenance(void *s)
 {
 	struct store_state *state = s;
 
+	state->maintenance_due = false;
+	if (state->readonly)
+		return;
+
 	write_entries(state);
 	write_blocks(state);
 	set_block_extents(state);
+}
+
+/**
+ * Have the control structures written soon.
+ *
+ * A change does not put off a write that is already due: while pages keep
+ * loading the index on disc would grow ever older, and be lost with the
+ * process.
+ */
+static void schedule_maintenance(struct store_state *state)
+{
+	if (state->readonly || state->maintenance_due)
+		return;
+	state->maintenance_due = true;
+	guit->misc->schedule(CONTROL_MAINT_TIME, control_maintenance, state);
 }
 
 
@@ -921,7 +975,7 @@ get_store_entry(struct store_state *state, nsurl *url, struct store_entry **bse)
 
 	state->entries_dirty = true;
 
-	guit->misc->schedule(CONTROL_MAINT_TIME, control_maintenance, state);
+	schedule_maintenance(state);
 
 	return NSERROR_OK;
 }
@@ -1023,9 +1077,17 @@ set_store_entry(struct store_state *state,
 	elem->data = data;
 	elem->ref = 1;
 
+	/* give back the place of what was stored before: the new data may
+	 * not fit in its block
+	 */
+	if (elem->size != 0) {
+		invalidate_element(state, se, elem_idx);
+	}
+	elem->block = 0;
+
 	/* account for size of entry element */
-	state->total_alloc -= elem->size;
 	elem->size = datalen;
+	elem->sum = crc32(0, data, datalen);
 	state->total_alloc += elem->size;
 
 	/* if the element will fit in a small block attempt to allocate one */
@@ -1035,7 +1097,7 @@ set_store_entry(struct store_state *state,
 
 	/* ensure control maintenance scheduled. */
 	state->entries_dirty = true;
-	guit->misc->schedule(CONTROL_MAINT_TIME, control_maintenance, state);
+	schedule_maintenance(state);
 
 	*bse = se;
 
@@ -1143,50 +1205,39 @@ read_entries(struct store_state *state)
 		return NSERROR_NOMEM;
 	}
 
-	fd = open(fname, O_RDWR);
+	fd = open(fname, O_RDONLY);
 	if (fd != -1) {
 		uint32_t urllen;
+		struct store_entry rent;
+
+		/* an index that ends early or makes no sense is used as far
+		 * as it goes
+		 */
 		while (read(fd, &urllen, sizeof(urllen)) == sizeof(urllen)) {
+			if (urllen == 0 || urllen > MAX_URL_LEN)
+				break;
 			url = calloc(1, urllen+1);
-			if (url == NULL) {
-				close(fd);
-				free(fname);
-				return NSERROR_NOMEM;
-			}
-			if (read(fd, url, urllen) != (ssize_t)urllen) {
+			if (url == NULL)
+				break;
+			if (read(fd, url, urllen) != (ssize_t)urllen ||
+			    read(fd, &rent, sizeof(rent)) != sizeof(rent)) {
 				free(url);
-				close(fd);
-				free(fname);
-				return NSERROR_INIT_FAILED;
+				break;
 			}
 			ret = nsurl_create(url, &nsurl);
-			if (ret != NSERROR_OK) {
-				free(url);
-				close(fd);
-				free(fname);
-				return ret;
-			}
 			free(url);
+			if (ret != NSERROR_OK)
+				break;
 			/* We have to be careful here about nsurl refs */
 			ent = hashmap_insert(state->entries, nsurl);
 			if (ent == NULL) {
 				nsurl_unref(nsurl);
-				close(fd);
-				free(fname);
-				return NSERROR_NOMEM;
+				break;
 			}
 			/* At this point, ent actually owns a ref of nsurl */
-			if (read(fd, ent, sizeof(*ent)) != sizeof(*ent)) {
-				/* The read failed, so reset the ptr */
-				ent->url = nsurl; /* It already had a ref */
-				nsurl_unref(nsurl);
-				close(fd);
-				free(fname);
-				return NSERROR_INIT_FAILED;
-			}
+			*ent = rent;
 			ent->url = nsurl; /* It already owns a ref */
 			nsurl_unref(nsurl);
-			NSLOG(netsurf, DEBUG, "Successfully read entry for %s", nsurl_access(ent->url));
 			read_entries++;
 			/* Note the size allocation */
 			state->total_alloc += ent->elem[ENTRY_ELEM_DATA].size;
@@ -1194,7 +1245,10 @@ read_entries(struct store_state *state)
 			/* And ensure we don't pretend to have this in memory yet */
 			ent->elem[ENTRY_ELEM_DATA].flags &= ~(ENTRY_ELEM_FLAG_HEAP | ENTRY_ELEM_FLAG_MMAP);
 			ent->elem[ENTRY_ELEM_META].flags &= ~(ENTRY_ELEM_FLAG_HEAP | ENTRY_ELEM_FLAG_MMAP);
-
+			ent->elem[ENTRY_ELEM_DATA].data = NULL;
+			ent->elem[ENTRY_ELEM_META].data = NULL;
+			ent->elem[ENTRY_ELEM_DATA].ref = 0;
+			ent->elem[ENTRY_ELEM_META].ref = 0;
 		}
 		close(fd);
 	}
@@ -1229,7 +1283,7 @@ read_blocks(struct store_state *state)
 
 	NSLOG(netsurf, INFO, "Initialising block use map from %s", fname);
 
-	fd = open(fname, O_RDWR);
+	fd = open(fname, O_RDONLY);
 	free(fname);
 	if (fd != -1) {
 		/* initialise block file use array */
@@ -1411,6 +1465,87 @@ control_error: /* problem with the control file */
 /* Functions exported in the backing store table */
 
 /**
+ * Remove a directory without making anyone wait for it.
+ *
+ * An old store can be thousands of files, which takes many seconds.
+ */
+static void remove_in_background(const char *path, int lock_fd)
+{
+	pid_t pid = fork();
+
+	if (pid == 0) {
+		/* (a second fork, so that init collects it) */
+		if (fork() == 0) {
+			if (lock_fd != -1)
+				close(lock_fd);
+			if (nice(19) == -1) {
+				/* not important */
+			}
+			/* (not while the program starts) */
+			sleep(30);
+			execl("/bin/rm", "rm", "-rf", path, (char *) NULL);
+			netsurf_recursive_rm(path);
+		}
+		_exit(0);
+	}
+	if (pid > 0)
+		waitpid(pid, NULL, 0);
+}
+
+/**
+ * Become the process that writes to the store, if there is none yet.
+ *
+ * Every browser window is its own process, but they share the store. The
+ * index and the use maps are kept in memory: two writers would give the same
+ * block to different objects.
+ */
+static void lock_store(struct store_state *state)
+{
+	char *fname = NULL;
+
+	state->lock_fd = -1;
+	if (netsurf_mkpath(&fname, NULL, 2, state->path, LOCK_FNAME) !=
+			NSERROR_OK)
+		return;
+	if (netsurf_mkdir_all(fname) == NSERROR_OK)
+		state->lock_fd = open(fname, O_RDWR | O_CREAT | O_CLOEXEC,
+				S_IRUSR | S_IWUSR);
+	free(fname);
+	if (state->lock_fd == -1)
+		return;	/* (no such thing here: as if alone) */
+	if (flock(state->lock_fd, LOCK_EX | LOCK_NB) != 0 &&
+	    errno == EWOULDBLOCK) {
+		close(state->lock_fd);
+		state->lock_fd = -1;
+		state->readonly = true;
+	}
+}
+
+/**
+ * Put a store that cannot be used out of the way.
+ */
+static nserror discard_store(struct store_state *state)
+{
+	nserror ret = NSERROR_UNKNOWN;
+	size_t len = strlen(state->path) + sizeof(OLD_SUFFIX);
+	char *old = malloc(len);
+
+	/* (the lock goes with the directory) */
+	if (old != NULL) {
+		snprintf(old, len, "%s" OLD_SUFFIX, state->path);
+		if (rename(state->path, old) == 0)
+			ret = NSERROR_OK;
+		free(old);
+	}
+	if (ret != NSERROR_OK)
+		ret = netsurf_recursive_rm(state->path);
+	if (state->lock_fd != -1)
+		close(state->lock_fd);
+	lock_store(state);
+	return ret;
+}
+
+/**
  * Initialise the backing store.
  *
  * @param parameters to configure backing store.
@@ -1447,15 +1582,23 @@ initialise(const struct llcache_store_parameters *parameters)
 	newstate->limit = parameters->limit;
 	newstate->hysteresis = parameters->hysteresis;
 
+	lock_store(newstate);
+
 	/* read store control and create new if required */
 	ret = read_control(newstate);
+	if (ret != NSERROR_OK && newstate->readonly) {
+		/* nothing to read, and not ours to make */
+		free(newstate->path);
+		free(newstate);
+		return NSERROR_OK;
+	}
 	if (ret != NSERROR_OK) {
 		if (ret == NSERROR_NOT_FOUND) {
 			NSLOG(netsurf, INFO, "cache control file not found, making fresh");
 		} else {
 			NSLOG(netsurf, ERROR, "read control failed %s",
 			      messages_get_errorcode(ret));
-			ret = netsurf_recursive_rm(newstate->path);
+			ret = discard_store(newstate);
 			if (ret != NSERROR_OK) {
 				NSLOG(netsurf, WARNING, "Error `%s` while removing `%s`",
 				      messages_get_errorcode(ret), newstate->path);
@@ -1500,6 +1643,17 @@ initialise(const struct llcache_store_parameters *parameters)
 
 	storestate = newstate;
 
+	if (newstate->readonly == false) {
+		size_t len = strlen(newstate->path) + sizeof(OLD_SUFFIX);
+		char *old = malloc(len);
+		if (old != NULL) {
+			snprintf(old, len, "%s" OLD_SUFFIX, newstate->path);
+			if (access(old, F_OK) == 0)
+				remove_in_background(old, newstate->lock_fd);
+			free(old);
+		}
+	}
+
 	NSLOG(netsurf, INFO, "FS backing store init successful");
 
 	NSLOG(netsurf, INFO,
@@ -1530,8 +1684,13 @@ finalise(void)
 
 	if (storestate != NULL) {
 		guit->misc->schedule(-1, control_maintenance, storestate);
-		write_entries(storestate);
-		write_blocks(storestate);
+		if (storestate->readonly == false) {
+			write_entries(storestate);
+			write_blocks(storestate);
+		}
+		if (storestate->lock_fd != -1) {
+			close(storestate->lock_fd);
+		}
 
 		/* ensure all block files are closed */
 		for (bf = 0; bf < BLOCK_FILE_COUNT; bf++) {
@@ -1693,6 +1852,10 @@ store(nsurl *url,
 	/* check backing store is initialised */
 	if (storestate == NULL) {
 		return NSERROR_INIT_FAILED;
+	}
+
+	if (storestate->readonly) {
+		return NSERROR_PERMISSION;
 	}
 
 	/* calculate the entry element index */
@@ -1917,11 +2080,25 @@ fetch(nsurl *url,
 		} else {
 			ret = store_read_file(storestate, bse, elem_idx);
 		}
+
+		/* The index is older than the data if its process was killed
+		 * before writing it, or if another window has stored things
+		 * since: the place may be another object's by now.
+		 */
+		if (ret == NSERROR_OK &&
+		    crc32(0, elem->data, elem->size) != elem->sum) {
+			NSLOG(netsurf, WARNING, "Cached data is not that of %s",
+			      nsurl_access(url));
+			ret = NSERROR_NOT_FOUND;
+		}
 	}
 
-	/* free the allocation if there is a read error */
+	/* free the allocation if there is a read error, and forget what
+	 * cannot be read so that it is fetched and stored again
+	 */
 	if (ret != NSERROR_OK) {
 		entry_release_alloc(elem);
+		invalidate_entry(storestate, bse);
 	} else {
 		/* update stats and setup return pointers */
 		storestate->hit_size += elem->size;
