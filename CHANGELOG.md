@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.0 (Release Candidate 2), not released yet
+## 0.7.0 (Release Candidate 2), 2027-01-01
 
 Fixed in this version:
 

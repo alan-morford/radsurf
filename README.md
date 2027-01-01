@@ -2,7 +2,7 @@
 
 A fast, light web browser for the **HP TouchPad** (webOS 3.0.5 and webOS Community Edition 3.x), built on the [NetSurf](https://www.netsurf-browser.org/) 3.11 engine with a modern JavaScript engine ([QuickJS-ng](https://github.com/quickjs-ng/quickjs)).
 
-**Current version: 0.6.0 (Release Candidate 1).** See [CHANGELOG.md](CHANGELOG.md) for what's new. It is usable for everyday browsing and stable in testing, but expect rough edges on some sites. Please report pages that break: use **Report** in the app menu, or open an issue here.
+**Current version: 0.7.0 (Release Candidate 2).** See [CHANGELOG.md](CHANGELOG.md) for what's new. It is usable for everyday browsing and stable in testing, but expect rough edges on some sites. Please report pages that break: use **Report** in the app menu, or open an issue here.
 
 ## Why
 
@@ -122,7 +122,7 @@ Taken on an HP TouchPad.
 - `:focus`, `:focus-visible` and `:focus-within`, and `color-scheme`.
 - Rounded corners, box and text shadows, linear, radial and conic gradients, `background-size`, CSS masks, and `translate`, `rotate` and `scale` transforms.
 - `#rgba` colours.
-- Icon web fonts (WOFF and WOFF2), so site icons show; text uses the TouchPad's own fonts.
+- Icon web fonts (WOFF and WOFF2), so site icons show; text uses the TouchPad's own fonts, with a small built-in font for symbols they lack.
 
 **HTML, images and network:**
 - HTML5 parsing, `<details>`/`<summary>`, `<template>`, form validation.
@@ -132,17 +132,17 @@ Taken on an HP TouchPad.
 - HTTPS via OpenSSL 1.1.1 with a current certificate bundle, HTTP/2, and Brotli and gzip compression.
 
 ### Privacy and identity
-- RadSurf identifies itself honestly as NetSurf. There are three exceptions: Google's sign-in page (`accounts.google.com`) refuses other browsers, so RadSurf calls itself Chrome there; from 0.7.0 on, Spotify and SoundCloud's mobile site, which only play in browsers they know, see such a name next to RadSurf's own. Compatibility comes from implementing the standards.
+- RadSurf identifies itself honestly as NetSurf. There are three exceptions: Google's sign-in page (`accounts.google.com`) refuses other browsers, so RadSurf calls itself Chrome there; Spotify and SoundCloud's mobile site, which only play in browsers they know, see such a name next to RadSurf's own. Compatibility comes from implementing the standards.
 - Built-in, rule-based ad hiding, with no tracking of its own.
 - Settings stay on the device in `/media/internal/.netsurf/`. Cookies and sites' stored data are in the app's own encrypted folder, out of reach over USB.
 - Saved passwords are kept encrypted by webOS's Key Manager, for RadSurf only.
 
 ## Install
 
-1. Download `com.radsurf.browser_0.6.0_all.ipk` from [Releases](https://github.com/alan-morford/radsurf/releases).
+1. Download `com.radsurf.browser_0.7.0_all.ipk` from [Releases](https://github.com/alan-morford/radsurf/releases).
 2. Install it with Preware, WebOS Quick Install, or from a shell on the device:
 
-       luna-send -n 1 palm://com.palm.appinstaller/installNoVerify '{"subscribe":true,"target":"/media/internal/com.radsurf.browser_0.6.0_all.ipk"}'
+       luna-send -n 1 palm://com.palm.appinstaller/installNoVerify '{"subscribe":true,"target":"/media/internal/com.radsurf.browser_0.7.0_all.ipk"}'
 
 RadSurf installs as its own app. It does not replace the stock browser or earlier NetSurf test builds.
 
