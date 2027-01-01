@@ -1,0 +1,19 @@
+<!DOCTYPE html><title>timers replaced by the page</title><div id=d style="opacity:0;transition:opacity 50ms">x</div><pre id=out></pre><script>
+/* a page may replace the timer functions; what the platform does must not
+ * depend on them (Facebook: its setTimeout waits for a MessageChannel) */
+var real=setTimeout,L=[],calls=0;function log(t){L.push(t);document.getElementById('out').textContent=L.join('\n');console.log('TR '+t)}
+window.setTimeout=function(){calls++;return 1};window.clearTimeout=function(){calls++};
+window.setInterval=function(){calls++;return 1};window.queueMicrotask=function(){calls++};
+var want={};function w(n){want[n]=0;return function(){want[n]++}}
+var c=new MessageChannel();c.port1.onmessage=w('channel');c.port2.postMessage(1);
+requestAnimationFrame(w('raf'));window.onmessage=w('postMessage');postMessage('a','*');
+requestIdleCallback(w('idle'));new IntersectionObserver(w('intersect')).observe(document.getElementById('d'));
+new ResizeObserver(w('resize')).observe(document.getElementById('d'));
+new MutationObserver(w('mutation')).observe(document.body,{attributes:true});document.body.id='z';
+var x=new XMLHttpRequest();x.onloadend=w('xhr');x.open('GET','data:text/plain,a');x.send();
+fetch('data:text/plain,b').then(w('fetch'));var i=new Image();i.onload=i.onerror=w('image');i.src='data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=';
+var fr=new FileReader();fr.onload=w('filereader');fr.readAsText(new Blob(['q']));
+var bc=new BroadcastChannel('q'),b2=new BroadcastChannel('q');b2.onmessage=w('broadcast');bc.postMessage(1);
+if(AbortSignal.timeout)AbortSignal.timeout(20).onabort=w('abort');
+real(function(){log(Object.keys(want).map(function(k){return k+' '+(want[k]>0?'ok':'NEVER')}).join(', '));log('page timers called '+calls+' (want 0)')},2500);
+</script>

@@ -770,6 +770,9 @@ void html_webos_show_old(bool begin)
 			begin ? c->webos_fixed_y : 0, false);
 }
 
+static void html_destroy_frameset(struct content_html_frames *frameset);
+static void html_destroy_iframe(struct content_html_iframe *iframe);
+
 static void html_webos_rebox_done(html_content *c, bool success)
 {
 	html_webos_rebox_ok = success;
@@ -1630,6 +1633,188 @@ budget:
 	nsu_getmonotonic_ms(&t1);
 	c->webos_script_ms = max(-SCRIPT_LAYOUT_TAP_MS,
 			c->webos_script_ms - (int) (t1 - t0));
+}
+
+/* a layout asked for while the page is parsed may take this long, and all of
+ * them for one page together */
+#ifndef EARLY_LAYOUT_MS
+#define EARLY_LAYOUT_MS 600
+#define EARLY_LAYOUT_ALL_MS 800
+#endif
+/* not with more <style> text than this to be parsed first: that cannot be
+ * stopped part-way, and takes seconds for a megabyte */
+#define EARLY_LAYOUT_STYLE (96 * 1024)
+
+bool html_webos_measuring;
+static uint64_t html_webos_measure_from;
+static unsigned int html_webos_measure_ms;	/* may take */
+static unsigned int html_webos_measure_done, html_webos_measure_all;
+static bool html_webos_measure_stop;
+
+static void html_viewport_overflow(struct box *layout);
+
+/* exported function documented in html/private.h */
+bool html_webos_measure_over(void)
+{
+	uint64_t now;
+	unsigned int ms;
+
+	if (html_webos_measure_stop)
+		return true;
+	html_webos_measure_done++;
+	nsu_getmonotonic_ms(&now);
+	ms = (unsigned int) (now - html_webos_measure_from);
+	/* a page that will clearly not make it is given up early on (some
+	 * elements are not displayed, and the first ones cost more) */
+	if (ms > html_webos_measure_ms || (ms > 150 &&
+			(uint64_t) ms * html_webos_measure_all >
+			(uint64_t) 2 * html_webos_measure_ms *
+					html_webos_measure_done))
+		html_webos_measure_stop = true;
+	return html_webos_measure_stop;
+}
+
+/** elements below n, as far as limit */
+static unsigned int html_webos_count_elements(dom_node *root,
+		unsigned int limit)
+{
+	dom_node *n = dom_node_ref(root), *x;
+	unsigned int count = 0;
+
+	while (n != NULL) {
+		dom_node_type type;
+		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE && ++count >= limit)
+			break;
+		x = NULL;
+		dom_node_get_first_child(n, &x);
+		while (x == NULL && n != root) {
+			dom_node *up = NULL;
+			dom_node_get_next_sibling(n, &x);
+			if (x != NULL)
+				break;
+			dom_node_get_parent_node(n, &up);
+			dom_node_unref(n);
+			n = up;
+			if (n == NULL)
+				return count;
+		}
+		dom_node_unref(n);
+		n = x;
+	}
+	if (n != NULL)
+		dom_node_unref(n);
+	return count;
+}
+
+/* exported function documented in html/private.h */
+bool html_webos_measure_early(html_content *c, void (*told)(html_content *c))
+{
+	dom_node *html = NULL;
+	css_select_ctx *ctx;
+	css_stylesheet **temps;
+	unsigned int ntemps;
+	struct content_html_iframe *frames = c->iframe;
+	struct content_html_frames *frameset = c->frameset;
+	int *bctx = c->bctx;
+	struct form *f;
+	struct form_control *g;
+	uint64_t t1;
+	bool ok = false;
+
+	if (html_webos_measuring || html_webos_rebuilding != NULL ||
+	    c->webos_early_off || c->webos_early_ms >= EARLY_LAYOUT_ALL_MS ||
+	    c->layout != NULL || c->had_initial_layout || c->reflowing ||
+	    c->box_conversion_context != NULL || c->select_ctx != NULL ||
+	    c->aborted || c->webos_closed || c->webos_paused ||
+	    c->base.status != CONTENT_STATUS_LOADING || c->document == NULL ||
+	    html_webos_navigating_away(c) || !html_css_sheets_in(c))
+		return false;
+	if (c->webos_early_ms + c->webos_early_last > EARLY_LAYOUT_ALL_MS) {
+		c->webos_early_off = true;	/* (another would not fit) */
+		return false;
+	}
+	if (html_css_style_to_parse(c) > EARLY_LAYOUT_STYLE) {
+		c->webos_early_off = true;
+		fprintf(stderr, "EARLY layout not tried: long styles\n");
+		return false;
+	}
+	if (dom_document_get_document_element(c->document, (void *) &html) !=
+			DOM_NO_ERR || html == NULL)
+		return false;
+
+	nsu_getmonotonic_ms(&html_webos_measure_from);
+	html_webos_measure_ms = min(EARLY_LAYOUT_MS,
+			EARLY_LAYOUT_ALL_MS - c->webos_early_ms);
+	html_webos_measure_done = 0;
+	html_webos_measure_stop = false;
+	html_webos_measure_all = html_webos_count_elements(html, 20000);
+
+	ctx = html_css_sync_select_ctx(c, &temps, &ntemps);
+	if (ctx == NULL) {
+		dom_node_unref(html);
+		return false;
+	}
+	html_get_dimensions(c);
+	html_webos_measuring = true;
+	c->select_ctx = ctx;
+	c->bctx = NULL;
+	c->iframe = NULL;
+	c->frameset = NULL;
+	nscss_webos_clear_node_data(html);
+	html_webos_rebox_ok = false;
+	if (dom_to_box_sync(html, c, html_webos_rebox_done) == NSERROR_OK &&
+	    html_webos_rebox_ok && c->layout != NULL) {
+		int w = FIXTOINT(css_unit_css2device_px(c->media.width,
+				c->unit_len_ctx.device_dpi));
+		int h = FIXTOINT(css_unit_css2device_px(c->media.height,
+				c->unit_len_ctx.device_dpi));
+		c->reflowing = true;
+		c->unit_len_ctx.viewport_width = css_unit_device2css_px(
+				INTTOFIX(w), c->unit_len_ctx.device_dpi);
+		c->unit_len_ctx.viewport_height = css_unit_device2css_px(
+				INTTOFIX(h), c->unit_len_ctx.device_dpi);
+		c->unit_len_ctx.root_style = c->layout->style;
+		html_viewport_overflow(c->layout);
+		ok = layout_document(c, w, h);
+		c->reflowing = false;
+		if (ok)
+			told(c);
+	}
+
+	/* as if it had never been */
+	for (f = c->forms; f != NULL; f = f->prev)
+		for (g = f->controls; g != NULL; g = g->next)
+			g->box = NULL;
+	c->layout = NULL;
+	c->unit_len_ctx.root_style = NULL;
+	if (c->frameset != NULL)
+		html_destroy_frameset(c->frameset);
+	if (c->iframe != NULL)
+		html_destroy_iframe(c->iframe);
+	if (c->bctx != NULL)
+		talloc_free(c->bctx);
+	c->bctx = bctx;
+	c->iframe = frames;
+	c->frameset = frameset;
+	nscss_webos_clear_node_data(html);
+	c->select_ctx = NULL;
+	html_cq_invalidate();
+	html_css_sync_select_ctx_done(c, ctx, temps, ntemps);
+	dom_node_unref(html);
+	html_webos_measuring = false;
+
+	nsu_getmonotonic_ms(&t1);
+	c->webos_early_last = (unsigned int) (t1 - html_webos_measure_from);
+	c->webos_early_ms += c->webos_early_last;
+	if (!ok)
+		c->webos_early_off = true;
+	fprintf(stderr, "EARLY layout %s: %u ms, %u ms in all, %u of %u "
+			"elements\n", ok ? "done" : "given up",
+			(unsigned int) (t1 - html_webos_measure_from),
+			c->webos_early_ms, html_webos_measure_done,
+			html_webos_measure_all);
+	return ok;
 }
 
 void html_webos_document_changed(html_content *htmlc)
@@ -2607,6 +2792,10 @@ static void html_reformat(struct content *c, int width, int height)
 
 	htmlc->reflowing = false;
 #ifdef __webos__
+	if (!htmlc->had_initial_layout) {
+		extern void nsweb_early_drop(html_content *c);
+		nsweb_early_drop(htmlc);
+	}
 	/* DOM changes made while the first box tree was being built (scripts
 	 * run during the asynchronous conversion) were not seen: catch up */
 	if (htmlc->had_initial_layout == false &&

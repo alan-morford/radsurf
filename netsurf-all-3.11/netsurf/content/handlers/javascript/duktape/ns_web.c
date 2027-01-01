@@ -280,8 +280,10 @@ static bool nsweb_dreq_start(struct nsweb_dreq *r)
 	r->rhlen = 0;
 	if (r->rh)
 		r->rh[0] = 0;
-	if (fetch_host_blocked(r->url))
+	if (fetch_host_blocked(r->url)) {
+		fetch_log_refused("ad server", r->url);
 		return false;	/* ad/tracker host: a network error */
+	}
 	fetch_from_script = true;
 #ifdef __webos__
 	/* (or the cookies in the response were not kept) */
@@ -393,7 +395,7 @@ static void nsweb_dreq_cb(const fetch_msg *msg, void *p)
 }
 
 static dom_node *nsweb_node_arg(duk_context *ctx, duk_idx_t idx);
-static html_content *nsweb_node_html(dom_node *n);
+html_content *nsweb_node_html(dom_node *n);
 
 /*
  * Files the user picked for a page's file inputs.  Script knows them by
@@ -3544,7 +3546,7 @@ static void nsweb_ser_children(struct nsweb_sb *b, dom_node *n, bool raw,
 		dom_node_unref(c);
 }
 
-static html_content *nsweb_node_html(dom_node *n);
+html_content *nsweb_node_html(dom_node *n);
 
 /* before n goes under parent: nodes are adopted when one of the two documents
  * is not shown (DOMParser, createHTMLDocument); between two pages, each with
@@ -3877,7 +3879,7 @@ out:
 }
 
 /* the html content of a node's document, or NULL */
-static html_content *nsweb_node_html(dom_node *n)
+html_content *nsweb_node_html(dom_node *n)
 {
 	dom_document *doc = NULL;
 	html_content *c = NULL;
@@ -4619,34 +4621,12 @@ static bool nsweb_box_current(html_content *c, const struct box *b)
 	return b == c->layout;
 }
 
-/* __nsrect(element, fresh): the element's border box in the current layout,
- * relative to the viewport: [left, top, width, height, border-left, -top,
- * -right, -bottom, scrollWidth, scrollHeight, inline, padding-left, -top,
- * -right, -bottom]; null when it has no box */
-static duk_ret_t nsweb_rect(duk_context *ctx)
+/** the border box of b and more, for __nsrect below */
+static void nsweb_rect_vals(struct box *b, int sx, int sy, int *vals)
 {
-	dom_node *n = nsweb_node_arg(ctx, 0);
-	html_content *c = nsweb_node_html(n);
-	struct box *b = NULL;
-	int x0 = 0, y0 = 0, x1 = 0, y1 = 0, sx, sy;
-	int vals[15];
-	duk_idx_t a;
-	int i;
-
-	if (c == NULL || c->layout == NULL)
-		return 0;
-	if (duk_to_boolean(ctx, 1))
-		html_webos_layout_for_script(c);
-	if (dom_node_get_user_data(n, corestring_dom___ns_key_box_node_data,
-			(void *) &b) != DOM_NO_ERR || b == NULL || b->node != n ||
-			(b->flags & IS_CONTENTS))
-		return 0;
-	if (!nsweb_box_current(c, b))
-		return 0;
+	int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
 
 	nsweb_box_page_rect(b, &x0, &y0, &x1, &y1);
-
-	nsweb_window_scroll(c, &sx, &sy);
 	vals[0] = x0 - sx;
 	vals[1] = y0 - sy;
 	vals[2] = x1 - x0;
@@ -4664,12 +4644,191 @@ static duk_ret_t nsweb_rect(duk_context *ctx)
 	vals[12] = b->padding[TOP];
 	vals[13] = b->padding[RIGHT];
 	vals[14] = b->padding[BOTTOM];
-	a = duk_push_array(ctx);
-	for (i = 0; i < 15; i++) {
-		duk_push_int(ctx, vals[i]);
+}
+
+/** sizes as laid out, for __nsused below; up_to_date: with all changes */
+static void nsweb_used_vals(struct box *b, bool up_to_date, int *v)
+{
+	int i;
+
+	v[0] = b->width;
+	v[1] = b->height;
+	for (i = 0; i < 4; i++) {	/* (TOP, RIGHT, BOTTOM, LEFT) */
+		v[2 + i] = b->padding[i];
+		v[6 + i] = b->margin[i] == INT_MIN /* auto */ ? 0 : b->margin[i];
+	}
+	v[10] = b->style != NULL && css_computed_box_sizing(b->style) ==
+			CSS_BOX_SIZING_BORDER_BOX;
+	v[11] = up_to_date;
+	v[12] = b->type == BOX_INLINE;
+}
+
+static duk_ret_t nsweb_push_ints(duk_context *ctx, const int *v, int n)
+{
+	duk_idx_t a = duk_push_array(ctx);
+	int i;
+
+	for (i = 0; i < n; i++) {
+		duk_push_int(ctx, v[i]);
 		duk_put_prop_index(ctx, a, i);
 	}
 	return 1;
+}
+
+/* What the elements measured in the layout made for a script while the page
+ * was being parsed (html_webos_measure_early), by address of the element */
+struct nsweb_early {
+	dom_node *n;
+	int rect[15];
+	int used[13];
+	uint8_t position;	/* CSS_POSITION_*, 0 without a style */
+};
+static struct nsweb_early *nsweb_early;
+static unsigned int nsweb_early_n, nsweb_early_cap, nsweb_early_gen;
+static html_content *nsweb_early_for;
+
+static void nsweb_early_clear(void)
+{
+	nsweb_early_for = NULL;
+	while (nsweb_early_n > 0)
+		dom_node_unref(nsweb_early[--nsweb_early_n].n);
+	free(nsweb_early);
+	nsweb_early = NULL;
+	nsweb_early_cap = 0;
+}
+
+/** the page has its layout now, or is gone */
+void nsweb_early_drop(html_content *c)
+{
+	if (nsweb_early_for == c)
+		nsweb_early_clear();
+}
+
+static void nsweb_early_walk(struct box *b)
+{
+	for (; b != NULL; b = b->next) {
+		struct box *o = NULL;
+		struct nsweb_early *e;
+
+		if (b->node != NULL && !(b->flags & IS_CONTENTS) &&
+		    dom_node_get_user_data(b->node,
+				corestring_dom___ns_key_box_node_data,
+				(void *) &o) == DOM_NO_ERR && o == b) {
+			if (nsweb_early_n == nsweb_early_cap) {
+				unsigned int cap = nsweb_early_cap * 2 + 256;
+				void *p = realloc(nsweb_early, cap * sizeof(*e));
+				if (p == NULL)
+					return;
+				nsweb_early = p;
+				nsweb_early_cap = cap;
+			}
+			e = &nsweb_early[nsweb_early_n++];
+			e->n = dom_node_ref(b->node);
+			nsweb_rect_vals(b, 0, 0, e->rect);
+			nsweb_used_vals(b, true, e->used);
+			e->position = b->style != NULL ?
+					css_computed_position(b->style) : 0;
+		}
+		nsweb_early_walk(b->children);
+	}
+}
+
+static int nsweb_early_cmp(const void *a, const void *b)
+{
+	const dom_node *x = ((const struct nsweb_early *) a)->n;
+	const dom_node *y = ((const struct nsweb_early *) b)->n;
+
+	return x < y ? -1 : x > y;
+}
+
+static void nsweb_early_told(html_content *c)
+{
+	nsweb_early_walk(c->layout);
+	qsort(nsweb_early, nsweb_early_n, sizeof(*nsweb_early),
+			nsweb_early_cmp);
+}
+
+static const struct nsweb_early *nsweb_early_find(dom_node *n)
+{
+	struct nsweb_early key;
+
+	if (nsweb_early_n == 0)
+		return NULL;
+	key.n = n;
+	return bsearch(&key, nsweb_early, nsweb_early_n, sizeof(key),
+			nsweb_early_cmp);
+}
+
+/**
+ * What an element measures in a page that has no layout yet.
+ *
+ * When no more layouts may be made for the page, the last one goes on
+ * answering: sizes seldom change much, and the alternative is an estimate.
+ *
+ * \return NULL if it is not displayed or there is no telling
+ */
+static const struct nsweb_early *nsweb_early_get(html_content *c, dom_node *n)
+{
+	if (nsweb_early_for != c || nsweb_early_gen != c->dom_generation) {
+		struct nsweb_early *was = nsweb_early;
+		unsigned int was_n = nsweb_early_n, was_cap = nsweb_early_cap;
+		html_content *was_for = nsweb_early_for;
+
+		nsweb_early = NULL;
+		nsweb_early_n = nsweb_early_cap = 0;
+		if (html_webos_measure_early(c, nsweb_early_told)) {
+			nsweb_early_for = c;
+			nsweb_early_gen = c->dom_generation;
+			while (was_n > 0)
+				dom_node_unref(was[--was_n].n);
+			free(was);
+		} else {
+			nsweb_early = was;
+			nsweb_early_n = was_n;
+			nsweb_early_cap = was_cap;
+			nsweb_early_for = was_for;
+		}
+	}
+	return nsweb_early_for == c ? nsweb_early_find(n) : NULL;
+}
+
+/* __nsrect(element, fresh): the element's border box in the current layout,
+ * relative to the viewport: [left, top, width, height, border-left, -top,
+ * -right, -bottom, scrollWidth, scrollHeight, inline, padding-left, -top,
+ * -right, -bottom]; null when it has no box (false: while the page is
+ * parsed, and it is certain) */
+static duk_ret_t nsweb_rect(duk_context *ctx)
+{
+	dom_node *n = nsweb_node_arg(ctx, 0);
+	html_content *c = nsweb_node_html(n);
+	struct box *b = NULL;
+	int vals[15], sx, sy;
+
+	if (c == NULL)
+		return 0;
+	if (c->layout == NULL) {
+		const struct nsweb_early *e = duk_to_boolean(ctx, 1) ?
+				nsweb_early_get(c, n) : NULL;
+		if (e != NULL)
+			return nsweb_push_ints(ctx, e->rect, 15);
+		if (!duk_to_boolean(ctx, 1) || nsweb_early_for != c ||
+		    nsweb_early_gen != c->dom_generation)
+			return 0;
+		duk_push_boolean(ctx, 0);	/* (not displayed) */
+		return 1;
+	}
+	if (duk_to_boolean(ctx, 1))
+		html_webos_layout_for_script(c);
+	if (dom_node_get_user_data(n, corestring_dom___ns_key_box_node_data,
+			(void *) &b) != DOM_NO_ERR || b == NULL || b->node != n ||
+			(b->flags & IS_CONTENTS))
+		return 0;
+	if (!nsweb_box_current(c, b))
+		return 0;
+
+	nsweb_window_scroll(c, &sx, &sy);
+	nsweb_rect_vals(b, sx, sy, vals);
+	return nsweb_push_ints(ctx, vals, 15);
 }
 
 /* __nselscroll(element, x, y): where the element's box is scrolled to, as
@@ -4720,32 +4879,21 @@ static duk_ret_t nsweb_used(duk_context *ctx)
 	dom_node *n = nsweb_node_arg(ctx, 0);
 	html_content *c = nsweb_node_html(n);
 	struct box *b = NULL;
-	int v[13], i;
-	duk_idx_t a;
+	int v[13];
 
-	if (c == NULL || c->layout == NULL)
+	if (c == NULL)
 		return 0;
+	if (c->layout == NULL) {
+		const struct nsweb_early *e = nsweb_early_get(c, n);
+		return e != NULL ? nsweb_push_ints(ctx, e->used, 13) : 0;
+	}
 	html_webos_layout_for_script(c);
 	if (dom_node_get_user_data(n, corestring_dom___ns_key_box_node_data,
 			(void *) &b) != DOM_NO_ERR || b == NULL || b->node != n ||
 			(b->flags & IS_CONTENTS) || !nsweb_box_current(c, b))
 		return 0;
-	v[0] = b->width;
-	v[1] = b->height;
-	for (i = 0; i < 4; i++) {	/* (TOP, RIGHT, BOTTOM, LEFT) */
-		v[2 + i] = b->padding[i];
-		v[6 + i] = b->margin[i] == INT_MIN /* auto */ ? 0 : b->margin[i];
-	}
-	v[10] = b->style != NULL && css_computed_box_sizing(b->style) ==
-			CSS_BOX_SIZING_BORDER_BOX;
-	v[11] = c->dom_generation == c->box_generation;
-	v[12] = b->type == BOX_INLINE;
-	a = duk_push_array(ctx);
-	for (i = 0; i < 13; i++) {
-		duk_push_int(ctx, v[i]);
-		duk_put_prop_index(ctx, a, i);
-	}
-	return 1;
+	nsweb_used_vals(b, c->dom_generation == c->box_generation, v);
+	return nsweb_push_ints(ctx, v, 13);
 }
 
 /* __nstouchy(): the page has scripts that want to know of a drag */
@@ -4836,6 +4984,65 @@ static duk_ret_t nsweb_element_from_point(duk_context *ctx)
 	return 1;
 }
 
+/** offsetParent, -Left and -Top in a page that has no layout yet */
+static duk_ret_t nsweb_offset_early(duk_context *ctx, html_content *c,
+		dom_node *n)
+{
+	const struct nsweb_early *e = nsweb_early_get(c, n), *o = NULL;
+	dom_node *p = NULL, *up;
+	dom_html_element_type et = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+	int x, y;
+	duk_idx_t a;
+
+	if (e == NULL)
+		return 0;
+	x = e->rect[0];
+	y = e->rect[1];
+	if (e->position != CSS_POSITION_FIXED)
+		html_flat_parent(n, &p);
+	while (p != NULL) {
+		dom_node_type t;
+		if (dom_node_get_node_type(p, &t) != DOM_NO_ERR ||
+		    t != DOM_ELEMENT_NODE) {
+			dom_node_unref(p);
+			p = NULL;
+			break;
+		}
+		if (dom_html_element_get_tag_type(p, &et) != DOM_NO_ERR)
+			et = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+		if (et == DOM_HTML_ELEMENT_TYPE_BODY)
+			break;
+		o = nsweb_early_find(p);
+		if (o != NULL && o->position != 0 &&
+		    (o->position != CSS_POSITION_STATIC ||
+		     et == DOM_HTML_ELEMENT_TYPE_TD ||
+		     et == DOM_HTML_ELEMENT_TYPE_TH ||
+		     et == DOM_HTML_ELEMENT_TYPE_TABLE)) {
+			/* relative to the parent's padding edge */
+			x -= o->rect[0] + o->rect[4];
+			y -= o->rect[1] + o->rect[5];
+			break;
+		}
+		up = NULL;
+		html_flat_parent(p, &up);
+		dom_node_unref(p);
+		p = up;
+	}
+	a = duk_push_array(ctx);
+	if (p != NULL) {
+		dukky_push_node(ctx, p);
+		dom_node_unref(p);
+	} else {
+		duk_push_null(ctx);
+	}
+	duk_put_prop_index(ctx, a, 0);
+	duk_push_int(ctx, x);
+	duk_put_prop_index(ctx, a, 1);
+	duk_push_int(ctx, y);
+	duk_put_prop_index(ctx, a, 2);
+	return 1;
+}
+
 /* __nsoffset(element): [offsetParent, offsetLeft, offsetTop] from the
  * current layout, or null when the element has no box */
 static duk_ret_t nsweb_offset(duk_context *ctx)
@@ -4847,8 +5054,10 @@ static duk_ret_t nsweb_offset(duk_context *ctx)
 	dom_html_element_type et;
 	duk_idx_t a;
 
-	if (c == NULL || c->layout == NULL)
+	if (c == NULL)
 		return 0;
+	if (c->layout == NULL)
+		return nsweb_offset_early(ctx, c, n);
 	if (duk_to_boolean(ctx, 1))
 		html_webos_layout_for_script(c);
 	if (dom_node_get_user_data(n, corestring_dom___ns_key_box_node_data,
@@ -7289,6 +7498,7 @@ void nsweb_install(duk_context *ctx)
 /* a page is being destroyed: drop the requests it made */
 void nsweb_html_gone(html_content *c)
 {
+	nsweb_early_drop(c);
 	nsweb_formnav_cancel(NULL, c);
 	nsweb_frames_gone(c);
 	nsws_gone(NULL, c);

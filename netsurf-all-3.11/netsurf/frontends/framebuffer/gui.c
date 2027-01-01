@@ -6198,7 +6198,8 @@ gui_window_start_throbber(struct gui_window *g)
 				NSURL_PORT | NSURL_PATH, &at, &l) ==
 				NSERROR_OK)
 			fprintf(stderr, "LOAD url=%.200s\n", at);
-			fprintf(stderr, "ASKED as %s\n", user_agent_kind());
+			fprintf(stderr, "ASKED as %s%s\n", user_agent_kind(),
+				site_ads_page_allowed() ? ", ads allowed" : "");
 		free(at);
 	}
 	g->progress_capped = false;

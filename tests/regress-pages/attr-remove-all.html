@@ -1,0 +1,11 @@
+<!DOCTYPE html><html lang=en class="a b" style="color:red" data-x=1 dir=ltr><title>remove every attribute</title><body class=q style="margin:3px" onload="1" id=bb><div id=d class="k" STYLE="top:1px" hidden aria-label=x title="" data-a-b=2 tabindex=0 onclick="1">x</div><svg id=s viewBox="0 0 1 1" class=v xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#a" xml:lang=en></svg><input id=i value=v checked type=checkbox name=n disabled><pre id=out></pre><script>
+/* React 19 takes over html, head and body with
+ * while (attributes.length) removeAttributeNode(attributes[0]) */
+var R=[];function t(e,n){var a=e.attributes,g=0,bad='';while(a.length&&g++<60){var x=a[0],nm=x.name,c=a.length;try{var r=e.removeAttributeNode(x);if(r===undefined||a.length!==c-1){bad+=' STUCK '+nm+' ns='+x.namespaceURI;break}if(r!==x)bad+=' notsame:'+nm;if(r.ownerElement)bad+=' owner:'+nm;if(e.hasAttribute(nm))bad+=' still:'+nm}catch(ex){bad+=' THROW '+nm+' '+ex.name;break}}R.push(n+' left '+a.length+bad)}
+var h=document.documentElement;
+h.style.setProperty('--z','1');h.setAttribute('data-late','');h.classList.add('zz');h.setAttributeNS('http://www.w3.org/XML/1998/namespace','xml:space','preserve');
+var u=document.createElement('div');u.id='u';u.className='w';u.style.top='1px';u.dataset.fooBar=1;u.setAttribute('CamelCase','1');u.hidden=true;u.setAttributeNS(null,'MixedCase','2');u.toggleAttribute('open');u.setAttribute('empty','');
+t(h,'html');t(document.body,'body');t(d,'div');t(s,'svg');t(i,'input');t(u,'made');
+var z=document.createElement('p');z.id='o';var at=z.attributes[0];z.removeAttribute('id');try{z.removeAttributeNode(at);R.push('foreign no error')}catch(e){R.push('foreign '+e.name)}
+document.querySelector('pre').textContent=R.join('\n');R.forEach(function(x){console.log('AR '+x)});
+</script>

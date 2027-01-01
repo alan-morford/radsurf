@@ -1,0 +1,7 @@
+<!DOCTYPE html><title>link media turn</title><style>#b{color:rgb(1,0,0)}@media (max-width:800px){#b{color:rgb(2,0,0)}}</style>
+<link rel=stylesheet media="(min-width:900px)" href="data:text/css,%23a%7Bcolor:rgb(1,0,0)%7D"><link rel=stylesheet media="screen and (max-width:800px)" href="data:text/css,%23a%7Bcolor:rgb(2,0,0)%7D">
+<body><p id=a>link sheet<p id=b>@media rule<pre id=out></pre><script>
+var L=[];function log(t){L.push(t);document.getElementById('out').textContent=L.join('\n');console.log('MT '+t)}
+function c(i){return getComputedStyle(document.getElementById(i)).color}
+window.onresize=function(){log('resize event '+innerWidth)};matchMedia('(max-width:800px)').onchange=function(e){log('mq change '+e.matches)};var last='';setInterval(function(){var s='w'+innerWidth+' link '+c('a')+' rule '+c('b')+' mq '+matchMedia('(max-width:800px)').matches;if(s!==last){last=s;log(s)}},500);
+</script>

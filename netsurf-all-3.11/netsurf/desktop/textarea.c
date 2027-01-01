@@ -123,6 +123,7 @@ struct textarea {
 	char *placeholder;	/**< Hint shown while empty, or NULL */
 	colour placeholder_fg;	/**< Its colour */
 	int placeholder_pct;	/**< Its opacity in percent */
+	int placeholder_align;	/**< 0 at the start, 1 middle, 2 right */
 
 	struct {
 		int line;		/**< Line caret is on */
@@ -1919,6 +1920,7 @@ struct textarea *textarea_create(const textarea_flags flags,
 	ret->placeholder = NULL;
 	ret->placeholder_fg = setup->text.foreground;
 	ret->placeholder_pct = TEXTAREA_PLACEHOLDER_PERCENT;
+	ret->placeholder_align = 0;
 	ret->callback = callback;
 	ret->data = data;
 
@@ -2060,8 +2062,10 @@ void textarea_set_max_length(struct textarea *ta, unsigned int max)
 }
 
 /* exported interface, documented in textarea.h */
-void textarea_set_placeholder_style(struct textarea *ta, colour fg, int percent)
+void textarea_set_placeholder_style(struct textarea *ta, colour fg, int percent,
+		int align)
 {
+	ta->placeholder_align = align;
 	ta->placeholder_fg = fg;
 	ta->placeholder_pct = percent;
 }
@@ -2403,7 +2407,7 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 		colour b = ta->fstyle.background != NS_TRANSPARENT ?
 				ta->fstyle.background : bg;
 		colour mix = 0;
-		int sh;
+		int sh, at = 0, w = 0;
 		for (sh = 0; sh < 24; sh += 8) {
 			unsigned int cf = (fg >> sh) & 0xff, cb = (b >> sh) & 0xff;
 			mix |= ((cf * pct + cb * (100 - pct)) / 100) << sh;
@@ -2411,9 +2415,19 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 		fstyle = ta->fstyle;
 		fstyle.size = fsize;
 		fstyle.foreground = mix;
+		if (ta->placeholder_align != 0 &&
+		    guit->layout->width(&fstyle, ta->placeholder,
+				strlen(ta->placeholder), &w) == NSERROR_OK) {
+			at = (int) ((ta->vis_width - 2 * ta->border_width -
+				ta->pad_left - ta->pad_right) * scale) - w;
+			if (ta->placeholder_align == 1)
+				at /= 2;
+			if (at < 0)
+				at = 0;
+		}
 		ctx->plot->clip(ctx, &r);
 		ctx->plot->text(ctx, &fstyle,
-				x + ta->border_width + ta->pad_left - ta->scroll_x,
+				x + ta->border_width + ta->pad_left + at - ta->scroll_x,
 				y + text_y_offset_baseline - ta->scroll_y,
 				ta->placeholder, strlen(ta->placeholder));
 	}

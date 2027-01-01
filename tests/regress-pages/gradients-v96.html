@@ -1,0 +1,20 @@
+<!DOCTYPE html><title>gradients, column rules, outline-offset</title><style>
+body{margin:8px;font:14px sans-serif}.g div{display:inline-block;width:150px;height:90px;margin:4px;vertical-align:top}
+</style><div class=g>
+<div style="background:repeating-linear-gradient(45deg,#c33 0 10px,#fff 10px 20px)"></div>
+<div style="background:repeating-linear-gradient(#36c 0 5px,#fc0 5px 15px)"></div>
+<div style="background:repeating-linear-gradient(90deg,#000,#fff 30px)"></div>
+<div style="background:repeating-linear-gradient(-60deg,#0a0 0 8px,transparent 8px 20px) #ffe"></div>
+<div style="background:repeating-radial-gradient(circle,#333 0 6px,#eee 6px 14px)"></div>
+<div style="background:conic-gradient(red 0 40%,gold 40% 65%,#09f 65%)"></div>
+<div style="background:conic-gradient(from 90deg at 30% 40%,#fff,#00f);border-radius:20px"></div>
+<div style="background:repeating-conic-gradient(#000 0 25%,#ccc 0 50%);background-size:30px 30px"></div>
+<div style="background:linear-gradient(90deg,#f008 0 50%,transparent 50%),linear-gradient(#00f8 0 50%,transparent 50%),#ffe"></div>
+<div style="background-image:linear-gradient(#0006 1px,transparent 1px),linear-gradient(90deg,#0006 1px,transparent 1px);background-size:15px 15px"></div>
+<div style="background:radial-gradient(circle at 20% 30%,#f0f,transparent 50%),radial-gradient(circle at 80% 70%,#0ff,transparent 50%),#222"></div>
+<div style="background:linear-gradient(45deg,#fff8 50%,transparent 50%),linear-gradient(#090,#040)"></div>
+</div><p><span style="display:inline-block;padding:8px;margin:14px;outline:2px solid red;outline-offset:6px">offset 6</span>
+<span style="display:inline-block;padding:8px;margin:14px;outline:3px dashed #06c;outline-offset:4px;border:1px solid">dashed 4</span>
+<span style="display:inline-block;padding:14px;margin:14px;outline:2px solid green;outline-offset:-8px;background:#dfd;border-radius:12px">offset -8</span>
+<div style="columns:3;column-gap:30px;column-rule:2px solid #c00;width:700px">Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.<h3 style="column-span:all;margin:5px 0">Across</h3>Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident.</div>
+<div style="columns:4;column-rule:3px dotted;width:700px;margin-top:8px"><p style="margin:0">one<p style="margin:0">two</div>

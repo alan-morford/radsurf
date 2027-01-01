@@ -1,0 +1,7 @@
+<!DOCTYPE html><title>style setter</title><div id=a style="color:red;width:10px"></div><script>
+var s=document.getElementById('a').style,f=[];function t(p,v,w){s[p]=v;if(s[p]!==w)f.push(p+'='+v+': '+s[p])}
+t('color','notacolor','red');t('color','#12','red');t('color','#123456','#123456');t('color','CanvasText','CanvasText');t('color','rgb(1,2,3)','rgb(1,2,3)');t('color','currentcolor','currentcolor');
+t('width','NaNpx','10px');t('width','5','10px');t('width','0','0');t('width',7+'px','7px');t('zIndex','5','5');t('opacity','.5','0.5');t('opacity','NaN','0.5');t('width','','');
+t('backgroundColor','undefined','');t('lineHeight','2','2');t('flex','1','1');t('animationName','NaN','NaN');s.setProperty('--x','NaN');if(s.getPropertyValue('--x')!=='NaN')f.push('--x');t('borderColor','red blue','red blue');
+console.log('SET '+(f.length?f.join('; '):'all ok'));document.title=f.length
+</script>

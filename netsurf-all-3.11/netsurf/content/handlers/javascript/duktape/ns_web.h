@@ -23,4 +23,7 @@ void nsweb_log_url(const char *what, struct nsurl *url);
 /** did the user stop the page this context belongs to? */
 bool nsweb_ctx_paused(duk_context *ctx);
 
+/** the html content of a node's document, or NULL */
+struct html_content *nsweb_node_html(struct dom_node *n);
+
 #endif

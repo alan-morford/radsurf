@@ -108,7 +108,12 @@ struct jsthread {
 	jsheap *heap; /**< The heap this thread belongs to */
 	duk_context *ctx; /**< The duktape thread context */
 	duk_uarridx_t thread_idx; /**< The thread number */
+	uintptr_t serial; /**< Never given to another thread */
+	struct jsthread *next; /**< The next of the threads there are */
 };
+
+/** The threads there are */
+static struct jsthread *dukky_threads;
 
 static duk_ret_t dukky_populate_object(duk_context *ctx, void *udata)
 {
@@ -809,6 +814,12 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv, jsthread **th
 	heap->paused = 0;
 	dukky_live_threads++;
 	ret->ctx = duk_require_context(heap->ctx, -1);
+	{
+		static uintptr_t serial;
+		ret->serial = ++serial;
+		ret->next = dukky_threads;
+		dukky_threads = ret;
+	}
 	ret->thread_idx = heap->next_thread++;
 	duk_put_prop_index(heap->ctx, -2, ret->thread_idx);
 	heap->live_threads++;
@@ -1003,6 +1014,14 @@ static void dukky_destroythread(jsthread *thread)
 #ifdef NETSURF_JS_QUICKJS
 	nsweb_thread_gone(CTX);
 #endif
+
+	for (struct jsthread **tp = &dukky_threads; *tp != NULL;
+			tp = &(*tp)->next) {
+		if (*tp == thread) {
+			*tp = thread->next;
+			break;
+		}
+	}
 
 	/* Now delete the thread from the heap */
 	duk_get_global_string(heap->ctx, THREAD_MAP); /* ... threads */
@@ -1917,12 +1936,49 @@ static void dukky_drain_jobs(void *p)
 	duk_qjs_run_jobs((duk_context *)p);
 }
 
+/* what a DOM listener gets to find its thread by: the thread may be gone
+ * before the node is */
+static void *dukky_listener_pw(duk_context *ctx)
+{
+	struct jsthread *t;
+
+	for (t = dukky_threads; t != NULL; t = t->next) {
+		if (t->ctx == ctx)
+			return (void *) t->serial;
+	}
+	return NULL;
+}
+
+/* The context a listener runs in: that of the page or frame it was made
+ * by, or, when that is gone (a frame that listened to the page around it),
+ * of the page the node is in, whose own listeners hang on it as well. */
+static duk_context *dukky_listener_ctx(dom_event *evt, void *pw)
+{
+	struct jsthread *t;
+	dom_event_target *targ = NULL;
+	struct html_content *c;
+
+	for (t = dukky_threads; t != NULL; t = t->next) {
+		if (t->serial == (uintptr_t) pw)
+			return t->ctx;
+	}
+	if (dom_event_get_current_target(evt, &targ) != DOM_NO_ERR ||
+	    targ == NULL)
+		return NULL;
+	c = nsweb_node_html((dom_node *) targ);
+	dom_node_unref(targ);
+	return c != NULL && c->jsthread != NULL ? c->jsthread->ctx : NULL;
+}
+
 static void dukky_generic_event_handler(dom_event *evt, void *pw)
 {
-	duk_context *ctx = (duk_context *)pw;
+	duk_context *ctx = dukky_listener_ctx(evt, pw);
 	dom_string *name = NULL;
 	bool mut = false;
 
+	if (ctx == NULL)
+		return;
+	pw = ctx;
 	if (nsweb_ctx_paused(ctx))
 		return;		/* the user stopped the page */
 	/* Mutation events fired while no script is running come from the
@@ -2203,7 +2259,8 @@ void dukky_register_event_listener_for(duk_context *ctx,
 	}
 
 	/* Otherwise add an event listener to the element */
-	exc = dom_event_listener_create(dukky_generic_event_handler, ctx,
+	exc = dom_event_listener_create(dukky_generic_event_handler,
+					dukky_listener_pw(ctx),
 					&listen);
 	if (exc != DOM_NO_ERR) return;
 	/* JS listeners of both kinds share this registration, so listen in
@@ -2217,7 +2274,7 @@ void dukky_register_event_listener_for(duk_context *ctx,
 		 * one only acts while capturing so targets see one call */
 		dom_event_listener *cap = NULL;
 		exc = dom_event_listener_create(dukky_capture_event_handler,
-						ctx, &cap);
+						dukky_listener_pw(ctx), &cap);
 		if (exc == DOM_NO_ERR) {
 			exc = dom_event_target_add_event_listener(
 				ele, name, cap, true);

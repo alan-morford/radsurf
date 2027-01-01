@@ -1,0 +1,17 @@
+<!DOCTYPE html><title>link tricks</title>
+<script>var L=[];function log(t){L.push(t);var o=document.getElementById('out');if(o)o.textContent=L.join('\n');console.log('LT '+t)}</script>
+<link rel=stylesheet href="data:text/css,%23a%7Bcolor:rgb(1,0,0)%7D" media=print onload="log('a load');this.onload=null;this.media='all'">
+<link rel=preload as=style href="data:text/css,%23b%7Bcolor:rgb(2,0,0)%7D" onload="log('b load');this.onload=null;this.rel='stylesheet'">
+<link rel=stylesheet href="data:text/css,%23c%7Bcolor:rgb(3,0,0)%7D" media="(min-width:9000px)" onload="log('c load')">
+<link id=d1 rel=stylesheet href="data:text/css,%23d%7Bcolor:rgb(4,0,0)%7D">
+<link id=e1 rel=stylesheet href="data:text/css,%23e%7Bcolor:rgb(5,0,0)%7D">
+<link id=f1 rel=stylesheet href="data:text/css,%23f%7Bcolor:rgb(6,0,0)%7D">
+<link id=h1 rel=stylesheet href="data:text/css,%23h%7Bcolor:rgb(8,0,0)%7D" data-n=0 onload="log('h load')">
+<body><p id=a>a<p id=b>b<p id=c>c<p id=d>d<p id=e>e<p id=f>f<p id=g>g<p id=h>h<div id=sh></div><pre id=out></pre><script>
+function g(i){return document.getElementById(i)}
+var sr=g('sh').attachShadow({mode:'open'});sr.innerHTML='<p id=s>s</p>';var sl=document.createElement('link');sr.appendChild(sl);sl.rel='stylesheet';sl.href='data:text/css,%23s%7Bcolor:rgb(9,0,0)%7D';sl.onload=function(){log('s load')};
+setTimeout(function(){g('d1').href='data:text/css,%23d%7Bcolor:rgb(4,1,0)%7D';g('e1').media='print';g('f1').rel='nothing';
+var l=document.createElement('link'),dv=document.createElement('div');dv.appendChild(l);l.rel='stylesheet';l.href='data:text/css,%23g%7Bcolor:rgb(7,0,0)%7D';l.onload=function(){log('g load')};setTimeout(function(){log('g before '+getComputedStyle(g('g')).color);document.body.appendChild(dv)},300);
+for(var i=1;i<9;i++)g('h1').setAttribute('data-n',i)},600);
+setTimeout(function(){log('END '+'abcdefgh'.split('').map(function(i){return i+getComputedStyle(g(i)).color.replace('rgb','')}).join(' ')+' s'+getComputedStyle(sr.querySelector('p')).color)},2600);
+</script>

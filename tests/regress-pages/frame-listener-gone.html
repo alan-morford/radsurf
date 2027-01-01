@@ -1,0 +1,21 @@
+<!DOCTYPE html><title>listeners of a removed frame</title>
+<!-- A frame's script listens on the page around it and the frame is removed: the
+     page must live on, and its own later listeners for the same events must work.
+     Expect 6 x "FLG ... ok" and FLG END (v140 crashed or lost the page's own). -->
+<div id=a></div><div id=b></div><script>
+var n=0;function say(t,ok){console.log('FLG '+t+' '+(ok?'ok':'BAD'))}
+function frame(go){var f=document.createElement('iframe');document.body.appendChild(f);var d=f.contentDocument;
+ d.open();d.write('<script>var P=parent.document,A=P.getElementById("a"),B=P.getElementById("b");'+
+ 'new MutationObserver(function(){}).observe(P,{subtree:true,childList:true,attributes:true,characterData:true});'+
+ 'EventTarget.prototype.addEventListener.call(B,"zap",function(){parent.n++});B.addEventListener("zip",function(){parent.n++});A.addEventListener("click",function(){});parent.ready&&parent.ready()<\/script>');d.close();
+ setTimeout(function(){go(f)},700)}
+var round=0;function next(){if(round++===3)return console.log('FLG END');
+ frame(function(f){var a=document.getElementById('a'),b=document.getElementById('b');
+  b.dispatchEvent(new Event('zap'));if(round===1)say('frame hears',n>0);
+  f.remove();f=null;var junk=[];for(var i=0;i<3e4;i++)junk.push({i:i});junk=null;
+  setTimeout(function(){for(var i=0;i<50;i++){var s=document.createElement('span');s.textContent='x'+i;a.appendChild(s);s.setAttribute('t',i)}
+   var got=0,seen=0;['zap','zip','click'].forEach(function(k){(k==='click'?a:b).addEventListener(k,function(){got++},{once:true})});
+   b.dispatchEvent(new Event('zap'));b.dispatchEvent(new Event('zip'));a.click();say('own listeners '+got,got===3);
+   var mo=new MutationObserver(function(r){seen+=r.length});mo.observe(a,{childList:true});a.textContent='';
+   setTimeout(function(){mo.disconnect();if(round===1||round===3)say('observer '+seen,seen>0);next()},300)},1500)})}
+setTimeout(next,300)</script>

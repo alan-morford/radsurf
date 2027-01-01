@@ -765,6 +765,17 @@ svgtiny_code svgtiny_parse(struct svgtiny_diagram *diagram,
 #undef SVGTINY_STRING_ACTION2
 
 	svgtiny_parse_position_attributes(svg, state, &x, &y, &width, &height);
+	if (viewport_width > 0 && viewport_height > 0) {
+		/* shown at another size than its own, a drawing with a viewBox
+		 * is fitted into that size, not stretched to it */
+		dom_string *vb = NULL;
+		if (dom_element_get_attribute(svg, state.interned_viewBox,
+				&vb) == DOM_NO_ERR && vb != NULL) {
+			width = viewport_width;
+			height = viewport_height;
+			dom_string_unref(vb);
+		}
+	}
 	diagram->width = width;
 	diagram->height = height;
 

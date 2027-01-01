@@ -1,0 +1,20 @@
+<!DOCTYPE html><title>svg without a size in shrink-to-fit boxes</title><style>body{margin:8px;font:16px sans-serif}svg{background:#c00}.m svg{min-width:20px;min-height:20px}.b svg{display:block}div{margin:0 0 6px}</style>
+<div id=a style="display:flex"><a style="display:flex"><svg viewBox="0 0 32 32"></svg></a><b>flex in flex</b></div>
+<div id=b class="m b" style="display:flex"><a style="display:flex"><svg viewBox="0 0 32 32"></svg></a><b>with min 20</b></div>
+<div id=c class="m" style="display:flex"><a><svg viewBox="0 0 32 32"></svg></a><b>block item, inline svg</b></div>
+<div id=d class="m b" style="display:flex"><a><svg viewBox="0 0 32 32"></svg></a><b>block item, block svg</b></div>
+<div id=e style="float:left"><svg viewBox="0 0 32 32"></svg></div><b>float</b><p style="clear:both;margin:0"></p>
+<div id=f style="width:200px"><svg viewBox="0 0 32 32"></svg></div>
+<div id=g style="display:inline-block"><svg viewBox="0 0 32 32" style="height:30px"></svg></div>
+<div id=h style="display:flex;width:300px"><svg viewBox="0 0 32 16"></svg></div>
+<div id=i style="display:flex;width:300px"><svg viewBox="0 0 32 16" height="40"></svg></div>
+<div id=j style="float:left"><svg></svg></div><p style="clear:both;margin:0"></p>
+<div id=k class="m" style="display:flex"><a style="display:flex;flex-wrap:wrap"><svg viewBox="0 0 32 32"></svg></a><b>wrap</b></div>
+<div id=l><svg viewBox="0 0 32 32" style="float:left"></svg></div><b>floated svg</b><p style="clear:both;margin:0"></p>
+<div id=m style="float:left"><svg viewBox="0 0 32 16" style="min-width:40px"></svg></div><p style="clear:both;margin:0"></p>
+<div id=n style="float:left"><svg viewBox="0 0 32 16" style="min-height:10px"></svg></div><p style="clear:both;margin:0"></p>
+<div id=o style="float:left"><svg viewBox="0 0 32 32"></svg> <span style="display:inline-block;width:50px">text</span></div><p style="clear:both;margin:0"></p>
+<div id=p style="display:grid;grid-template-columns:auto 1fr;width:300px"><svg viewBox="0 0 32 32"></svg><i>x</i></div>
+<div id=q style="display:flex;width:300px"><svg viewBox="0 0 32 32"></svg><b style="flex:1">text</b></div>
+<table id=t><tr><td><div id=r><svg viewBox="0 0 32 32"></svg></div></table>
+<script>onload=function(){var o=[];[].forEach.call(document.querySelectorAll('div'),function(d){var r=d.querySelector('svg').getBoundingClientRect(),p=d.getBoundingClientRect();o.push('NS '+d.id+' svg '+Math.round(r.width)+'x'+Math.round(r.height)+' box '+Math.round(p.width)+'x'+Math.round(p.height))});o.push('NS END');for(var i=0;i<o.length;i+=6)console.log(o.slice(i,i+6).join(' ; '))}</script>

@@ -61,7 +61,7 @@ if [ ! -f $PREFIX/lib/libnghttp2.a ]; then step nghttp2; x nghttp2-1.64.0 nghttp
   make -j$J; make install; cd $B; fi
 
 if [ ! -f $PREFIX/lib/libcurl.a ]; then step curl; x curl-8.11.1 curl-8.11.1.tar.xz
-  patch -p1 < $NSROOT/deps/patches/curl-8.11.1-ws-fragments.patch
+  patch -p1 < $NSROOT/deps/patches/curl-8.11.1-radsurf.patch
   LIBS="-lpthread -ldl" ./configure --host=arm-linux-gnueabi --prefix=$PREFIX --disable-shared --enable-static \
     --with-openssl=$PREFIX --with-zlib=$PREFIX --without-libpsl --with-brotli=$PREFIX --without-zstd \
     --without-libidn2 --with-nghttp2=$PREFIX --without-libssh2 --disable-ldap --disable-ldaps --disable-rtsp \

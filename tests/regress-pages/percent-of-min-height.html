@@ -1,0 +1,16 @@
+<!DOCTYPE html><title>percentage of a clamped height</title><style>body{margin:0}.r{display:inline-block;vertical-align:top;width:90px;margin:4px;background:#ddd;position:relative}.r *{background:#8cf;width:60px}b{display:block}</style>
+<div class=r style="height:50px;min-height:120px"><b id=a style="height:100%">a</b></div>
+<div class=r style="height:200px;max-height:80px"><b id=b style="height:50%">b</b></div>
+<div class=r style="height:calc(10vh);min-height:150px;box-sizing:border-box;padding:10px 0"><b id=c style="height:100%">c</b></div>
+<div class=r style="display:inline-flex;flex-direction:column;height:100px"><div id=d0 style="height:40px;min-height:90px;flex:none"><b id=d style="height:100%">d</b></div></div>
+<div class=r style="min-height:100px"><b id=e style="height:100%">e auto</b></div>
+<div class=r style="height:50px;min-height:120px"><i id=f style="display:block;position:absolute;height:100%">f</i></div>
+<div class=r style="height:50px;min-height:120px"><b id=g style="height:100%"><b id=h style="height:50%">h</b></b></div>
+<div style="height:200px"><div class=r style="height:20%;min-height:60%"><b id=i style="height:100%">i</b></div><div class=r style="height:80%;max-height:30%"><b id=j style="height:100%">j</b></div></div>
+<div class=r style="height:50px;min-height:120px"><svg id=k viewBox="0 0 10 10" style="height:50%;width:auto"></svg></div>
+<pre id=out></pre><script>
+setTimeout(function(){
+var w={a:120,b:40,c:130,d:90,f:120,g:120,h:60,i:120,j:60,k:60},r=[];Object.keys(w).forEach(function(k){var h=document.getElementById(k).getBoundingClientRect().height;r.push(k+' '+h+(Math.abs(h-w[k])<1?'':' WANT '+w[k]))});r.push('e '+(document.getElementById('e').getBoundingClientRect().height<40?'auto':'WANT auto'));
+document.getElementById('out').textContent=r.join('\n');console.log('PH '+r.join(', '));
+},600);
+</script>

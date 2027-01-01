@@ -316,7 +316,7 @@ static void box_textarea_placeholder_style(struct box *box)
 			box->styles->styles[CSS_PSEUDO_ELEMENT_PLACEHOLDER];
 	css_color own = 0xff000000, col = 0xff000000;
 	css_fixed op = INTTOFIX(1);
-	int percent = TEXTAREA_PLACEHOLDER_PERCENT;
+	int percent = TEXTAREA_PLACEHOLDER_PERCENT, align = 0;
 
 	css_computed_color(box->style, &own);
 	col = own;
@@ -332,9 +332,25 @@ static void box_textarea_placeholder_style(struct box *box)
 			percent = 0;
 		if (percent > 100)
 			percent = 100;
+		/* (the field's own text-align is not one its text follows) */
+		switch (css_computed_text_align(ps)) {
+		case CSS_TEXT_ALIGN_CENTER:
+		case CSS_TEXT_ALIGN_LIBCSS_CENTER:
+			align = 1;
+			break;
+		case CSS_TEXT_ALIGN_RIGHT:
+		case CSS_TEXT_ALIGN_LIBCSS_RIGHT:
+			align = 2;
+			break;
+		default:
+			break;
+		}
+		if (css_computed_text_align(ps) ==
+				css_computed_text_align(box->style))
+			align = 0;
 	}
 	textarea_set_placeholder_style(box->gadget->data.text.ta,
-			nscss_color_to_ns(col), percent);
+			nscss_color_to_ns(col), percent, align);
 }
 
 /* Exported interface, documented in box_textarea.h */

@@ -89,36 +89,120 @@ static size_t report_name(const char *s)
 	return n > 0 && n <= 40 && !(s[0] >= '0' && s[0] <= '9') ? n : 0;
 }
 
-/** An error in a page's script: its kind, and what our own engine says of it
- * (what pages make up themselves is left out), and the place. */
+/** Does a message begin as one of ours does (% stands for a name)?  It is
+ * written anew from ours and the names; what follows is left out. */
+static bool report_says(const char *at, const char *say, char *out, size_t size)
+{
+	size_t n = 0, l;
+
+	for (; *say != 0; say++) {
+		if (*say == '%') {
+			l = report_name(at);
+			if (l == 0 || n + l >= size)
+				return false;
+			memcpy(out + n, at, l);
+			n += l;
+			at += l;
+		} else {
+			if (*at != *say || n + 1 >= size)
+				return false;
+			out[n++] = *at++;
+		}
+	}
+	out[n] = 0;
+	return true;
+}
+
+/** An error in a page's script: its kind, and what our own engine and
+ * modern.js say of it (what pages make up themselves is left out), and the
+ * place. */
 static bool report_error(const char *line, char *out, size_t size)
 {
 	static const char *const kinds[] = { "TypeError", "ReferenceError",
 		"SyntaxError", "RangeError", "InternalError", "URIError",
 		"Error", NULL };
-	/* what the engine says as it is, with % for a name */
+	/* (a longer one before its beginning) */
 	static const char *const says[] = {
 		"cannot read property '%' of undefined",
 		"cannot read property '%' of null",
+		"cannot read property of undefined",
+		"cannot read property of null",
 		"cannot set property '%' of undefined",
 		"cannot set property '%' of null",
+		"private class field '%' does not exist",
 		"'%' is not defined", "% is not defined",
 		"% is not initialized", "'%' is read-only",
+		"no setter for property", "object is not extensible",
+		"property is not configurable", "not configurable",
+		"setter is forbidden", "cannot create numeric index",
+		"Cannot assign to read only property",
+		"could not delete property", "cannot define variable '%'",
 		"not a function", "not an object", "not a constructor",
+		"not a symbol", "not a string", "not a number",
+		"not a Date object", "not a TypedArray", "not a BigInt",
+		"must be called with new",
+		"class constructors must be invoked with 'new'",
+		"constructor requires 'new'",
+		"parent class must be constructor",
+		"parent prototype must be an object or null",
+		"cannot convert to object", "cannot convert to BigInt",
+		"cannot convert symbol to string",
+		"cannot convert symbol to number",
+		"cannot convert BigInt to number",
+		"iterator must return an object", "toPrimitive",
+		"circular reference", "circular prototype chain",
+		"proxy: ", "revoked proxy", "promise self resolution",
+		"argument must be a function", "string expected",
+		"Getter must be a function", "Setter must be a function",
+		"Property description must be an object",
+		"Invalid property descriptor", "ArrayBuffer is detached",
+		"regexp must have the 'g' flag", "import.meta not supported",
+		"null or undefined are forbidden",
+		"Object.defineProperties called on non-object",
+		"Object prototype may only be an Object or null",
+		"object prototype may only be an Object or null",
 		"interrupted", "out of memory", "stack overflow",
 		"stack underflow", "nip_catch: no catch op",
 		"undefined is not an object", "null is not an object",
 		"Cannot convert undefined or null to object",
-		"value is not iterable", "unexpected token", "invalid ",
-		"expecting ", "unsupported ", NULL };
+		"value is not iterable", "value has no property",
+		"unexpected token", "invalid ", "expecting ", "unsupported ",
+		"% object expected",
+		/* modern.js */
+		"Failed to fetch module", "Failed to fetch",
+		"Failed to resolve module specifier",
+		"Failed to execute '%' on '%'", "Failed to execute '%'",
+		"Failed to construct '%'", "Constructor Intl.%",
+		"Illegal constructor", "Illegal invocation",
+		"Body has already been consumed",
+		"Response body is already used",
+		"ReadableStream is locked", "WritableStream is locked",
+		"Cannot cancel a locked stream", "The stream is already closed",
+		"Cannot enqueue a chunk", "Cannot write to a closed stream",
+		"Reader released", "parameter 1 is not of type",
+		"parameter is not of type", "MutationObserver: callback",
+		"The encoded data was not valid for encoding",
+		"Key data must be an object", "Fullscreen is not supported",
+		NULL };
 	const char *p = strstr(line, "Uncaught"), *at, *slash;
-	char what[96] = "message left out", site[128], file[41];
+	const char *what = "message left out", *who = "script error";
+	char said[128], site[128], file[41];
 	int i, k;
 	size_t n;
 
-	if (p == NULL || (p != line && strncmp(line, "JS console: ", 12) != 0 &&
-			line[0] != '('))
+	if (p == NULL && strncmp(line, "JS console: ", 12) == 0) {
+		/* an Error that the page caught and logged; modern.js adds
+		 * where it was made */
+		if (strstr(line, " @     at ") == NULL)
+			return false;
+		p = line + 11;
+		who = "error told by the page";
+	} else if (p == NULL || (p != line &&
+			strncmp(line, "JS console: ", 12) != 0 &&
+			strncmp(line, "JS console error: ", 18) != 0 &&
+			line[0] != '(')) {
 		return false;
+	}
 	for (k = 0; kinds[k] != NULL; k++) {
 		at = strstr(p, kinds[k]);
 		if (at != NULL && at - p < 48 && at > p && at[-1] == ' ' &&
@@ -126,35 +210,32 @@ static bool report_error(const char *line, char *out, size_t size)
 			break;
 	}
 	if (kinds[k] == NULL) {
-		snprintf(out, size, "script error (made by the page)");
+		snprintf(out, size, "%s (made by the page)", who);
 		return true;
 	}
 	at += strlen(kinds[k]) + 1;
 	at += strspn(at, " ");
 	for (i = 0; says[i] != NULL; i++) {
-		const char *var = strchr(says[i], '%');
-		size_t pre = var != NULL ? (size_t) (var - says[i]) :
-				strlen(says[i]);
-		if (strncmp(at, says[i], pre) != 0)
-			continue;
-		if (var == NULL) {
-			snprintf(what, sizeof what, "%s", says[i]);
-			break;
-		}
-		n = report_name(at + pre);
-		if (n > 0 && strncmp(at + pre + n, var + 1,
-				strlen(var + 1)) == 0) {
-			snprintf(what, sizeof what, "%.*s%.*s%s", (int) pre,
-					at, (int) n, at + pre, var + 1);
+		if (report_says(at, says[i], said, sizeof said)) {
+			what = said;
 			break;
 		}
 	}
-	n = (size_t) snprintf(out, size, "script error: %s: %s", kinds[k],
-			what);
+	n = (size_t) snprintf(out, size, "%s: %s: %s", who,
+			kinds[k], what);
 	/* where: (https://site/dir/file.js?x:line:col) */
-	at = strstr(at, "(http");
-	if (at == NULL || n >= size)
+	if (n >= size)
 		return true;
+	p = at;
+	at = strstr(p, "(http");
+	if (at == NULL) {
+		/* nothing of the page's was running: it comes from us */
+		unsigned int l, m;
+		at = strstr(p, "(modern.js:");
+		if (at != NULL && sscanf(at, "(modern.js:%9u:%9u)", &l, &m) == 2)
+			snprintf(out + n, size - n, " in RadSurf %u:%u", l, m);
+		return true;
+	}
 	at++;
 	webos_report_site(at, site, sizeof site);
 	p = at + strcspn(at, ") \t");
@@ -233,6 +314,24 @@ bool webos_report_line(const char *line, char *out, size_t size)
 		snprintf(verb, sizeof verb, "%s", site);
 		webos_report_site(line + n, site, sizeof site);
 		snprintf(out, size, "%s to %s: error %u", verb, site, u);
+	} else if (IS("refused ad server ") || IS("refused player ")) {
+		const char *u = line + (line[8] == 'a' ? 18 : 15);
+		webos_report_site(u, site, sizeof site);
+		snprintf(out, size, "not loaded (%s): %s", line[8] == 'a' ?
+				"advert blocker" : "video player", site);
+	} else if (sscanf(line, "HTTP/2 failed (%3u), again with HTTP/1.1: %n",
+			&u, &n) == 1 && n > 0) {
+		webos_report_site(line + n, site, sizeof site);
+		snprintf(out, size, "HTTP/2 failed (%u), asked again: %s",
+				u, site);
+	} else if (n = 0, sscanf(line, "server hung up (%3u), again: %n",
+			&u, &n) == 1 && n > 0) {
+		webos_report_site(line + n, site, sizeof site);
+		snprintf(out, size, "%s hung up (%u), asked again", site, u);
+	} else if (n = 0, sscanf(line, "open failed (%3u): %n", &u, &n) == 1 &&
+			n > 0) {
+		webos_report_site(line + n, site, sizeof site);
+		snprintf(out, size, "could not open %s: error %u", site, u);
 	} else if (IS("page fetch failed ")) {
 		webos_report_site(line + 18, site, sizeof site);
 		snprintf(out, size, "request to %s failed", site);
@@ -303,6 +402,15 @@ static bool report_log(FILE *out, const char *path)
 	for (p = d; p < d + len; p++)
 		if (*p == 0)
 			*p = ' ';
+	/* where a script's error happened is on the lines after it */
+	for (p = d; (p = strstr(p, "Uncaught error in JS")) != NULL; ) {
+		int i;
+		for (i = 0; i < 6 && (p = strchr(p, '\n')) != NULL &&
+				strncmp(p, "\n    at ", 8) == 0; i++)
+			*p++ = ' ';
+		if (p == NULL)
+			break;
+	}
 	skip = 0;
 	for (pass = 0; pass < 2; pass++) {
 		last[0] = 0;

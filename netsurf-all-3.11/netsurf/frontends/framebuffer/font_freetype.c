@@ -657,15 +657,16 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
 			"/usr/share/fonts/HeiS_nb.ttf",
 			"/usr/share/fonts/Heisei_Kaku_Gothic_nb.ttf",
 			"/usr/share/fonts/Dotum_nb.ttf",
+			NULL,	/* our own: keyboard keys, arrows, signs */
 		};
-		static fb_faceid_t *fallback[4];
-		static bool tried[4];
+		static fb_faceid_t *fallback[5];
+		static bool tried[5];
 		int f;
-		for (f = 0; f < 4 && glyph_index == 0; f++) {
+		for (f = 0; f < 5 && glyph_index == 0; f++) {
 			if (!tried[f]) {
 				tried[f] = true;
 				fallback[f] = fb_new_face(fallback_files[f],
-						NULL, NULL);
+						NULL, "symbols.ttf");
 			}
 			if (fallback[f] == NULL)
 				continue;

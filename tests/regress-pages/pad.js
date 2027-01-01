@@ -1,0 +1,1 @@
+window.PAD=1;

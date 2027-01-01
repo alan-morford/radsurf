@@ -1,0 +1,5 @@
+<!DOCTYPE html><title>requests from a busy page</title><script>
+// scripts run 1.4 s at a time for ~9 s; the server (badh2 ... hurry) hangs up after 1 s of silence
+var t0=Date.now();function busy(){var t=Date.now();while(Date.now()-t<1400);if(Date.now()-t0<9000)setTimeout(busy,0)}
+['GET','POST','POST'].forEach(function(m,i){fetch('https://localhost:8443/'+m+i,{method:m,mode:'no-cors',body:m==='POST'?'a='+i:undefined}).then(function(){console.log('BUSY '+m+i+' ok '+(Date.now()-t0))},function(e){console.log('BUSY '+m+i+' LOST '+e)})});
+setTimeout(busy,0);setTimeout(function(){console.log('BUSY END')},16000)</script>

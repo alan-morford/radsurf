@@ -808,7 +808,8 @@
      * under its last laid out earlier sibling in its nearest laid out
      * ancestor, a block as wide as that ancestor's content; display:none
      * (itself or an ancestor not laid out) still measures nothing.
-     * Laying the page out on demand would be exact but far too slow */
+     * Only when the page could not be laid out for the script, as __nsrect
+     * does within a time limit */
     var EST = new WeakMap(), BLOCKY = /^(block|flex|grid|list-item|table|flow-root)$/;
     /* before the style sheets are in, computed styles are not to be
      * trusted (a div reports inline): go by the tag and inline style */
@@ -881,6 +882,7 @@
       if (!R) return null;
       /* (true: with the changes made so far laid out) */
       var a = win.__nsrect(el, true);
+      if (a === false) return null; /* (known not to be displayed) */
       /* (only before the first layout: after it, an element without a
        * box is almost always display:none, and checking cost too much) */
       return a || (win.__nsrect(doc.documentElement) ? null : est(el));
@@ -1703,12 +1705,12 @@
       }
       var RP = Range.prototype;
       ['START_TO_START', 'START_TO_END', 'END_TO_END', 'END_TO_START'].forEach(function (k, i) { RP[k] = i; Range[k] = i; });
-      Object.defineProperty(RP, 'collapsed', { get: function () { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; } });
+      Object.defineProperty(RP, 'collapsed', { get: function () { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; }, configurable: true });
       Object.defineProperty(RP, 'commonAncestorContainer', { get: function () {
         var c = this.startContainer;
         while (!incl(c, this.endContainer)) c = c.parentNode;
         return c;
-      } });
+      }, configurable: true });
       RP._set = function (start, n, o) {
         if (!n || typeof n.nodeType !== 'number') throw new TypeError('parameter 1 is not of type Node');
         if (n.nodeType === 10) throw domErr('InvalidNodeTypeError');
@@ -4328,7 +4330,7 @@
     var b = this._b;
     return win.ReadableStream ? new win.ReadableStream({ start: function (c) { c.enqueue(b.slice()); c.close(); } }) : undefined;
   };
-  Object.defineProperty(Blob.prototype, Symbol.toStringTag, { value: 'Blob' });
+  Object.defineProperty(Blob.prototype, Symbol.toStringTag, { value: 'Blob', configurable: true });
   force(win, 'Blob', Blob);
   function File(parts, name, opts) {
     Blob.call(this, parts, opts);
@@ -4337,7 +4339,7 @@
   }
   File.prototype = Object.create(Blob.prototype);
   File.prototype.constructor = File;
-  Object.defineProperty(File.prototype, Symbol.toStringTag, { value: 'File' });
+  Object.defineProperty(File.prototype, Symbol.toStringTag, { value: 'File', configurable: true });
   force(win, 'File', File);
   /* a file the user picked (or a piece of it) stays on disk: _d is its
    * number and range, and its bytes are read when asked for */
@@ -4368,7 +4370,7 @@
   }
   FileList.prototype.item = function (i) { return this[i] || null; };
   FileList.prototype[Symbol.iterator] = Array.prototype[Symbol.iterator];
-  Object.defineProperty(FileList.prototype, Symbol.toStringTag, { value: 'FileList' });
+  Object.defineProperty(FileList.prototype, Symbol.toStringTag, { value: 'FileList', configurable: true });
   force(win, 'FileList', FileList);
   var fileLists = new WeakMap();
   function isFileInput(el) { return String(el.getAttribute('type') || '').toLowerCase() === 'file'; }
@@ -5380,7 +5382,7 @@
     key: function (i) { var ks = Array.from(storageImpl.get(this).map().keys()); i = Number(i) | 0; return i >= 0 && i < ks.length ? ks[i] : null; },
     get length() { return storageImpl.get(this).map().size; }
   };
-  Object.defineProperty(Storage.prototype, Symbol.toStringTag, { value: 'Storage' });
+  Object.defineProperty(Storage.prototype, Symbol.toStringTag, { value: 'Storage', configurable: true });
   function makeStorage(key) {
     var target = Object.create(Storage.prototype);
     storageImpl.set(target, new StorageImpl(key));
@@ -5942,7 +5944,7 @@
     var b = this._b, r = this;
     if (!win.ReadableStream) return null;
     return new win.ReadableStream({ start: function (c) { r.bodyUsed = true; if (b.length) c.enqueue(b.slice()); c.close(); } });
-  } });
+  }, configurable: true });
   Response.error = function () { var r = new Response(null, { status: 0 }); r.type = 'error'; return r; };
   Response.json = function (d, i) { i = i || {}; var h = new Headers(i.headers); h.set('content-type', 'application/json'); return new Response(JSON.stringify(d), { status: i.status, statusText: i.statusText, headers: h }); };
   Response.redirect = function (u, st) { var h = new Headers(); h.set('location', absURL(u)); return new Response(null, { status: st || 302, headers: h }); };
@@ -8515,7 +8517,7 @@
       set cssText(t) { this._get(); this._l = parse(t); this._put(serialize(this._l)); },
       get parentRule() { return null; }
     };
-    Object.defineProperty(Decl.prototype, Symbol.toStringTag, { value: 'CSSStyleDeclaration' });
+    Object.defineProperty(Decl.prototype, Symbol.toStringTag, { value: 'CSSStyleDeclaration', configurable: true });
     var DP0 = Decl.prototype;
     function styleOf(el) {
       var px = cache.get(el);
@@ -8734,7 +8736,7 @@
       commitStyles: { value: function () { var ef = this.effect; if (ef && ef.target) apply(ef.target, endValues(ef._kf, this.playbackRate < 0)); }, writable: true, configurable: true },
       persist: { value: function () { this._rs = 'persisted'; }, writable: true, configurable: true }
     });
-    try { Object.defineProperty(Animation.prototype, Symbol.toStringTag, { value: 'Animation' }); } catch (x) { /* ignore */ }
+    try { Object.defineProperty(Animation.prototype, Symbol.toStringTag, { value: 'Animation', configurable: true }); } catch (x) { /* ignore */ }
     force(win, 'KeyframeEffect', KeyframeEffect);
     force(win, 'Animation', Animation);
     if (!doc.timeline) try { Object.defineProperty(doc, 'timeline', { value: { get currentTime() { return now(); } }, configurable: true }); } catch (x) { /* ignore */ }
@@ -9629,7 +9631,14 @@
         o.at = 0;
         if (o.on) { o.on = false; fire(e, 'pause'); }
       } else if (what === 'time') {
+        /* the longer the page is busy with one, the later the next (HTML:
+         * vary it with the load and the cost), or it never catches up.
+         * Pages put work off: it is over when a timeout gets its turn */
+        var b = now();
+        if (b < (o.next || 0)) return;
+        o.next = b + 10000;
         fire(e, 'timeupdate');
+        setTimeout(function () { setTimeout(function () { var n = now(); o.next = n + Math.min(5000, 4 * (n - b - 8)); }, 0); }, 0);
       } else if (what === 'seeked') {
         fire(e, 'seeked'); fire(e, 'timeupdate');
       } else if (what === 'ended') {

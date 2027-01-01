@@ -1,0 +1,14 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>early layout</title>
+<style>body{margin:0;font:20px/25px Arial}.r{display:flex}.r div{flex:1;height:30px}#hid{display:none;height:99px}p{margin:0}#ab{position:relative;left:10px;border:3px solid;height:60px}#in{position:absolute;right:20px;top:5px;width:25%;height:20px}#pc{width:50%;padding:0 5%;box-sizing:border-box}td{padding:0;border:0}table{border-spacing:0}</style>
+<script src="pad.js"></script>
+<div class=r id=r><div>a</div><div id=r2>b</div></div><div id=hid><i id=hi>no</i></div><p id=p>one<br>two<br>three</p><div id=ab><div id=in></div></div><div id=pc>x</div><table id=tb><tr><td id=td style="height:40px;width:70px"><b id=bb style="display:block">c</b></table>
+<script>var F=[];function T(n,g){F.push(n+'='+g)}function S(e,k){return getComputedStyle(e)[k]}
+T('flexw',r2.offsetWidth);T('hid',hid.offsetHeight+','+hi.getBoundingClientRect().width+','+hid.getClientRects().length);T('p',p.offsetHeight);T('ptop',p.getBoundingClientRect().top);
+T('abs',[document.getElementById('in').offsetLeft,document.getElementById('in').offsetTop,document.getElementById('in').offsetWidth,document.getElementById('in').offsetParent.id]);T('client',ab.clientWidth+'x'+ab.clientHeight);
+T('comp',[S(p,'height'),S(pc,'width'),S(pc,'paddingLeft'),S(r2,'width'),S(hid,'height')]);T('td',[bb.offsetParent.id,td.offsetParent.id,tb.offsetParent.tagName,tb.offsetTop]);
+p.innerHTML+='<br>four';T('p+line',p.offsetHeight);var d=document.createElement('div');d.style.cssText='height:17px;width:50%';document.body.appendChild(d);T('new',d.offsetWidth+'x'+d.offsetHeight);ab.style.display='none';T('hide',ab.offsetHeight+','+pc.offsetTop);ab.style.display='';T('show',ab.offsetHeight+','+pc.offsetTop)</script>
+<form><input id=i value=typed><textarea id=t rows=3>txt</textarea><select id=s><option>1<option selected>2</select><input type=checkbox id=c checked></form>
+<iframe id=f src="about:blank" width=200 height=60></iframe><img id=m src="nothing.png" width=40 height=30><div id=last style="height:44px">later</div>
+<script>T('last',last.offsetHeight);T('input',i.offsetHeight>10);T('frame',f.offsetWidth+'x'+f.offsetHeight);T('img',m.offsetWidth+'x'+m.offsetHeight);var L0=last.getBoundingClientRect().top;
+onload=function(){setTimeout(function(){T('i',i.value);T('t',t.value);T('s',s.value);T('c',c.checked);T('p after',p.offsetHeight);T('moved',Math.abs(last.getBoundingClientRect().top-L0)<1);
+console.log('EL '+F.join(' '));console.log('EL END')},700)}</script>

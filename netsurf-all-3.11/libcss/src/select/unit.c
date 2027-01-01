@@ -182,6 +182,51 @@ static inline css_fixed css_unit__font_size_px(
 }
 
 /**
+ * The line height of a style in CSS pixels, for the lh unit.
+ *
+ * A normal one is 1.3 times the font size, as layout has it.
+ */
+static css_fixed css_unit__line_height_px(
+		const css_computed_style *style,
+		const css_fixed font_size_default,
+		const css_fixed font_size_minimum,
+		const css_fixed viewport_height,
+		const css_fixed viewport_width)
+{
+	css_fixed value = 0, em;
+	css_unit unit = CSS_UNIT_PX;
+	uint8_t type = CSS_LINE_HEIGHT_NORMAL;
+
+	em = css_unit__font_size_px(style, font_size_default,
+			font_size_minimum, viewport_height, viewport_width);
+	if (style != NULL)
+		type = get_line_height(style, &value, &unit);
+
+	if (type == CSS_LINE_HEIGHT_NUMBER)
+		return FMUL(value, em);
+	if (type == CSS_LINE_HEIGHT_DIMENSION) {
+		switch (unit) {
+		case CSS_UNIT_PCT:
+			return FDIV(FMUL(value, em), F_100);
+		case CSS_UNIT_EM:
+			return FMUL(value, em);
+		case CSS_UNIT_EX:
+			return FMUL(value, FMUL(em, FLTTOFIX(0.6)));
+		case CSS_UNIT_CH:
+			return FMUL(value, FMUL(em, FLTTOFIX(0.4)));
+		case CSS_UNIT_REM:	/* (made px when computed) */
+		case CSS_UNIT_LH:	/* (of the parent, not known here) */
+			break;
+		default:
+			return FDIV(FMUL(css_unit__absolute_len2pt(style,
+					viewport_height, viewport_width,
+					value, unit), F_96), F_72);
+		}
+	}
+	return FMUL(em, FLTTOFIX(1.3));
+}
+
+/**
  * Get the number of CSS pixels for a given unit.
  *
  * \param[in] measure            Client callback for font measuring.
@@ -240,6 +285,14 @@ static inline css_fixed css_unit__px_per_unit(
 				font_size_minimum,
 				viewport_height,
 				viewport_width), FLTTOFIX(0.4));
+
+	case CSS_UNIT_LH:
+		return css_unit__line_height_px(
+				ref_style,
+				font_size_default,
+				font_size_minimum,
+				viewport_height,
+				viewport_width);
 
 	case CSS_UNIT_PX:
 		return F_1;
@@ -308,6 +361,30 @@ css_fixed css_unit_len2px_mq(
 	return FMUL(length, TRUNCATEFIX(px_per_unit));
 }
 
+/* A length in viewport units, in CSS px.  Worked out in one go: by way of 1vw
+ * (10.24px) as a fixed point number, 100vw was a pixel short.
+ * false if it is in another unit. */
+static bool css_unit__viewport_len(
+		const css_computed_style *style,
+		const css_unit_ctx *ctx,
+		css_fixed length,
+		css_unit unit,
+		css_fixed *px)
+{
+	int64_t v;
+
+	unit = css_unit__map_viewport_units(style, ctx->viewport_height,
+			ctx->viewport_width, unit);
+	if (unit != CSS_UNIT_VW && unit != CSS_UNIT_VH)
+		return false;
+	v = (int64_t) length * (unit == CSS_UNIT_VW ?
+			ctx->viewport_width : ctx->viewport_height);
+	v /= (int64_t) 100 << CSS_RADIX_POINT;
+	*px = v > INT32_MAX ? INT32_MAX : v < INT32_MIN ? INT32_MIN :
+			(css_fixed) v;
+	return true;
+}
+
 /* Exported function, documented in libcss/unit.h. */
 css_fixed css_unit_len2css_px(
 		const css_computed_style *style,
@@ -315,6 +392,7 @@ css_fixed css_unit_len2css_px(
 		const css_fixed length,
 		const css_unit unit)
 {
+	css_fixed vp;
 	css_fixed px_per_unit = css_unit__px_per_unit(
 			ctx->measure,
 			style,
@@ -325,6 +403,9 @@ css_fixed css_unit_len2css_px(
 			ctx->viewport_width,
 			unit,
 			ctx->pw);
+
+	if (css_unit__viewport_len(style, ctx, length, unit, &vp))
+		return vp;
 
 	/* Ensure we round px_per_unit to the nearest whole number of pixels:
 	 * the use of FIXTOINT() below will truncate. */
@@ -352,7 +433,11 @@ css_fixed css_unit_len2device_px(
 			unit,
 			ctx->pw);
 
+	css_fixed vp;
 	int64_t num = 0, den = 1;
+
+	if (css_unit__viewport_len(style, ctx, length, unit, &vp))
+		return css_unit_css2device_px(vp, ctx->device_dpi);
 
 	/* Absolute units have exact ratios to the CSS px (1in = 96px =
 	 * 72pt = 6pc = 2.54cm): compute those exactly, as the fixed-point
@@ -522,6 +607,15 @@ css_error css_unit_compute_absolute_font_size(
 			default:
 				break;
 			}
+			size->data.length.unit = ref_len.unit;
+			break;
+
+		case CSS_UNIT_LH:
+			/* The parent's line height is not known here: as if
+			 * it were normal. */
+			size->data.length.value = FMUL(FMUL(
+					size->data.length.value,
+					ref_len.value), FLTTOFIX(1.3));
 			size->data.length.unit = ref_len.unit;
 			break;
 

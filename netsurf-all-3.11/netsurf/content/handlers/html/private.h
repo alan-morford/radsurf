@@ -209,6 +209,9 @@ typedef struct html_content {
 	uint64_t webos_script_t;
 	/** the tap the budget was last waived for */
 	uint64_t webos_script_tap;
+	/** ms spent on layouts while the page is parsed; no more of them */
+	unsigned int webos_early_ms, webos_early_last;
+	bool webos_early_off;
 	/** scroll offsets of scrolling boxes, kept across a rebox and put
 	 * back when the new box's scrollbars are made */
 	struct html_webos_scroll {
@@ -386,6 +389,18 @@ bool html_webos_rebox_sync(html_content *htmlc);
 /** a script measures: lay the page out first if it changed since the last
  * time (unless that would take too much time altogether) */
 void html_webos_layout_for_script(html_content *htmlc);
+/**
+ * A script measures before the page has a layout: lay out what there is of the
+ * document, and call told while that layout stands.  Nothing of it is kept.
+ *
+ * \return false if it could not run, or would have taken too long
+ */
+bool html_webos_measure_early(html_content *c, void (*told)(html_content *c));
+/** such a layout is being made */
+extern bool html_webos_measuring;
+/** its boxes have taken too long; called for each element.  (Once they are made
+ * the layout is not stopped any more: one left half done is not safe to use.) */
+bool html_webos_measure_over(void);
 /** the focused element changes (n NULL: the body); events fire now or soon */
 void html_webos_set_focus_node(html_content *c, struct dom_node *n, bool now);
 /** fire focus events not yet fired */

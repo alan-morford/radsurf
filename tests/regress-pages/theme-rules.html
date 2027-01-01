@@ -1,0 +1,5 @@
+<!doctype html><meta charset=utf-8><title>theme rules</title><style>body{margin:0;font:16px sans-serif}
+.nothere .box input{color:red}.box input[type="search"]{margin:1px;border:1px solid}.box input[type="search"]:focus{margin:0;border:2px solid #0f0}
+.w{width:400px;margin-left:100px;text-align:center}.r{text-align:right}.w input{box-sizing:border-box;width:100%;margin:1px;border:1px solid;padding:5px}.n input{margin:0}.half input{width:50%}</style>
+<div class=box><form><input type=search id=s></form></div><div class=w><input id=i1></div><div class="w r"><input id=i2></div><div class="w n"><input id=i3></div><div class="w half"><input id=i4></div><div class="w r half"><input id=i5></div>
+<script>onload=function(){s.focus();setTimeout(function(){var c=getComputedStyle(s),o=[];for(var i=1;i<6;i++)o.push(Math.round(document.getElementById('i'+i).getBoundingClientRect().left));console.log('TR '+c.marginTop+' '+c.borderTopWidth+' '+c.borderTopColor+' | '+o.join(' '))},600)}</script>

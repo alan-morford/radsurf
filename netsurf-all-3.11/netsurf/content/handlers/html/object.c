@@ -954,6 +954,11 @@ html_fetch_object(html_content *c,
 	hlcache_child_context child;
 	nserror error;
 
+#ifdef __webos__
+	if (html_webos_measuring)
+		return true;	/* (nothing of this layout stays) */
+#endif
+
 	/* If we've already been aborted, don't bother attempting the fetch */
 	if (c->aborted)
 		return true;

@@ -1,0 +1,7 @@
+<!doctype html><meta charset=utf-8><title>frame size</title><style>body{margin:0}iframe{vertical-align:top}.b iframe{border:0;width:50%;height:40px}.k iframe{display:block;border:3px solid;padding:5px}</style>
+<div style="width:600px">
+<div><iframe id=f1></iframe></div><div><iframe id=f2 srcdoc="<p>x</p>"></iframe></div><div><iframe id=f3 srcdoc="<p>x</p>" width=200 height=60></iframe></div>
+<div class=b><iframe id=f4></iframe></div><div class=k><iframe id=f5 width=100 height=30></iframe></div><div><iframe id=f6 src="about:blank" width=120 height=35 frameborder=0></iframe></div>
+<div><iframe id=f7 style="display:none"></iframe></div><div><iframe id=f8 src="javascript:''" width=90 height=20></iframe></div><div><iframe id=f9 src="about:blank"></iframe></div></div><div id=end>end</div>
+<script>function FS(w){var o=[];for(var i=1;i<10;i++){var r=document.getElementById('f'+i).getBoundingClientRect();o.push(i+':'+[r.left,r.top,r.width,r.height].map(Math.round))}console.log('FS '+w+' '+o.join(' ')+' end '+Math.round(end.getBoundingClientRect().top))}</script>
+<script src="pad.js"></script><script>FS('early')</script><script>onload=function(){FS('load ');setTimeout(function(){FS('later')},1500)}</script>

@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<!-- As restyle-random.html, with shadow trees: random changes inside them, to their hosts, their slots, what is slotted and their style sheets. For a build with NS_RESTYLE_CHECK. #seed, ?n: without containers; ends with "RSS done". -->
+<title>restyle-shadow-random</title><style>
+.c0{color:#111}.c1 .c2{color:red}.c1+.c2{padding:3px}.c3 ~ .c5 span{font-weight:bold}p:last-child{margin-top:7px}.c4:has(.c5){background:pink}
+x-a{display:block}x-a:nth-child(2n){margin:1px}.c1 x-a::part(p){color:teal}x-a.c2::part(p){margin:3px}.q{container-type:inline-size}
+@container (min-width:300px){.c1{font-size:19px}}.v{--k:4px}x-a:hover::part(q){color:red}
+</style><div id=root></div><script>
+var seed=+(location.hash.slice(1)||11),ops=0,errs=0;function R(n){seed=(seed*1103515245+12345)&0x7fffffff;return (seed>>8)%n}
+var root=document.getElementById('root'),hosts=[],tags=['div','div','span','p','b'];
+var css=[':host{border:1px solid}:host(.c1) .c2{color:red}:host(.c2:first-child) .c3{color:navy}:host([data-a="2"]) p{margin:2px}',
+'.c1 ::slotted(.c2){color:green}::slotted(p){padding:2px}.c3 .c4{color:blue}.c2+.c1{margin:5px}:host(.c3) ::slotted(*){left:3px}',
+'.c1>.c2{color:#123}p:nth-child(2n){background:#eee}slot[name=s]{display:block}slot[name=s]::slotted(.c1){top:3px}.c5:has(.c1){color:pink}',
+'@container (min-width:200px){.c1{font-size:22px}::slotted(.c3){font-size:23px}}.q{container-type:inline-size}.v{--k:6px}.c4{margin-left:var(--k)}',
+'div:empty{height:9px}.c0::before{content:"z"}:host(:nth-child(2n)) .c1{word-spacing:2px}:host(:has(.c5)) .c2{text-indent:2px}'];
+if(location.search=='?n'){css[3]=css[3].replace('container-type','x');document.querySelector('style').textContent=document.querySelector('style').textContent.replace('container-type','x')}
+var sh=css.map(function(t){var s=new CSSStyleSheet();s.replaceSync(t);return s});
+function mk(d){var n;if(d<3&&R(6)==0){n=document.createElement('x-a');hosts.push(n);var r=n.attachShadow({mode:'open'});
+ r.innerHTML='<style>'+css[R(5)]+'</style><div class="c'+R(6)+'" part=p><slot></slot></div><p class="c'+R(6)+'"><slot name=s></slot></p>';
+ for(var i=0;i<4;i++)r.appendChild(mk(d+1))}else{n=document.createElement(tags[R(5)]);if(R(3))n.textContent='t'+R(99)}
+ n.className='c'+R(6)+(R(6)?'':' q')+(R(6)?'':' v');if(R(5)==0)n.slot='s';return n}
+function live(){hosts=hosts.filter(function(h){return h.isConnected});return hosts}
+function pool(){var l=live();var r=l.length&&R(3)?l[R(l.length)].shadowRoot:root;return r}
+function any(){var p=pool(),a=p.querySelectorAll('*');return a.length?a[R(a.length)]:root}
+function op(){var e=any(),l=live(),h=l.length?l[R(l.length)]:null,p;switch(R(17)){
+case 0:case 1:e.appendChild(mk(1));break;
+case 2:if(e.parentNode&&e!==root&&e.tagName!='STYLE')e.remove();break;
+case 3:e.className='c'+R(6)+' c'+R(6);break;
+case 4:e.classList.toggle('c'+R(6));break;
+case 5:e.style.width=R(500)+'px';break;
+case 6:if(h)h.classList.toggle('c'+R(6));break;
+case 7:if(h)h.setAttribute('data-a',R(4));break;
+case 8:if(h)h.appendChild(mk(1));break;
+case 9:if(h&&h.firstElementChild)h.children[R(h.children.length)].slot=R(2)?'s':'';break;
+case 10:if(h)h.shadowRoot.adoptedStyleSheets=R(2)?[sh[R(5)]]:[sh[R(5)],sh[R(5)]];break;
+case 11:if(h){p=h.shadowRoot.querySelector('style');if(p)p.textContent=css[R(5)]+'.c'+R(6)+'{right:'+R(9)+'px}'}break;
+case 12:e.setAttribute('part',R(2)?'p':'q');break;
+case 13:e.removeAttribute('part');break;
+case 14:e.classList.toggle('q');break;
+case 15:e.classList.toggle('v');break;
+case 16:if(h){p=h.shadowRoot.querySelectorAll('slot');if(p.length)p[R(p.length)].name=R(2)?'s':''}break}}
+var i;for(i=0;i<50;i++)root.appendChild(mk(0));
+var t=setInterval(function(){for(var i=0;i<3;i++){ops++;try{op()}catch(z){errs++;if(errs<4)console.log('RSS err '+z)}}
+while(root.children.length>70)root.lastElementChild.remove();while(root.children.length<40)root.appendChild(mk(0));
+if(ops>=900){clearInterval(t);console.log('RSS done ops '+ops+' errs '+errs+' hosts '+live().length)}},100);
+</script>

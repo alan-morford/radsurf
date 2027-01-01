@@ -1,0 +1,13 @@
+<!DOCTYPE html><title>redispatch</title><body><div id=o><div id=w><button id=b><span id=s>tap me</span></button></div></div><pre id=out></pre>
+<script>
+// one event object sent twice: DOM "dispatch" clears the propagation flags when it ends
+var L=[],out=document.getElementById('out');function log(t){L.push(t);out.textContent=L.join('\n');console.log('RR '+t)}
+var o=document.getElementById('o'),w=document.getElementById('w'),b=document.getElementById('b'),s=document.getElementById('s');
+w.addEventListener('click',function h(e){log('cap '+e._h+' tgt='+(e.target&&e.target.id)+' trusted='+e.isTrusted);if(e._h)return;e.stopPropagation();setTimeout(function(){e._h=true;log('later tgt='+(e.target&&e.target.id)+' cur='+(e.currentTarget&&e.currentTarget.id)+' phase='+e.eventPhase+' cancelBubble='+e.cancelBubble+' path='+e.composedPath().length);try{log('ret '+e.target.dispatchEvent(e)+' trusted='+e.isTrusted)}catch(x){log('THROW '+x)}log('end')},200)},true);
+b.addEventListener('click',function(e){log('button '+e.type)});o.addEventListener('click',function(e){log('bubbled')});
+function one(name,mk){var n=0,f=function(e){n++;log(name+' seen '+n)};b.addEventListener('zz',f);var e=mk();e.stopPropagation&&0;var st=function(ev){ev.stopImmediatePropagation()};w.addEventListener('zz',st,true);b.dispatchEvent(e);w.removeEventListener('zz',st,true);b.dispatchEvent(e);b.dispatchEvent(e);b.removeEventListener('zz',f);log(name+' total '+n+' (want 2)')}
+one('Event',function(){return new Event('zz',{bubbles:true})});one('Custom',function(){return new CustomEvent('zz',{bubbles:true})});one('Mouse',function(){return new MouseEvent('zz',{bubbles:true})});
+// stopped before sending: nothing is called, the next send works
+var n=0;b.addEventListener('yy',function(){n++});var y=new Event('yy');y.stopPropagation();b.dispatchEvent(y);var a=n;b.dispatchEvent(y);log('prestop '+a+','+n+' (want 0,1)');
+if(!/hand/.test(location.search))s.click();
+</script>

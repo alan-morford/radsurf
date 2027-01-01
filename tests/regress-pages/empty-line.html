@@ -1,0 +1,12 @@
+<!DOCTYPE html><title>lines with nothing in them</title><style>body{margin:8px;font:16px/20px sans-serif}.r{background:#eef;margin:3px 0}</style>
+<div class=r><span>a<br></span>
+<div>b</div></div><div class=r><span>a<br/></span> <span style="display:block">b</span></div>
+<div class=r><span>a<br><br></span> <div>b</div></div><div class=r>a<br> <div>b</div></div>
+<div class=r><span>a<br><i style="padding:0 2px"></i></span> <div>b</div></div><div class=r><span>a<br></span><b></b> <i> </i></div>
+<div class=r><br></div><div class=r><span><br></span> </div><div class=r style="white-space:pre"><span>a
+</span> </div><div class=r><span>a<br></span>&nbsp;</div><div class=r><span></span> <span> </span></div><div class=r><span>a<br></span> <img width=5 height=5 src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA="></div>
+<div class=r contenteditable><br></div><pre class=r>x
+
+y
+</pre><textarea class=r rows=2></textarea><pre id=o></pre><script>
+setTimeout(function(){var R=[].map.call(document.querySelectorAll('.r'),function(r,n){return n+':'+Math.round(r.getBoundingClientRect().height)});document.querySelector('#o').textContent=R.join('\n');console.log('EL '+R.join(', '))},400);</script>

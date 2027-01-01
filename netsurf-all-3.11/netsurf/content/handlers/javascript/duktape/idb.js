@@ -315,9 +315,9 @@
   IDBRequest.prototype = Object.create(Target.prototype);
   IDBRequest.prototype.constructor = IDBRequest;
   Object.defineProperties(IDBRequest.prototype, {
-    result: { get: function () { if (!this._ready) throw domError('InvalidStateError', 'The request has not finished.'); return this._result; } },
-    error: { get: function () { if (!this._ready) throw domError('InvalidStateError', 'The request has not finished.'); return this._error; } },
-    readyState: { get: function () { return this._ready ? 'done' : 'pending'; } }
+    result: { get: function () { if (!this._ready) throw domError('InvalidStateError', 'The request has not finished.'); return this._result; }, configurable: true },
+    error: { get: function () { if (!this._ready) throw domError('InvalidStateError', 'The request has not finished.'); return this._error; }, configurable: true },
+    readyState: { get: function () { return this._ready ? 'done' : 'pending'; }, configurable: true }
   });
   function IDBOpenDBRequest() { IDBRequest.call(this); this.onupgradeneeded = null; this.onblocked = null; }
   IDBOpenDBRequest.prototype = Object.create(IDBRequest.prototype);
@@ -340,7 +340,7 @@
   }
   IDBTransaction.prototype = Object.create(Target.prototype);
   IDBTransaction.prototype.constructor = IDBTransaction;
-  Object.defineProperty(IDBTransaction.prototype, 'objectStoreNames', { get: function () { return strList(this.mode === 'versionchange' ? Object.keys(this.db._d.stores) : this._names); } });
+  Object.defineProperty(IDBTransaction.prototype, 'objectStoreNames', { get: function () { return strList(this.mode === 'versionchange' ? Object.keys(this.db._d.stores) : this._names); } , configurable: true });
   IDBTransaction.prototype.objectStore = function (name) {
     if (this._done) throw domError('InvalidStateError', 'The transaction has finished.');
     name = String(name);
@@ -747,7 +747,7 @@
   }
   IDBDatabase.prototype = Object.create(Target.prototype);
   IDBDatabase.prototype.constructor = IDBDatabase;
-  Object.defineProperty(IDBDatabase.prototype, 'objectStoreNames', { get: function () { return strList(Object.keys(this._d.stores)); } });
+  Object.defineProperty(IDBDatabase.prototype, 'objectStoreNames', { get: function () { return strList(Object.keys(this._d.stores)); } , configurable: true });
   IDBDatabase.prototype.createObjectStore = function (name, opts) {
     var tx = this._upgrading;
     if (!tx) throw domError('InvalidStateError', 'Not in a versionchange transaction.');

@@ -1739,6 +1739,15 @@ static void convert_xml_to_box(struct box_construct_ctx *ctx)
 		assert(ctx->n != NULL);
 		WEBOS_BUSY();
 
+#ifdef __webos__
+		if (html_webos_measuring && html_webos_measure_over()) {
+			ctx->cb(ctx->content, false);
+			dom_node_unref(ctx->n);
+			free(ctx);
+			return;
+		}
+#endif
+
 		if (box_construct_element(ctx, &convert_children) == false) {
 			ctx->cb(ctx->content, false);
 			dom_node_unref(ctx->n);

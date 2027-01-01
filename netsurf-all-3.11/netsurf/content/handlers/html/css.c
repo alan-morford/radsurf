@@ -842,6 +842,38 @@ nserror html_css_quirks_stylesheets(html_content *c)
 }
 
 
+/** the base style sheet, kept: a page's own handle on it is only ready some
+ * time after the page's first scripts run */
+static hlcache_handle *html_css_kept_base;
+
+static nserror html_css_kept_callback(hlcache_handle *css,
+		const hlcache_event *event, void *pw)
+{
+	if (event->type == CONTENT_MSG_ERROR) {
+		hlcache_handle_release(css);
+		html_css_kept_base = NULL;
+	}
+	return NSERROR_OK;
+}
+
+static bool html_css_handle_done(hlcache_handle *h)
+{
+	return h != NULL && hlcache_handle_get_content(h) != NULL &&
+		content_get_status(h) == CONTENT_STATUS_DONE;
+}
+
+/** the base style sheet, if there is one to use yet */
+static hlcache_handle *html_css_base(html_content *c)
+{
+	hlcache_handle *own = c->stylesheets != NULL ?
+			c->stylesheets[STYLESHEET_BASE].sheet : NULL;
+
+	if (!html_css_handle_done(own) &&
+	    html_css_handle_done(html_css_kept_base))
+		return html_css_kept_base;
+	return own;
+}
+
 /* exported function documented in html/css.h */
 nserror html_css_new_stylesheets(html_content *c)
 {
@@ -882,6 +914,12 @@ nserror html_css_new_stylesheets(html_content *c)
 	c->base.active++;
 	NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
 
+	if (html_css_kept_base == NULL && !child.quirks &&
+	    hlcache_handle_retrieve(html_default_stylesheet_url, 0,
+			content_get_url(&c->base), NULL,
+			html_css_kept_callback, NULL, &child, CONTENT_CSS,
+			&html_css_kept_base) != NSERROR_OK)
+		html_css_kept_base = NULL;
 
 	/* the ad slot sheet goes with ad server blocking: it closes the
 	 * space left by the adverts that are no longer fetched */
@@ -1382,8 +1420,7 @@ css_select_ctx *html_css_sync_select_ctx(html_content *c,
 	/* during the parse there is no selection context yet: make one
 	 * from the sheets so far */
 	if ((!pending && !c->webos_rebox_pending && c->select_ctx != NULL) ||
-	    c->stylesheets == NULL ||
-	    c->stylesheets[STYLESHEET_BASE].sheet == NULL)
+	    c->stylesheets == NULL || html_css_base(c) == NULL)
 		return c->select_ctx;
 
 	if (css_select_ctx_create(&ctx) != CSS_OK)
@@ -1414,9 +1451,12 @@ css_select_ctx *html_css_sync_select_ctx(html_content *c,
 				if (sheet != NULL && sheet != c->sync_big)
 					(*temps)[n++] = sheet;
 			}
-		} else if (h->sheet != NULL &&
-			   hlcache_handle_get_content(h->sheet) != NULL) {
-			sheet = nscss_get_stylesheet(h->sheet);
+		} else {
+			hlcache_handle *from = i == STYLESHEET_BASE ?
+					html_css_base(c) : h->sheet;
+			if (from != NULL &&
+			    hlcache_handle_get_content(from) != NULL)
+				sheet = nscss_get_stylesheet(from);
 		}
 		if (sheet != NULL)
 			css_select_ctx_append_sheet(ctx, sheet, origin,
@@ -1431,6 +1471,47 @@ css_select_ctx *html_css_sync_select_ctx(html_content *c,
 	*temps = NULL;
 	*ntemps = 0;
 	return ctx;
+}
+
+/* exported function documented in html/css.h */
+bool html_css_sheets_in(html_content *c)
+{
+	unsigned int i;
+
+	if (!html_css_handle_done(html_css_base(c)))
+		return false;
+	for (i = STYLESHEET_START; i < c->stylesheet_count; i++) {
+		const struct html_stylesheet *h = &c->stylesheets[i];
+		if (h->sheet != NULL && !h->unused &&
+		    !html_css_style_pending(h) &&
+		    !html_css_handle_done(h->sheet) &&
+		    html_css_node_in_document(c, h->node))
+			return false;
+	}
+	return true;
+}
+
+/* exported function documented in html/css.h */
+size_t html_css_style_to_parse(html_content *c)
+{
+	unsigned int i;
+	size_t all = 0;
+
+	for (i = STYLESHEET_START; i < c->stylesheet_count; i++) {
+		struct html_stylesheet *h = &c->stylesheets[i];
+		dom_string *text = NULL;
+
+		if (!html_css_style_pending(h) ||
+		    !html_css_node_in_document(c, h->node) ||
+		    dom_node_get_text_content(h->node, &text) != DOM_NO_ERR ||
+		    text == NULL)
+			continue;
+		if (c->sync_big == NULL ||
+		    c->sync_big_len != dom_string_byte_length(text))
+			all += dom_string_byte_length(text);
+		dom_string_unref(text);
+	}
+	return all;
 }
 
 /* exported function documented in html/css.h */

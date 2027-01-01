@@ -1175,10 +1175,21 @@ box_iframe(dom_node *n,
 	 * every browser: widgets such as Cloudflare Turnstile start hidden
 	 * and show the frame once it reports in); redraw skips drawing it */
 
+	/* A frame has its place (300 by 150 unless the page says otherwise)
+	 * also without an address, or with one that is not loaded: only the
+	 * window in it is missing. */
+	box->flags |= IFRAME | IS_REPLACED | REPLACE_DIM;
+	if (convert_children)
+		*convert_children = false;
+
 	/* get frame URL */
 	err = dom_element_get_attribute(n, corestring_dom_src, &s);
 	if (err != DOM_NO_ERR || s == NULL)
 		return true;
+	if (dom_string_byte_length(s) == 0) {
+		dom_string_unref(s);
+		return true;
+	}
 	if (box_extract_link(content, s, content->base_url, &url) == false) {
 		dom_string_unref(s);
 		return false;
@@ -1280,14 +1291,6 @@ box_iframe(dom_node *n,
 		dom_string_unref(s);
 	}
 
-	/* box */
-	assert(box->style);
-	box->flags |= IFRAME;
-	box->flags |= IS_REPLACED;
-
-	/* Showing iframe, so don't show alternate content */
-	if (convert_children)
-		*convert_children = false;
 	return true;
 }
 
@@ -2292,8 +2295,10 @@ box_svg(dom_node *n,
 
 	b.c = content;
 	b.root_style = box->style;
-	b.vw = w;
-	b.vh = h;
+	/* what percentages and a <use> without a size refer to: in the units
+	 * of the viewBox, if there is one */
+	b.vw = hasvb ? vb[2] : w;
+	b.vh = hasvb ? vb[3] : h;
 	{
 		/* the page's style around the <svg>: its parent's box */
 		const css_computed_style *pst = NULL;

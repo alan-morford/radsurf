@@ -3076,6 +3076,9 @@ css_error match_universal_combinator(css_select_ctx *ctx, css_combinator type,
 			    up->bloom != NULL &&
 			    !css_bloom_has_hash(up->bloom, around)))) {
 				match = false;
+				/* it may well be there, for other rules: not
+				 * one for the reject cache */
+				*rejected_by_cache = true;
 			} else {
 				error = match_details(ctx, n, detail, state,
 						&match, NULL);

@@ -1,0 +1,14 @@
+<!DOCTYPE html><title>baselines of inline-blocks</title><style>body{margin:8px;font:16px/20px sans-serif}.k{display:inline-block}i{display:inline-block;background:#8cf;width:40px;height:40px}.r{margin:6px 0;border-bottom:1px solid #ddd}u{display:inline-block;width:3px;height:3px;background:red}</style>
+<div class=r><u></u>a <span class=k><i style="vertical-align:middle"></i> middle<u></u></span> b</div>
+<div class=r><u></u>a <span class=k><i></i> base<u></u></span> b</div>
+<div class=r><u></u>a <span class=k><i style="vertical-align:top"></i> top<u></u></span> b</div>
+<div class=r><u></u>a <span class=k><i style="vertical-align:bottom"></i> bottom<u></u></span> b</div>
+<div class=r><u></u>a <span class=k><i style="vertical-align:middle;height:16px;width:16px"></i> small<u></u></span> b <span class=k><i style="vertical-align:middle"></i> big<u></u></span></div>
+<div class=r><u></u>a <span class=k>two<br>lines<u></u></span> b</div>
+<div class=r><u></u>a <span class=k><div>two</div><div>blocks<u></u></div></span> b</div>
+<div class=r><u></u>a <span class=k style="border:3px solid;padding:5px;margin:7px"><i style="vertical-align:middle;margin:4px"></i> edges<u></u></span> b</div>
+<div class=r><u></u>a <span class=k style="overflow:hidden">hidden</span> b</div>
+<div class=r><u></u>a <button>one<br>two<u></u></button> b <select><option>sel</select> <input value=in size=4></div>
+<div class=r><u></u>a <span style="display:inline-flex"><span>flex<u></u><br>two</span></span> b</div>
+<div class=r><u></u>a <span class=k><span class=k><i style="vertical-align:middle"></i> nest<u></u></span></span> b</div><pre></pre><script>
+setTimeout(function(){var R=[];[].forEach.call(document.querySelectorAll('.r'),function(r,n){var u=r.querySelectorAll('u'),y=u[0].getBoundingClientRect().top;R.push(n+':'+[].slice.call(u,1).map(function(x){return Math.round(x.getBoundingClientRect().top-y)}).join('/')+' h'+Math.round(r.getBoundingClientRect().height))});document.querySelector('pre').textContent=R.join('\n');console.log('IBB '+R.join(', '))},400);</script>

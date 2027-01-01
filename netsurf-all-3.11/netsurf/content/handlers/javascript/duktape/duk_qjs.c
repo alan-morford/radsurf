@@ -2990,6 +2990,11 @@ void duk_def_prop(duk_context *ctx, duk_idx_t obj_idx, duk_uint_t flags)
 void duk_get_prototype(duk_context *ctx, duk_idx_t idx)
 {
 	JSValue p = JS_GetPrototype(Q(ctx), dq_get(ctx, idx));
+	/* the end of the chain is undefined in Duktape's interface, and what
+	 * walks up it (dukky_instanceof) looks for that: with null it never
+	 * ended for an object that is not what it was asked about */
+	if (JS_IsNull(p))
+		p = JS_UNDEFINED;
 	dq_push(ctx, dq_check(ctx, p));
 }
 

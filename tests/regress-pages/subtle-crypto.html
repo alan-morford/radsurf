@@ -1,0 +1,45 @@
+<!DOCTYPE html><title>crypto.subtle</title><pre></pre><script>
+var S=crypto.subtle,O=[],P=document.querySelector('pre');
+function H(s){return new Uint8Array((s.match(/../g)||[]).map(function(x){return parseInt(x,16)}))}
+function X(b){return [].map.call(new Uint8Array(b),function(x){return (x+256).toString(16).slice(1)}).join('')}
+function T(s){return new TextEncoder().encode(s)}
+function rep(b,n){return new Uint8Array(n).fill(b)}
+async function t(n,f){var r;try{r=await f();if(r instanceof ArrayBuffer)r=X(r);else if(typeof r!='string')r=JSON.stringify(r)}catch(e){r='! '+e.name}O.push(n+' '+r)}
+(async function(){
+var K=H('feffe9928665731c6d6a8f9467308308'),D=H('d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39'),IV=H('cafebabefacedbaddecaf888'),A=H('feedfacedeadbeeffeedfacedeadbeefabaddad2');
+var g=await S.importKey('raw',K,'AES-GCM',true,['decrypt','encrypt']);
+await t('gcm',()=>S.encrypt({name:'aes-gcm',iv:IV,additionalData:A},g,D));
+await t('gcm96',()=>S.encrypt({name:'AES-GCM',iv:H('01'),tagLength:96},g,D.subarray(3,20)));
+await t('gcm-empty',()=>S.encrypt({name:'AES-GCM',iv:IV},g,new Uint8Array(0)));
+await t('gcm-tagLen',()=>S.encrypt({name:'AES-GCM',iv:IV,tagLen:16},g,D.buffer));
+await t('gcm-back',async()=>S.decrypt({name:'AES-GCM',iv:IV,additionalData:A},g,await S.encrypt({name:'AES-GCM',iv:IV,additionalData:A},g,D)));
+await t('gcm-bad',async()=>{var c=new Uint8Array(await S.encrypt({name:'AES-GCM',iv:IV},g,D));c[4]^=1;return S.decrypt({name:'AES-GCM',iv:IV},g,c)});
+await t('gcm-short',()=>S.decrypt({name:'AES-GCM',iv:IV},g,H('0102')));
+await t('gcm-badtag',()=>S.encrypt({name:'AES-GCM',iv:IV,tagLength:100},g,D));
+await t('key',()=>[g.type,g.extractable,g.algorithm,g.usages,String(g),g instanceof CryptoKey]);
+for(var n of [16,32]){let k=await S.importKey('raw',rep(n,n),'AES-CBC',false,['encrypt','decrypt']),c=await S.importKey('raw',rep(n,n),'AES-CTR',false,['encrypt','decrypt']);
+await t('cbc'+n,()=>S.encrypt({name:'AES-CBC',iv:K},k,D));await t('cbcback'+n,async()=>S.decrypt({name:'AES-CBC',iv:K},k,await S.encrypt({name:'AES-CBC',iv:K},k,D)));
+await t('ctr'+n,()=>S.encrypt({name:'AES-CTR',counter:K,length:64},c,D));
+await t('ctrwrap'+n,()=>S.encrypt({name:'AES-CTR',counter:rep(255,16),length:9},c,D));
+await t('ctrwrap3'+n,()=>S.encrypt({name:'AES-CTR',counter:H('0102030405060708090a0b0c0d0e0f06'),length:3},c,rep(1,100)));
+await t('ctrmany'+n,()=>S.encrypt({name:'AES-CTR',counter:rep(0,16),length:1},c,D));}
+for(var h of ['SHA-1','SHA-256','SHA-384','SHA-512']){let k=await S.importKey('raw',rep(0x0b,20),{name:'HMAC',hash:h},true,['sign','verify']);
+await t('hmac '+h,()=>S.sign('HMAC',k,T('Hi There')));await t('verify '+h,async()=>[await S.verify('HMAC',k,await S.sign('HMAC',k,D),D),await S.verify('HMAC',k,rep(0,20),D)]);await t('jwk '+h,async()=>{var j=await S.exportKey('jwk',k);return [j.alg,j.ext,j.k,j.key_ops,j.kty]});
+let p=await S.importKey('raw',T('password'),'PBKDF2',false,['deriveBits','deriveKey']),q=await S.importKey('raw',rep(0x0b,22),'HKDF',false,['deriveBits','deriveKey']);
+await t('pbkdf2 '+h,()=>S.deriveBits({name:'PBKDF2',hash:h,salt:T('salt'),iterations:1000},p,320));
+await t('hkdf '+h,()=>S.deriveBits({name:'HKDF',hash:{name:h},salt:H('000102030405060708090a0b0c'),info:H('f0f1f2f3f4f5f6f7f8f9')},q,336));
+await t('hkdf0 '+h,()=>S.deriveBits({name:'HKDF',hash:h,salt:new Uint8Array(0),info:new Uint8Array(0)},q,800));
+await t('dkey '+h,async()=>S.exportKey('raw',await S.deriveKey({name:'PBKDF2',hash:h,salt:T('salt'),iterations:3},p,{name:'AES-GCM',length:256},true,['encrypt'])));
+await t('dhmac '+h,async()=>S.exportKey('raw',await S.deriveKey({name:'HKDF',hash:h,salt:K,info:K},q,{name:'HMAC',hash:h},true,['sign'])));
+await t('gen '+h,async()=>{var z=await S.generateKey({name:'HMAC',hash:h},true,['sign']);return [z.algorithm.length,(await S.exportKey('raw',z)).byteLength]});}
+await t('jwk-aes',async()=>{var j=await S.exportKey('jwk',g);return [j.alg,j.k,j.kty,X(await S.exportKey('raw',await S.importKey('jwk',j,'AES-GCM',true,['encrypt'])))]});
+await t('jwk-wrongalg',()=>S.importKey('jwk',{kty:'oct',k:'AAAAAAAAAAAAAAAAAAAAAA',alg:'A256GCM'},'AES-GCM',true,['encrypt']));
+await t('wrap',async()=>{var w=await S.importKey('raw',K,'AES-GCM',false,['wrapKey','unwrapKey']);var o={name:'AES-GCM',iv:IV},z=[];for(var f of ['raw','jwk'])z.push(X(await S.exportKey('raw',await S.unwrapKey(f,await S.wrapKey(f,g,w,o),w,o,'AES-CBC'==f?0:'AES-GCM',true,['encrypt']))));return z});
+await t('noext',async()=>S.exportKey('raw',await S.generateKey({name:'AES-GCM',length:128},false,['encrypt'])));
+await t('nouse',async()=>S.encrypt({name:'AES-GCM',iv:IV},await S.importKey('raw',K,'AES-GCM',false,['decrypt']),D));
+await t('wrongalg',()=>S.encrypt({name:'AES-CBC',iv:K},g,D));await t('badlen',()=>S.importKey('raw',H('0102'),'AES-GCM',true,['encrypt']));
+await t('nouses',()=>S.generateKey({name:'AES-GCM',length:256},true,[]));await t('baduse',()=>S.generateKey({name:'AES-GCM',length:256},true,['sign']));
+await t('badname',()=>S.importKey('raw',K,'FOO',true,['encrypt']));await t('notbuf',()=>S.encrypt({name:'AES-GCM',iv:IV},g,'text'));await t('fewargs',()=>S.encrypt({name:'AES-GCM',iv:IV}));
+await t('types',()=>['encrypt','decrypt','sign','verify','digest','generateKey','deriveKey','deriveBits','importKey','exportKey','wrapKey','unwrapKey'].map(k=>typeof S[k]+typeof SubtleCrypto.prototype[k]));
+P.textContent=O.join('\n');var full=X(await S.digest('SHA-256',T(O.join('\n'))));console.log('SC n='+O.length+' '+full);for(var i=0;i<O.length;i++)console.log('SC '+i+' '+X(await S.digest('SHA-256',T(O[i]))).slice(0,12)+' '+O[i].slice(0,150));
+})();</script>

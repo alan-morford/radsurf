@@ -244,9 +244,10 @@ void textarea_set_max_length(struct textarea *ta, unsigned int max);
  * \param ta       Text area
  * \param fg       its colour
  * \param percent  its opacity, 0 to 100
+ * \param align    0 at the start, 1 in the middle, 2 at the right
  */
 void textarea_set_placeholder_style(struct textarea *ta, colour fg,
-		int percent);
+		int percent, int align);
 
 
 /**

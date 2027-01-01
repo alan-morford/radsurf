@@ -836,6 +836,48 @@ bool html_hit_skip(const struct box *b)
 
 #endif
 
+#ifdef __webos__
+/** whether a node is in another one, or is it */
+static bool hit_node_within(dom_node *node, dom_node *in)
+{
+	dom_node *n = dom_node_ref(node), *up;
+
+	while (n != NULL && n != in) {
+		if (dom_node_get_parent_node(n, &up) != DOM_NO_ERR)
+			up = NULL;
+		dom_node_unref(n);
+		n = up;
+	}
+	if (n == NULL)
+		return false;
+	dom_node_unref(n);
+	return true;
+}
+
+/**
+ * What a link or a control below was found to be is not what the finger is
+ * on when something that is not part of it lies on top (a player's bar over
+ * the links of the page).
+ */
+static void hit_covers(struct mouse_action_state *man, const struct box *box)
+{
+	dom_node *node = box->node;
+
+	if (node == NULL)
+		return;
+	if (man->link.box != NULL && box->href == NULL &&
+	    man->link.box->node != NULL &&
+	    !hit_node_within(node, man->link.box->node) &&
+	    !hit_node_within(man->link.box->node, node))
+		memset(&man->link, 0, sizeof man->link);
+	if (man->gadget.box != NULL && box->gadget == NULL &&
+	    man->gadget.box->node != NULL &&
+	    !hit_node_within(node, man->gadget.box->node) &&
+	    !hit_node_within(man->gadget.box->node, node))
+		memset(&man->gadget, 0, sizeof man->gadget);
+}
+#endif
+
 static nserror
 get_mouse_action_node(html_content *html,
 		      int x, int y,
@@ -874,6 +916,7 @@ get_mouse_action_node(html_content *html,
 #ifdef __webos__
 		if (!html_hit_over(box, &hit))
 			goto next_box;
+		hit_covers(man, box);
 #endif
 		if (box->node != NULL) {
 			man->node = box->node;

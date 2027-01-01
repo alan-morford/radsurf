@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.7.0 (Release Candidate 2), not released yet
+
+Fixed in this version:
+
+### Freezes and crashes
+- RadSurf locking up for good, for example when you left a page that was still loading.
+- A crash when reloading some pages.
+- A crash caused by checkboxes in cookie notices.
+
+### Loading
+- Pages that missed files, or stopped part-way, because RadSurf was too busy to keep the connection open.
+- Some errors about HTTP/2 when a site closed a connection. RadSurf now asks again.
+- Pages that stayed on their opening screen because of a clash with the site's own scripts.
+- Large pages whose scripts were stopped before they had finished.
+- The screen turning off while a page was still loading.
+
+### Switching between mobile and desktop sites
+- Getting stuck on an error page, or in an endless reload, after switching.
+- The old version of a page showing after switching.
+- Sites that refused the mobile or desktop version when they shouldn't have.
+
+### Music and radio
+- Next and skip buttons, and moving on to the next song by itself.
+- More streams play, and songs show their correct length.
+
+### Page layout
+- Less content hidden under the bar at the top of a page: RadSurf now gives pages real sizes while they are still loading.
+- Whole style sheets or single style rules being skipped, which left pages plain or parts out of place.
+- Embedded frames without a size or address left out or drawn at the wrong size.
+- Stretched or oversized icons, columns that were too narrow, and menus that flashed open while loading.
+- Text boxes squashed to one line.
+- Keyboard symbols such as ⌘ and ⇧ showing as empty boxes.
+- Hint text in search boxes drawn under the search icon or not updating.
+- Pictures disappearing and loading again while a page updated.
+- Progress bars showing as text.
+
+### Tapping
+- A tap on a bar or player no longer opens a link hidden underneath it.
+
+### Reports
+- Reports now include page errors and failed downloads, which makes problems easier to find.
+
 ## 0.6.0 (Release Candidate 1), 2026-12-29
 
 ### New

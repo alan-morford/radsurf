@@ -113,6 +113,17 @@ bool html_css_process_link(struct html_content *htmlc, dom_node *node,
 		bool inserted);
 
 /**
+ * are the style sheets the document asked for so far all in?
+ */
+bool html_css_sheets_in(struct html_content *htmlc);
+
+/**
+ * how much text of <style> elements a selection context made now would have to
+ * parse first (bytes)
+ */
+size_t html_css_style_to_parse(struct html_content *htmlc);
+
+/**
  * the page's size changed: see again which <link media> sheets apply
  */
 void html_css_links_media(struct html_content *htmlc);

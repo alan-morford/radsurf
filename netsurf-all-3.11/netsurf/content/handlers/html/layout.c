@@ -146,6 +146,11 @@ static bool layout_natural_size(const struct box *box, int *w, int *h,
 		*ratio_only = content_is_ratio_only(box->object);
 		return true;
 	}
+	if (box->flags & IFRAME) {
+		*w = 300;
+		*h = 150;
+		return true;
+	}
 	if ((box->flags & REPLACE_DIM) == 0 || box->node == NULL ||
 	    dom_html_element_get_tag_type(box->node, &type) != DOM_NO_ERR ||
 	    (type != DOM_HTML_ELEMENT_TYPE_CANVAS &&
@@ -189,6 +194,8 @@ bool layout_replaced_ratio(const struct box *box, int *rw, int *rh)
 
 	if (!layout_natural_size(box, rw, rh, &only))
 		return false;
+	if (box->object == NULL && (box->flags & IFRAME))
+		*rw = *rh = 0;	/* (a size but no ratio) */
 	if (box->style != NULL && css_computed_aspect_ratio(box->style,
 			&ratio) == CSS_ASPECT_RATIO_SET && ratio > 0 &&
 	    ((ratio & 1) == 0 || *rw <= 0 || *rh <= 0)) {
@@ -294,8 +301,13 @@ layout_get_object_dimensions(struct box *box, int available_width,
 	} else {
 		w = iw;
 		h = ih;
-		if (ratio_only && available_width > 0)
-			w = available_width;
+		/* a ratio but no size (an <svg> with a viewBox): as wide as
+		 * there is room, so nothing where a box shrinks to fit */
+		if (ratio_only)
+			w = available_width > 0 ? available_width : 0;
+		if (ratio && ratio_only && w == 0)
+			w = min(max(min_width, min_height > 0 ?
+					W_OF(min_height) : 0), max_width);
 		if (ratio)
 			h = H_OF(w);
 		if (!ratio || w <= 0 || h <= 0) {
@@ -1406,7 +1418,17 @@ static void layout_flex_item_contribution(struct box *child,
 void layout_grid_item_contribution(struct box *child,
 		const html_content *content, int *cmin, int *cmax)
 {
+	css_fixed v = 0;
+	css_unit u = CSS_UNIT_PX;
+
 	layout_flex_item_contribution(child, content, cmin, cmax);
+	/* an <svg> with a viewBox but no size takes the room there is: it
+	 * does not make its column wide */
+	if (child->object != NULL && child->style != NULL &&
+	    content_is_ratio_only(child->object) &&
+	    css_computed_width(child->style, &v, &u) == CSS_WIDTH_AUTO &&
+	    css_computed_height(child->style, &v, &u) == CSS_HEIGHT_AUTO)
+		*cmin = 0;
 }
 
 /**
@@ -3618,7 +3640,11 @@ layout_float_find_dimensions(
 	if (layout_box_is_replaced(box)) {
 		/* Floating replaced element, with intrinsic width or height.
 		 * See 10.3.6 and 10.6.2 */
-		layout_get_object_dimensions(box, 0, &width, &height,
+		layout_get_object_dimensions(box, max(available_width -
+				margin[LEFT] - margin[RIGHT] -
+				border[LEFT].width - border[RIGHT].width -
+				padding[LEFT] - padding[RIGHT], 0),
+				&width, &height,
 				min_width, max_width, min_height, max_height);
 	} else if (box->gadget && (box->gadget->type == GADGET_TEXTBOX ||
 			box->gadget->type == GADGET_PASSWORD ||
@@ -4822,6 +4848,9 @@ layout_line(struct box *first,
 				css_computed_white_space(
 				split_box->style) == CSS_WHITE_SPACE_PRE;
 
+		/* (with its margins, borders and paddings) */
+		int w_outer = x - x_previous - space_before;
+
 		x = x_previous;
 
 		if (!no_wrap &&
@@ -4857,7 +4886,7 @@ layout_line(struct box *first,
 		/* split == 0 implies that text can't be split */
 
 		if (split == 0)
-			w = split_box->width;
+			w = w_outer;
 
 		/* (exactly filling the line fits) */
 		over = split == 0 || x1 - x0 < x + space_before + w;
@@ -7087,8 +7116,17 @@ layout_absolute(struct box *box,
 	box->flags &= ~DEFINITE_H;
 
 	if (layout_box_is_replaced(box)) {
-		/* 10.3.8, 10.6.5 */
-		layout_get_object_dimensions(box, 0, &width, &height,
+		/* 10.3.8, 10.6.5; one with a ratio but no size (an <svg> with
+		 * a viewBox) is as wide as there is room */
+		int room = containing_block->width -
+				(left == AUTO ? 0 : left) -
+				(right == AUTO ? 0 : right) -
+				(margin[LEFT] == AUTO ? 0 : margin[LEFT]) -
+				(margin[RIGHT] == AUTO ? 0 : margin[RIGHT]) -
+				border[LEFT].width - border[RIGHT].width -
+				padding[LEFT] - padding[RIGHT];
+		layout_get_object_dimensions(box, max(room, 0),
+				&width, &height,
 				min_width, max_width, min_height, max_height);
 	} else if (height == AUTO && top != AUTO && bottom != AUTO &&
 			box->type != BOX_TABLE &&

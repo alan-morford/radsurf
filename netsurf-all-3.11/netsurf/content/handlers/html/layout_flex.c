@@ -765,7 +765,12 @@ static void layout_flex_ctx__populate_item_data(
 			}
 			if (layout_box_is_replaced(b) && b->width == AUTO) {
 				int w = AUTO, h = item->ratio_h;
-				layout_get_object_dimensions(b, 0, &w, &h,
+				/* (one with a ratio but no size takes the
+				 * room there is) */
+				layout_get_object_dimensions(b,
+						max(available_width -
+						lh__delta_outer_width(b), 0),
+						&w, &h,
 						-1, -1, item->min_cross,
 						item->max_cross);
 				item->replaced_w = w;

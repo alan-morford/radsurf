@@ -1,0 +1,25 @@
+<!doctype html><meta name=viewport content="width=device-width"><title>s</title><style>body{margin:4px;background:#25c;color:#fff;font:11px arial}
+.c{float:left;width:118px;height:112px;border:1px solid #89f;overflow:hidden}.r{display:block}
+svg{fill:#fff;background:#0004}button{background:none;border:0;padding:0;color:#fff}
+.a{width:50px;height:24px}.f{width:24px;height:50px}.p{position:absolute;width:100%;height:100%;top:0;left:0}.w{width:60px;height:30px;position:relative}
+.ab{position:absolute;left:0;right:0;top:0;bottom:0}.mw{max-width:20px}.mh{max-height:16px}</style>
+<svg style="display:none"><symbol id=s viewBox="0 0 24 24"><circle cx=12 cy=12 r=11 /></symbol><g id=g><circle cx=12 cy=12 r=11 /></g></svg>
+<script>
+var C='<circle cx=12 cy=12 r=11 />',V='viewBox="0 0 24 24"',L=[
+['css 50x24','<svg class=a '+V+'>'+C+'</svg>'],['css 24x50','<svg class=f '+V+'>'+C+'</svg>'],['attr24+css','<svg class=a width=24 height=24 '+V+'>'+C+'</svg>'],
+['pct in box','<div class=w><svg width=100% height=100% '+V+'>'+C+'</svg></div>'],['abs pct','<div class=w><svg class=p '+V+'>'+C+'</svg></div>'],
+['abs inset','<div class=w><svg class=ab '+V+'>'+C+'</svg></div>'],['use sym','<svg class=a><use xlink:href=#s /></svg>'],['use sym vb','<svg class=a '+V+'><use xlink:href=#s /></svg>'],
+['use g vb','<svg class=a '+V+'><use xlink:href=#g /></svg>'],['flex stretch','<div style="display:flex;width:60px;height:40px"><svg style="flex:1" '+V+'>'+C+'</svg></div>'],
+['flex col','<div style="display:flex;flex-direction:column;width:60px;height:30px"><svg style="flex:1" '+V+'>'+C+'</svg></div>'],
+['flex shrink','<div style="display:flex;width:60px;"><svg width=24 height=24 '+V+'>'+C+'</svg><b style="flex:0 0 50px">x</b></div>'],
+['maxw','<svg class=mw width=40 height=40 '+V+'>'+C+'</svg>'],['maxh','<svg class=mh width=40 height=40 '+V+'>'+C+'</svg>'],
+['grid','<div style="display:grid;width:60px;height:30px"><svg '+V+'>'+C+'</svg></div>'],['button flex','<button style="display:flex;width:50px;height:24px"><svg style="width:100%;height:100%" '+V+'>'+C+'</svg></button>'],
+['only w','<svg style="width:50px" '+V+'>'+C+'</svg>'],['only h','<svg style="height:30px" '+V+'>'+C+'</svg>'],['w css attr h','<svg style="width:50px" height=24 '+V+'>'+C+'</svg>'],
+['par','<svg class=a '+V+' preserveAspectRatio="xMinYMid meet">'+C+'</svg>'],['no vb','<svg class=a>'+C+'</svg>'],
+['trans','<svg class=a '+V+' style="transform:translate(4px,4px)">'+C+'</svg>'],['scale .5','<svg class=a '+V+' style="transform:scale(.5)">'+C+'</svg>'],
+['pad','<svg class=a style="padding:4px;box-sizing:border-box" '+V+'>'+C+'</svg>'],['late css','<svg class=late '+V+'>'+C+'</svg>'],['late wide','<div class=lw style="width:24px;height:24px"><svg style="width:100%;height:100%" '+V+'>'+C+'</svg></div>'],
+['mirror','<svg class=a '+V+' style="transform:scaleX(-1)">'+C+'</svg>'],['nested','<svg class=a><svg '+V+'>'+C+'</svg></svg>']];
+document.write(L.map(function(x){return'<div class=c><div>'+x[0]+'</div>'+x[1]+'</div>'}).join(''));
+function sz(w){console.log('SZ '+w+' inner '+innerWidth+'x'+innerHeight+' client '+document.documentElement.clientWidth+' body '+document.body.offsetWidth+' screen '+screen.width+'x'+screen.height+' mq768 '+matchMedia('(max-width:768px)').matches+' port '+matchMedia('(orientation:portrait)').matches+' vw '+(function(){var d=document.createElement('div');d.style.cssText='width:100vw;position:absolute';document.body.appendChild(d);var r=d.offsetWidth;d.remove();return r})())}
+addEventListener('resize',function(){setTimeout(function(){sz('resize')},300)});addEventListener('load',function(){sz('load');setTimeout(function(){document.querySelector('.late').setAttribute('style','width:50px;height:24px');document.querySelector('.lw').style.width='60px';setTimeout(function(){console.log('S DONE')},500)},800)})
+</script>

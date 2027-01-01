@@ -256,6 +256,10 @@ struct cert_info {
 struct curl_fetch_info {
 	struct fetch *fetch_handle; /**< The fetch handle we're parented by. */
 	CURL * curl_handle;	/**< cURL handle if being fetched, or 0. */
+	struct curl_fetch_info *next;	/**< Next under way (fetches_begun) */
+	unsigned int waited;	/**< fetch_waited_ms when it began */
+	bool http1;		/**< Tried again, without HTTP/2 */
+	unsigned int hung_up;	/**< Times tried again: server hung up */
 	bool sent_ssl_chain;	/**< Have we tried to send the SSL chain */
 	bool had_headers;	/**< Headers have been processed. */
 	bool abort;		/**< Abort requested. */
@@ -301,6 +305,50 @@ struct cache_handle {
 
 /** Global cURL multi handle. */
 CURLM *fetch_curl_multi;
+
+/** Fetches given to cURL and not over yet */
+static struct curl_fetch_info *fetches_begun;
+
+/** How long fetches had to wait in all because a page's scripts kept the
+ * browser busy, in ms */
+static unsigned int fetch_waited_ms;
+
+/** When cURL last had its turn */
+static uint64_t fetch_last_turn;
+
+/** A fetch is no longer cURL's */
+static void fetch_curl_over(struct curl_fetch_info *f)
+{
+	struct curl_fetch_info **pp = &fetches_begun;
+
+	while (*pp != NULL && *pp != f)
+		pp = &(*pp)->next;
+	if (*pp != NULL)
+		*pp = f->next;
+}
+
+/**
+ * cURL is about to have its turn.  The time it is allowed for connecting
+ * runs on while a page's scripts keep the browser from asking it, and it
+ * would then give up servers that answered long ago: that time is not
+ * counted.
+ */
+static void fetch_curl_turn(void)
+{
+	struct curl_fetch_info *f;
+	uint64_t now;
+
+	nsu_getmonotonic_ms(&now);
+	if (fetches_begun != NULL && now > fetch_last_turn + 250) {
+		fetch_waited_ms += (unsigned int) (now - fetch_last_turn);
+		for (f = fetches_begun; f != NULL; f = f->next)
+			(void) curl_easy_setopt(f->curl_handle,
+				CURLOPT_CONNECTTIMEOUT_MS,
+				(long) nsoption_uint(curl_fetch_timeout) *
+				1000 + (long) (fetch_waited_ms - f->waited));
+	}
+	fetch_last_turn = now;
+}
 
 /** Curl handle with default options set; not used for transfers. */
 static CURL *fetch_blank_curl;
@@ -458,6 +506,8 @@ static struct curl_fetch_info *fetch_alloc(void)
 	fetch->curl_handle = NULL;
 	fetch->sent_ssl_chain = false;
 	fetch->had_headers = false;
+	fetch->http1 = false;
+	fetch->hung_up = 0;
 	fetch->abort = false;
 	fetch->in_done = false;
 	fetch->stopped = false;
@@ -1598,6 +1648,12 @@ fetch_curl_initiate_fetch(struct curl_fetch_info *fetch, CURL *handle)
 	codem = curl_multi_add_handle(fetch_curl_multi, fetch->curl_handle);
 	assert(codem == CURLM_OK || codem == CURLM_CALL_MULTI_PERFORM);
 
+	if (fetches_begun == NULL)
+		nsu_getmonotonic_ms(&fetch_last_turn);
+	fetch->waited = fetch_waited_ms;
+	fetch->next = fetches_begun;
+	fetches_begun = fetch;
+
 	return true;
 }
 
@@ -1700,6 +1756,7 @@ static void fetch_curl_stop(struct curl_fetch_info *f)
 	NSLOG(netsurf, INFO, "fetch %p, url '%s'", f, nsurl_access(f->url));
 
 	if (f->curl_handle) {
+		fetch_curl_over(f);
 		/* remove from curl multi handle */
 		codem = curl_multi_remove_handle(fetch_curl_multi,
 				f->curl_handle);
@@ -1752,6 +1809,7 @@ static void fetch_curl_free(void *vf)
 	int i;
 
 	if (f->curl_handle) {
+		fetch_curl_over(f);
 		curl_easy_cleanup(f->curl_handle);
 	}
 	nsurl_unref(f->url);
@@ -2150,6 +2208,11 @@ static void fetch_curl_done(CURL *curl_handle, CURLcode result)
 		fetch_send_callback(&msg, f->fetch_handle);
 	} else if (error) {
 		fetch_msg msg;
+#ifdef __webos__
+		if (f->page)
+			fprintf(stderr, "open failed (%d): %s\n",
+					(int) result, nsurl_access(f->url));
+#endif
 		switch (result) {
 		case CURLE_SSL_CONNECT_ERROR:
 			msg.type = FETCH_SSL_ERR;
@@ -2169,6 +2232,64 @@ static void fetch_curl_done(CURL *curl_handle, CURLcode result)
 	}
 
 	fetch_free(f->fetch_handle);
+}
+
+
+/**
+ * HTTP/2 went wrong before an answer came: ask once more with HTTP/1.1, as
+ * a server's (or a proxy's) HTTP/2 may be at fault.  Only for what is safe
+ * to ask for twice.
+ *
+ * \return true if it is under way again
+ */
+static bool fetch_curl_again(CURL *curl_handle, CURLcode result)
+{
+	struct curl_fetch_info *f;
+	char **_hideous_hack = (char **) (void *) &f;
+
+	if (result != CURLE_HTTP2 && result != CURLE_HTTP2_STREAM &&
+	    result != CURLE_SEND_ERROR && result != CURLE_SSL_CONNECT_ERROR)
+		return false;
+	if (curl_easy_getinfo(curl_handle, CURLINFO_PRIVATE,
+			_hideous_hack) != CURLE_OK)
+		return false;
+	if (f->abort || f->stopped || f->had_headers)
+		return false;
+	if (result == CURLE_SEND_ERROR || result == CURLE_SSL_CONNECT_ERROR) {
+		/* The server hung up before it had the whole request, so
+		 * nothing was done with it: safe for forms as well.  Busy
+		 * scripts keep a new connection waiting longer than some
+		 * servers like.  (cURL's own repeated attempts end in the
+		 * same error, but those requests were sent.) */
+		if (f->hung_up >= 6 || fetch_waited_ms - f->waited < 1000 ||
+		    strncmp(fetch_error_buffer, "Connection died", 15) == 0)
+			return false;
+		f->hung_up++;
+		fprintf(stderr, "server hung up (%d), again: %s\n",
+				(int) result, nsurl_access(f->url));
+	} else {
+		if (f->http1 || f->postdata->type != FETCH_POSTDATA_NONE ||
+		    f->method != NULL)
+			return false;
+		fprintf(stderr, "HTTP/2 failed (%d), again with HTTP/1.1: %s\n",
+				(int) result, nsurl_access(f->url));
+		f->http1 = true;
+	}
+	free(f->location);
+	f->location = NULL;
+	f->content_length = 0;
+	f->http_code = 0;
+	f->waited = fetch_waited_ms;
+	if (curl_multi_remove_handle(fetch_curl_multi, curl_handle) != CURLM_OK)
+		return false;
+	if (f->http1)
+		(void) curl_easy_setopt(curl_handle, CURLOPT_HTTP_VERSION,
+				(long) CURL_HTTP_VERSION_1_1);
+	else	/* (not on another one that waited as long) */
+		(void) curl_easy_setopt(curl_handle, CURLOPT_FRESH_CONNECT, 1L);
+	(void) curl_easy_setopt(curl_handle, CURLOPT_CONNECTTIMEOUT_MS,
+			(long) nsoption_uint(curl_fetch_timeout) * 1000);
+	return curl_multi_add_handle(fetch_curl_multi, curl_handle) == CURLM_OK;
 }
 
 
@@ -2223,6 +2344,7 @@ static void fetch_curl_poll(lwc_string *scheme_ignored)
 	}
 
 	/* do any possible work on the current fetches */
+	fetch_curl_turn();
 	inside_curl = true;
 	do {
 		codem = curl_multi_perform(fetch_curl_multi, &running);
@@ -2237,10 +2359,14 @@ static void fetch_curl_poll(lwc_string *scheme_ignored)
 	/* process curl results */
 	curl_msg = curl_multi_info_read(fetch_curl_multi, &queue);
 	while (curl_msg) {
+		CURL *easy = curl_msg->easy_handle;
+		CURLcode result;
 		switch (curl_msg->msg) {
 			case CURLMSG_DONE:
-				fetch_curl_done(curl_msg->easy_handle,
-						curl_msg->data.result);
+				/* (curl_msg is gone once a handle is removed) */
+				if (!fetch_curl_again(curl_msg->easy_handle,
+						result = curl_msg->data.result))
+					fetch_curl_done(easy, result);
 				break;
 			default:
 				break;

@@ -1,0 +1,17 @@
+<!DOCTYPE html><title>!important with var()</title><style>body{margin:0}div{height:10px;background:#8cf;margin:1px;--w:100px}
+.a{width:var(--w) !important}.a{width:50px}
+.b{width:var(--w)!important}#b{width:50px}
+.c{width:var(--w) ! important;width:50px}
+.d{width:var(--w) !important}
+.e{width:var(--w);width:50px}
+.f{width:50px !important}#f{width:var(--w)}
+.g{width:var(--w,1px) !IMPORTANT}#g{width:50px}
+.h{width:calc(var(--w) * 1) !important}#h{width:50px}
+.i{padding:0 var(--w) !important}#i{padding:0 5px}
+.j{width:100px !important}#j{width:50px}
+.k{width:var(--w) !important}#k{width:50px !important}
+#l{width:50px}.l{--w:100px !important}#l{--w:60px;width:var(--w)}
+@media (min-width:1px){.m{width:var(--w)!important}}#m{width:50px}
+</style><div id=a class=a></div><div id=b class=b></div><div id=c class=c></div><div id=d class=d style="width:50px"></div><div id=e class=e></div><div id=f class=f></div><div id=g class=g></div><div id=h class=h></div><div id=i class=i style="width:0"></div><div id=j class=j></div><div id=k class=k></div><div id=l class=l></div><div id=m class=m></div><pre></pre><script>
+setTimeout(function(){var w={a:100,b:100,c:100,d:100,e:50,f:50,g:100,h:100,i:200,j:100,k:50,l:100,m:100},r=[];Object.keys(w).forEach(function(k){var v=document.getElementById(k).offsetWidth;r.push(k+' '+v+(v===w[k]?'':' WANT '+w[k]))});document.querySelector('pre').textContent=r.join('\n');console.log('VI '+r.join(', '))},500);
+</script>

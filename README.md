@@ -132,7 +132,7 @@ Taken on an HP TouchPad.
 - HTTPS via OpenSSL 1.1.1 with a current certificate bundle, HTTP/2, and Brotli and gzip compression.
 
 ### Privacy and identity
-- RadSurf identifies itself honestly as NetSurf. The one exception is Google's sign-in page (`accounts.google.com`), which refuses other browsers, so RadSurf calls itself Chrome there and nowhere else. Compatibility comes from implementing the standards.
+- RadSurf identifies itself honestly as NetSurf. There are three exceptions: Google's sign-in page (`accounts.google.com`) refuses other browsers, so RadSurf calls itself Chrome there; from 0.7.0 on, Spotify and SoundCloud's mobile site, which only play in browsers they know, see such a name next to RadSurf's own. Compatibility comes from implementing the standards.
 - Built-in, rule-based ad hiding, with no tracking of its own.
 - Settings stay on the device in `/media/internal/.netsurf/`. Cookies and sites' stored data are in the app's own encrypted folder, out of reach over USB.
 - Saved passwords are kept encrypted by webOS's Key Manager, for RadSurf only.

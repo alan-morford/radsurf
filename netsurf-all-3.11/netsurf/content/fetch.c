@@ -35,6 +35,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 #include <time.h>
@@ -695,6 +696,20 @@ static bool fetch_media_blocked(nsurl *url, nsurl *referer)
 }
 
 /* exported interface documented in content/fetch.h */
+void fetch_log_refused(const char *what, nsurl *url)
+{
+#ifdef __webos__
+	/* (Report tells of these: a page may wait for what is refused) */
+	char *u = NULL;
+	size_t l;
+
+	if (nsurl_get(url, NSURL_SCHEME | NSURL_HOST, &u, &l) == NSERROR_OK)
+		fprintf(stderr, "refused %s %.160s\n", what, u);
+	free(u);
+#endif
+}
+
+/* exported interface documented in content/fetch.h */
 nserror
 fetch_start(nsurl *url,
 	    nsurl *referer,
@@ -718,10 +733,12 @@ fetch_start(nsurl *url,
 	fetch_script_page = NULL;
 	if (!verifiable && fetch_host_blocked(url)) {
 		NSLOG(fetch, INFO, "blocked %s", nsurl_access(url));
+		fetch_log_refused("ad server", url);
 		return NSERROR_NO_FETCH_HANDLER;
 	}
 	if (!verifiable && fetch_media_blocked(url, referer)) {
 		NSLOG(fetch, INFO, "blocked media %s", nsurl_access(url));
+		fetch_log_refused("player", url);
 		return NSERROR_NO_FETCH_HANDLER;
 	}
 

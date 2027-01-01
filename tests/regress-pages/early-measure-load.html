@@ -1,0 +1,6 @@
+<!DOCTYPE html><meta name=viewport content="width=device-width"><title>Header measured by the last script of the body</title>
+<style>body{margin:0}#h{position:fixed;top:0;width:100%;background:#b11}#c{height:70px}#m{background:#ddd}</style>
+<div id=h><header><div id=c>head</div><div style="height:50px">nav</div></header></div><div id=m>text</div>
+<script>var r=h.getBoundingClientRect().height,o=h.offsetHeight,g=getComputedStyle(h).height;m.style.paddingTop=r+'px';
+console.log('EML rect '+r+' offset '+o+' computed '+g+' '+(r===120&&o===120&&g==='120px'?'ok':'BAD'));
+onload=function(){console.log('EML onload rect '+h.getBoundingClientRect().height+' END')}</script>

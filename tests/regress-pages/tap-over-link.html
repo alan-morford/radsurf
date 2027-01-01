@@ -1,0 +1,13 @@
+<!DOCTYPE html><title>taps on what lies over a link</title><style>body{margin:0;font:16px sans-serif}.r{position:relative;height:60px;border-bottom:1px solid #999}.r>a.u,.r>button.u{position:absolute;left:0;top:0;width:300px;height:50px;background:#cfc;display:block;border:0}.o{position:absolute;left:20px;top:5px;width:200px;height:40px;background:#fcc;z-index:2}</style>
+<div class=r><a class=u href="#bad1">link</a><div class=o>1 plain box over a link: nothing</div></div>
+<div class=r><a class=u href="#bad2">link</a><div class=o style="pointer-events:none"><div style="pointer-events:auto;height:40px"><span>2 inside a pointer-events:none bar: nothing</span></div></div></div>
+<div class=r><a class=u href="#ok3">link</a><div class=o style="pointer-events:none">3 taps go through: ok3</div></div>
+<div class=r><a class=u href="#ok4">link <span class=o style="display:block"><b>4 inside the link: ok4</b></span></a></div>
+<div class=r><a class=u href="#bad5">link</a><div class=o><a href="#ok5" style="display:block;height:40px">5 a link over a link: ok5</a></div></div>
+<div class=r><button class=u onclick="location.hash='bad6'">button</button><div class=o>6 plain box over a button: nothing</div></div>
+<div class=r><a class=u href="#ok7"><img alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" width=250 height=45></a></div>
+<div class=r><p style="margin:0;padding:12px 30px"><a href="#ok8">8 an ordinary link in text: ok8, long enough</a> and text</p></div>
+<div class=r><form onsubmit="location.hash='bad9';return false"><input type=submit class=u style="position:absolute;width:300px;height:50px" value=go></form><div class=o>9 box over a submit button: nothing</div></div>
+<a href="#bad10" style="display:block;height:60px;background:#cfc">link in the page</a>
+<div style="position:absolute;left:20px;top:555px;width:200px;height:40px;background:#fcc;pointer-events:none"><div style="pointer-events:auto;height:40px">10 bar over a link: nothing</div></div>
+<script>window.OL=[];onhashchange=function(){OL.push(location.hash.slice(1))}</script>

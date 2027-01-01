@@ -1,0 +1,9 @@
+<!DOCTYPE html><title>busy-fetch</title><style>input{width:300px;font-size:16px}input::placeholder{text-align:center}.r::placeholder{text-align:right}</style>
+<input placeholder="middle"><br><input class=r placeholder="right"><br><input placeholder="Search" style="width:500px"><p id=p>busy
+<script>
+/* requests must survive a page that is busy for longer than the connection
+ * timeout: run with curl_fetch_timeout:5 (needs the internet) */
+var t0=Date.now(),H=['www.cloudflare.com','one.one.one.one','www.wikipedia.org','example.com'],left=H.length,res=[];
+H.forEach(function(h){fetch('https://'+h+'/?'+Math.random(),{mode:'no-cors'}).then(function(){res.push(h+' ok')},function(e){res.push(h+' FAILED')}).then(function(){console.log('BUSY '+res[res.length-1]+' after '+Math.round((Date.now()-t0)/1000)+' s');if(!--left)console.log('BUSY END')})});
+(function spin(){var t=Date.now();while(Date.now()-t<2000);if(Date.now()-t0<24000&&left)setTimeout(spin,0);else p.textContent=res.join(', ')})();
+</script>

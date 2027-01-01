@@ -1104,6 +1104,7 @@ struct chain_item {
 	css_bloom bloom[CSS_BLOOM_SIZE];
 	lwc_string *need_attr;
 	bool need_root;
+	bool nested;
 	uint32_t pos;
 };
 
@@ -1137,6 +1138,7 @@ static void _chain_sort(hash_entry *head)
 		memcpy(v[i].bloom, e->sel_chain_bloom, sizeof(v[i].bloom));
 		v[i].need_attr = e->need_attr;
 		v[i].need_root = e->need_root;
+		v[i].nested = e->nested;
 		v[i].pos = i;
 	}
 	qsort(v, n, sizeof(*v), _chain_item_cmp);
@@ -1145,6 +1147,7 @@ static void _chain_sort(hash_entry *head)
 		memcpy(e->sel_chain_bloom, v[i].bloom, sizeof(v[i].bloom));
 		e->need_attr = v[i].need_attr;
 		e->need_root = v[i].need_root;
+		e->nested = v[i].nested;
 	}
 	free(v);
 	head->unsorted = false;

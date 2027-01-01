@@ -1,0 +1,18 @@
+<!DOCTYPE html><title>late link</title><body><p id=p class=x>text</p><pre id=out></pre><script>
+var out=document.getElementById('out'),L=[];function log(t){L.push(t);L.sort();out.textContent=L.join('\n');console.log('LL '+t)}
+function css(i){return 'data:text/css,.x'+i+'%7Bcolor:red%7D'}
+function mk(n,f){var l=document.createElement('link'),c=0;f(l,n);l.onload=function(){log(n+' load '+(++c))};l.onerror=function(){log(n+' error')}}
+function go(){
+mk('1 append,rel,href',function(l){document.body.appendChild(l);l.rel='stylesheet';l.href=css(1)});
+mk('2 rel,href,append',function(l){l.rel='stylesheet';l.href=css(2);document.body.appendChild(l)});
+mk('3 append,href,rel',function(l){document.body.appendChild(l);l.href=css(3);l.rel='stylesheet'});
+mk('4 same url as 1',function(l){document.body.appendChild(l);l.rel='stylesheet';l.href=css(1)});
+mk('5 same url as 1 again',function(l){l.rel='stylesheet';l.href=css(1);document.body.appendChild(l)});
+mk('6 file',function(l){document.body.appendChild(l);l.rel='stylesheet';l.href='tc_ll.css'});
+mk('7 same file',function(l){document.body.appendChild(l);l.rel='stylesheet';l.href='tc_ll.css'});
+mk('8 missing',function(l){document.body.appendChild(l);l.rel='stylesheet';l.href='tc_none.css'});
+mk('9 rel changed',function(l){l.rel='preload';l.as='style';l.href='tc_ll.css';document.body.appendChild(l);setTimeout(function(){l.rel='stylesheet'},300)});
+var r=document.createElement('link');r.rel='stylesheet';r.href='tc_ll.css';document.body.appendChild(r);r.onload=function(){log('A removed at once: load')};r.remove();
+}
+go();
+</script>

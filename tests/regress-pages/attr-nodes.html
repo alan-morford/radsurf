@@ -1,0 +1,17 @@
+<!DOCTYPE html><title>attribute nodes</title><pre></pre><script>
+var R=[];function L(n,f){var v;try{v=f()}catch(e){v=e.name}R.push(n+' '+v)}
+var d=document.createElement('div'),e=document.createElement('div');d.setAttribute('data-q','1');var a=d.attributes[0];
+L('owner',function(){return a.ownerElement===d});L('get',function(){return d.getAttributeNode('DATA-Q')===a});L('getnone',function(){return d.getAttributeNode('zz')});
+L('inuse',function(){e.setAttributeNode(a)});L('foreign',function(){e.removeAttributeNode(a)});
+L('rm',function(){return d.removeAttributeNode(a)===a&&a.ownerElement===null&&a.value==='1'&&d.attributes.length===0});
+L('again',function(){d.removeAttributeNode(a)});L('type',function(){d.removeAttributeNode('x')});L('null',function(){d.removeAttributeNode(null)});
+L('move',function(){return e.setAttributeNode(a)+' '+e.getAttribute('data-q')});
+L('create',function(){var c=document.createAttribute('Foo');c.value='7';return c.name+' '+c.value+' '+c.ownerElement+' '+c.nodeType});
+L('replace',function(){var c=document.createAttribute('data-q');c.value='9';var o=e.setAttributeNode(c);return o.value+' '+o.ownerElement+' '+e.getAttribute('data-q')+' '+e.attributes.length});
+L('id',function(){var c=document.createAttribute('id');c.value='late';var x=document.body.appendChild(document.createElement('i'));x.setAttributeNode(c);return document.getElementById('late')===x});
+L('mo',function(){var o=new MutationObserver(function(){});o.observe(e,{attributes:true,attributeOldValue:true});e.removeAttributeNode(e.attributes[0]);return o.takeRecords().map(function(r){return r.attributeName+'='+r.oldValue}).join()});
+L('onclick',function(){var n=0,x=document.createElement('b');window.q=function(){n++};x.setAttribute('onclick','q()');x.click();x.removeAttributeNode(x.attributes[0]);x.click();return n});
+L('detached',function(){var c=document.createAttribute('q');c.value='1';c.nodeValue='2';var x=document.createElement('b');x.setAttribute('w','5');var g=x.attributes[0];x.removeAttribute('w');g.value='6';return c.value+g.value});
+L('many',function(){for(var i=0;i<500;i++)d.setAttribute('a'+i,i);var t=0;while(d.attributes.length&&t++<600)d.removeAttributeNode(d.attributes[0]);return d.attributes.length+' '+t});
+document.querySelector('pre').textContent=R.join('\n');console.log('AN '+R.join(' | '));
+</script>

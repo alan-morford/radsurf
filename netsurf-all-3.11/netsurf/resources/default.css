@@ -113,7 +113,8 @@ hr[noshade] { border-style: solid; }
 
 noframes { display: none; }
 
-iframe { width: 300px; height: 150px; }
+iframe { width: 300px; height: 150px; border: 2px inset #c0c0c0; }
+iframe[frameborder="0"], iframe[frameborder="no"] { border-width: 0; }
 audio:not([controls]) { display: none; }
 audio[controls] { width: 300px; height: 54px; }
 video { object-fit: contain; }
