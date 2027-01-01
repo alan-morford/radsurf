@@ -1346,6 +1346,8 @@ static nserror set_defaults(struct nsoption_s *defaults)
 	nsoption_set_int(font_size, 120);
 	nsoption_set_int(font_min_size, 80);
 	nsoption_set_int(memory_cache_size, 24 * 1024 * 1024);
+	/* NetSurf's own default is off */
+	nsoption_set_bool(enable_javascript, true);
 	/* DuckDuckGo (html version, no javascript needed) */
 	nsoption_set_int(search_provider, 18);
 #else

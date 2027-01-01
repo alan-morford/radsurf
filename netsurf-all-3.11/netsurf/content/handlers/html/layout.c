@@ -1141,7 +1141,12 @@ layout_minmax_line(struct box *first,
 					&minw, &maxw, &minh, &maxh, block);
 			if (bs == CSS_BOX_SIZING_BORDER_BOX && width != AUTO)
 				width -= fixed;
-			layout_get_object_dimensions(b, 0,
+			/* (one with a ratio but no size: nothing, but the 300
+			 * of every replaced element if the page gives it a
+			 * percentage of a width not known yet) */
+			layout_get_object_dimensions(b,
+					wtype == CSS_WIDTH_SET &&
+					unit == CSS_UNIT_PCT ? 300 : 0,
 					&width, &temp_height,
 					minw, maxw, minh, maxh);
 			if (bs == CSS_BOX_SIZING_BORDER_BOX && width != AUTO)
@@ -1442,7 +1447,7 @@ static int layout_replaced_minmax(const html_content *content,
 	const struct box *cb = b->parent;
 	css_fixed value = 0;
 	css_unit unit = CSS_UNIT_PX;
-	int width = AUTO, height, minw, maxw, minh, maxh;
+	int width = AUTO, height, minw, maxw, minh, maxh, room = 0;
 
 	if (b->style == NULL)
 		return b->object ? content_get_width(b->object) : 0;
@@ -1454,11 +1459,13 @@ static int layout_replaced_minmax(const html_content *content,
 			NULL, NULL, NULL, NULL, b->margin, b->padding,
 			b->border);
 	if (css_computed_width(b->style, &value, &unit) == CSS_WIDTH_SET &&
-	    unit == CSS_UNIT_PCT)
+	    unit == CSS_UNIT_PCT) {
 		width = AUTO;
+		room = 300;	/* (see layout_minmax_line) */
+	}
 	height = layout_replaced_minmax_height(ctx, b, cb);
 	layout_replaced_limits(ctx, b, &minw, &maxw, &minh, &maxh, cb);
-	layout_get_object_dimensions(b, 0, &width, &height,
+	layout_get_object_dimensions(b, room, &width, &height,
 			minw, maxw, minh, maxh);
 	return width == AUTO || width < 0 ? 0 : width;
 }

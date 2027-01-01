@@ -4,6 +4,9 @@
 
 Fixed in this version:
 
+### JavaScript
+- JavaScript is now on from the start. It used to be off on a new install, which left many sites broken or half empty until you found the setting. If you had it off, this update turns it on once; you can switch it off again in Preferences, and it stays off.
+
 ### Freezes and crashes
 - RadSurf locking up for good, for example when you left a page that was still loading.
 - A crash when reloading some pages.
